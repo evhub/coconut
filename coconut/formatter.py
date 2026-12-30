@@ -12,7 +12,8 @@ Description: The Coconut code formatter (coconut --format, python -m coconut.for
 
 The formatter only changes layout (and deprecated syntax that has a direct replacement, along with
 syntax that Coconut warns about where a clearer way to write it can't be anything other than what was
-meant: see fix_deprecated_syntax): it re-indents blocks with four spaces (and the contents of brackets
+meant: see fix_deprecated_syntax, and nested calls and lambdas that are clearer as pipelines and operator
+sections: see make_clearer): it re-indents blocks with four spaces (and the contents of brackets
 that end their lines), normalizes the spacing around operators (including custom operators, which it
 finds the same way the compiler does), commas, brackets, and comments, removes trailing whitespace, and
 normalizes blank lines (as in PEP 8 and Black). It splits pipelines with two or more pipes so that
@@ -54,6 +55,7 @@ from coconut.constants import (
     specific_targets,
     default_format_line_length,
     byte_order_mark,
+    all_builtins,
     delimiter_symbols,
     comment_chars,
     new_operators,
@@ -3385,6 +3387,23 @@ def continuation_fixes(formatter, line_length):
     return fixes
 
 
+def token_locations(formatter):
+    """Get (the location in the code of formatter (a Formatter) that each line starts at, the index of the token that starts at each
+    location that one does, the index of the token that ends at each location that one does)."""
+    line_starts = [0]
+    for line in formatter.code.split("\n"):
+        line_starts.append(line_starts[-1] + len(line) + 1)
+    starts, ends = {}, {}
+    loc = 0
+    for i, tok in enumerate(formatter.tokens):
+        # (tokens leave out any whitespace at the end of the line before them)
+        loc = formatter.code.index(tok.text, loc)
+        starts[loc] = i
+        loc += len(tok.text)
+        ends[loc] = i
+    return line_starts, starts, ends
+
+
 def suggested_fixes(formatter):
     """Find the fixes for the code of formatter (a Formatter) that the compiler suggests in its warnings (and --strict errors)
     about it that can't change what it does (see keeps_meaning in Compiler.make_err), such as (a ?? b) == c for a ?? b == c.
@@ -3393,18 +3412,7 @@ def suggested_fixes(formatter):
     suggestions = verifier.suggestions(code)
     if not suggestions:
         return []
-    line_starts = [0]
-    for line in code.split("\n"):
-        line_starts.append(line_starts[-1] + len(line) + 1)
-    # the index of the token that starts, and of the one that ends, at each location in code
-    starts, ends = {}, {}
-    loc = 0
-    for i, tok in enumerate(tokens):
-        # (tokens leave out any whitespace at the end of the line before them)
-        loc = code.index(tok.text, loc)
-        starts[loc] = i
-        loc += len(tok.text)
-        ends[loc] = i
+    line_starts, starts, ends = token_locations(formatter)
     last = max(i for i, tok in enumerate(tokens) if tok.kind not in (NEWLINE, COMMENT))
     fixes = []
     covered = set()
@@ -3522,6 +3530,55 @@ def string_concat_fixes(tokens):
     return fixes
 
 
+def find_clear_rewrites(code, line_length):
+    """Find the nested calls in code that are clearer as a pipeline, and the lambdas in it that are clearer as an operator section, an
+    implicit partial, or just the function that they call (see Refactorer.clear_rewrites)."""
+    # (the language server uses the same code for its refactorings, but this part of it doesn't need any of the server's dependencies)
+    from coconut.lsp.refactor import Refactorer
+    from coconut.lsp.scopes import FileScopes, Reader
+    reader = Reader(code)
+    return Refactorer(reader, lambda: FileScopes(code, reader)).clear_rewrites(line_length, frozenset(all_builtins))
+
+
+def clarity_fixes(formatter, rewrites):
+    """Get the fixes (see deprecated_syntax_fixes) for rewrites that find_clear_rewrites found in the code of formatter (a Formatter),
+    leaving out any that change the same tokens as another one."""
+    line_starts, starts, ends = token_locations(formatter)
+    fixes = []
+    covered = set()
+    for edits in rewrites:
+        fix = []
+        for line, col, end_line, end_col, new in edits:
+            first, last = starts.get(line_starts[line] + col), ends.get(line_starts[end_line] + end_col)
+            if first is None or last is None:
+                break
+            fix.append((first, None, new))
+            fix += [(i, "", "") for i in range(first + 1, last + 1)]
+        else:
+            changed = set(i for i, _, _ in fix)
+            if not covered & changed:
+                covered |= changed
+                fixes.append(fix)
+    return fixes
+
+
+def make_clearer(code, line_length=default_line_length):
+    """Rewrite nested calls and lambdas in code to be clearer where that can't change what it does (see find_clear_rewrites)."""
+    # (the parts of the language server that this uses need Python 3)
+    if PY2:
+        return code
+    for _ in range(max_fallback_attempts):
+        rewrites = find_clear_rewrites(code, line_length)
+        if not rewrites:
+            break
+        formatter = Formatter(code)
+        fixed = apply_found_fixes(formatter, clarity_fixes(formatter, rewrites), reordered=True, equivalent=ClearerCode)
+        if fixed == code:
+            break
+        code = fixed
+    return code
+
+
 def render_fixes(tokens, fixes):
     """Render tokens with the given fixes applied, returning (the new code, the set of lines that the fixes change, both as they
     were and as they are now)."""
@@ -3587,8 +3644,9 @@ def apply_fixes(formatter, find_fixes, reordered=False, repeat=False):
     return formatter
 
 
-def apply_found_fixes(formatter, fixes, reordered=False):
-    """Get the code of formatter with the given fixes that don't change what it does applied (see apply_fixes)."""
+def apply_found_fixes(formatter, fixes, reordered=False, equivalent=None):
+    """Get the code of formatter with the given fixes that don't change what it does applied (see apply_fixes). Any differences that
+    equivalent (by default, EquivalentCode) takes out are fine."""
     code, tokens = formatter.code, formatter.tokens
     if fixes:
         # (leaving the lines in # fmt: off regions and statements with # fmt: skip as they are)
@@ -3598,7 +3656,7 @@ def apply_found_fixes(formatter, fixes, reordered=False):
 
     def works(candidate_fixes):
         fixed, changed_lines = render_fixes(tokens, candidate_fixes)
-        return verifier.same_fixed(code, fixed, changed_lines, reordered=reordered)
+        return verifier.same_fixed(code, fixed, changed_lines, reordered, equivalent or EquivalentCode)
 
     kept = keep_working(fixes, works)
     return render_fixes(tokens, kept)[0] if kept else code
@@ -3689,6 +3747,187 @@ class EquivalentCode(ast.NodeTransformer):
         return ast.JoinedStr(values=nodes) if any(isinstance(part, ast.AST) for part in joined) else nodes[0]
 
 
+class ClearerCode(EquivalentCode):
+    """Also puts what the replacements in make_clearer change into the same form: operator sections and implicit partials become
+    lambdas, and lambdas that only call a function become that function."""
+    param = "_coconut_param"
+    binary_ops = {
+        "add": ast.Add, "sub": ast.Sub, "_coconut_minus": ast.Sub, "mul": ast.Mult, "truediv": ast.Div, "floordiv": ast.FloorDiv,
+        "mod": ast.Mod, "pow": ast.Pow, "lshift": ast.LShift, "rshift": ast.RShift, "and_": ast.BitAnd, "xor": ast.BitXor,
+        "_coconut_matmul": getattr(ast, "MatMult", None),
+    }
+    comparisons = {
+        "eq": ast.Eq, "ne": ast.NotEq, "lt": ast.Lt, "le": ast.LtE, "gt": ast.Gt, "ge": ast.GtE, "is_": ast.Is, "is_not": ast.IsNot,
+        "_coconut_in": ast.In, "_coconut_not_in": ast.NotIn,
+    }
+
+    def visit_Name(self, node):
+        """(partials have different names for type checkers depending on what's in them)"""
+        node = super(ClearerCode, self).visit_Name(node)
+        if node.id in ("_coconut_builtin_partial", "_coconut_lambda_partial"):
+            node.id = "_coconut_partial"
+        return node
+
+    def visit_FunctionDef(self, node):
+        """(whether a call is optimized as a tail call can depend on whether it's a pipeline)"""
+        self.generic_visit(node)
+        node.decorator_list = [dec for dec in node.decorator_list if not self.is_name(dec, "_coconut_tco")]
+        return node
+
+    def visit_IfExp(self, node):
+        """<lambda> if TYPE_CHECKING else <implicit partial> -> <lambda>"""
+        self.generic_visit(node)
+        if self.is_name(node.test, "TYPE_CHECKING") and isinstance(node.body, ast.Lambda):
+            return node.body
+        return node
+
+    def visit_Lambda(self, node):
+        """lambda x: x + 1 -> lambda _coconut_param: _coconut_param + 1, and lambda x: f(x) -> f"""
+        self.generic_visit(node)
+        args = node.args.args
+        if len(args) != 1 or ast.dump(node.args) != ast.dump(self.make_lambda(args[0].arg, node.body).args):
+            return node
+        return self.make_function(node.body, args[0].arg)
+
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        name, args = self.function_name(node.func), node.args
+        if isinstance(node.func, ast.Call) and self.is_name(node.func.func, "_coconut_tail_call_of") and len(node.func.args) == 1:
+            node.func, = node.func.args
+        elif isinstance(node.func, ast.Lambda) and len(args) == 1 and not node.keywords and len(self.uses_of_param(node.func.body)) == 1:
+            # (what's piped into an operator section or implicit partial is put straight into it)
+            return self.replace_param(node.func.body, args[0])
+        elif name in ("attrgetter", "methodcaller", "itemgetter", "_coconut_attritemgetter", "_coconut_partial", "_coconut_forward_compose"):
+            body = self.implicit_partial(node, name)
+            if body is not None:
+                return self.make_function(body)
+        if node.keywords or any(isinstance(arg, ast.Starred) for arg in args):
+            pass
+        elif len(args) == 2 and (name in self.binary_ops or name in self.comparisons):
+            func = self.operation(node.func, *args)
+            return func.body if func is not None else node
+        elif name in ("_coconut_left_section", "_coconut_partial") and len(args) == 2:
+            return self.operation(args[0], args[1], self.name(self.param)) or node
+        elif name == "_coconut_complex_partial" and len(args) == 4 and isinstance(args[1], ast.Dict) and len(args[1].values) == 1:
+            if ast.dump(args[1].keys[0]) == ast.dump(ast.parse("1", mode="eval").body):
+                return self.operation(args[0], self.name(self.param), args[1].values[0]) or node
+        return node
+
+    def implicit_partial(self, node, name):
+        """Get what a call to one of the functions that implicit partials compile to returns when it's called (or None if it's not that)."""
+        body = self.name(self.param)
+        if name == "_coconut_forward_compose":
+            for func in node.args:
+                if not isinstance(func, ast.Lambda) or len(self.uses_of_param(func.body)) != 1:
+                    return None
+                body = self.replace_param(func.body, body)
+            return body
+        if name == "_coconut_partial":
+            # (.$[0])
+            if len(node.args) == 1 and self.is_name(node.args[0], "_coconut_iter_getitem") and [keyword.arg for keyword in node.keywords] == ["index"]:
+                return self.call(node.args[0], body, node.keywords[0].value)
+            return None
+        if not node.args or name != "methodcaller" and node.keywords:
+            return None
+        if name == "itemgetter":
+            return ast.Subscript(value=body, slice=node.args[0], ctx=ast.Load()) if len(node.args) == 1 else None
+        attrs = self.string_parts(node.args[0])
+        if attrs is None and name != "_coconut_attritemgetter" or attrs is not None and not isinstance(attrs[0], str):
+            return None
+        for attr in attrs[0].split(".") if attrs is not None else ():
+            body = ast.Attribute(value=body, attr=attr, ctx=ast.Load())
+        if name == "methodcaller":
+            node.func, node.args = body, node.args[1:]
+            return node
+        for arg in node.args[1:]:
+            # (each is (whether it's a $[...], index))
+            if not isinstance(arg, ast.Tuple) or len(arg.elts) != 2:
+                return None
+            if ast.dump(arg.elts[0]) == ast.dump(ast.parse("True", mode="eval").body):
+                body = self.call(self.name("_coconut_iter_getitem"), body, arg.elts[1])
+            else:
+                body = ast.Subscript(value=body, slice=arg.elts[1], ctx=ast.Load())
+        return body
+
+    def visit_Subscript(self, node):
+        self.generic_visit(node)
+        # (Python 3.8 and below)
+        if type(node.slice).__name__ == "Index":
+            node.slice = node.slice.value
+        return node
+
+    def visit_Slice(self, node):
+        """x[1:2] -> x[_coconut.slice(1, 2)]"""
+        self.generic_visit(node)
+        ends = [end or ast.parse("None", mode="eval").body for end in (node.lower, node.upper, node.step)]
+        return self.call(ast.parse("_coconut.slice", mode="eval").body, *ends[:3 if node.step else 2])
+
+    @staticmethod
+    def call(func, *args):
+        call = ast.parse("f()", mode="eval").body
+        call.func, call.args = func, list(args)
+        return call
+
+    @staticmethod
+    def is_name(node, name):
+        return isinstance(node, ast.Name) and node.id == name
+
+    @staticmethod
+    def name(name):
+        return ast.Name(id=name, ctx=ast.Load())
+
+    @staticmethod
+    def function_name(node):
+        """Get the name of a function from the header, or of one in _coconut.operator."""
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute) and ast.dump(node.value) == ast.dump(ast.parse("_coconut.operator", mode="eval").body):
+            return node.attr
+        return None
+
+    @staticmethod
+    def make_lambda(param, body):
+        func = ast.parse("lambda " + param + ": None", mode="eval").body
+        func.body = body
+        return func
+
+    def make_function(self, body, param=None):
+        """Get the function that takes the given parameter (or self.param) and returns body."""
+        if param is not None:
+            if any(isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) for node in ast.walk(body)):
+                return self.make_lambda(param, body)
+            for node in self.uses_of_param(body, param):
+                node.id = self.param
+        if isinstance(body, ast.Call) and isinstance(body.func, ast.Name) and len(body.args) == 1 and not body.keywords:
+            if self.is_name(body.args[0], self.param) and body.func.id != self.param:
+                return body.func
+        return self.make_lambda(self.param, body)
+
+    def uses_of_param(self, body, param=None):
+        return [node for node in ast.walk(body) if self.is_name(node, param or self.param)]
+
+    def replace_param(self, body, value):
+        """Get body with its parameter replaced with value."""
+        if self.is_name(body, self.param):
+            return value
+        for node in ast.walk(body):
+            for field, child in ast.iter_fields(node):
+                if isinstance(child, ast.AST) and self.is_name(child, self.param):
+                    setattr(node, field, value)
+                elif isinstance(child, list):
+                    child[:] = [value if isinstance(item, ast.AST) and self.is_name(item, self.param) else item for item in child]
+        return body
+
+    def operation(self, func, left, right):
+        """Get the function that returns the result of the operator that func is on left and right (or None if it isn't one)."""
+        name = self.function_name(func)
+        if self.binary_ops.get(name) is not None:
+            return self.make_function(ast.BinOp(left=left, op=self.binary_ops[name](), right=right))
+        if name in self.comparisons:
+            return self.make_function(ast.Compare(left=left, ops=[self.comparisons[name]()], comparators=[right]))
+        return None
+
+
 class Verifier(object):
     """Checks that formatted code does the same thing as the original."""
     cache_size = 8
@@ -3717,11 +3956,11 @@ class Verifier(object):
             self.comps[target] = comp
         return comp
 
-    def summarize(self, code, masked=frozenset(), equate=False, mask_shown=False):
+    def summarize(self, code, masked=frozenset(), equate=None, mask_shown=False):
         """Get a summary of what code does: the strings and comments in it and the Python it compiles to
         (ignoring whitespace in the strings that compiled code uses to show Coconut code in error messages,
         and leaving out the strings in the compiled code that contain any of masked, and, if equate, without the
-        differences that EquivalentCode takes out, and, if mask_shown, without the code that MatchErrors show)."""
+        differences that it (EquivalentCode, or a subclass) takes out, and, if mask_shown, without the code that MatchErrors show)."""
         key = (code, masked, equate, mask_shown)
         with self.lock:
             if key in self.cache:
@@ -3787,10 +4026,10 @@ class Verifier(object):
         return (target, strings, comments, compiled, errs)
 
     @staticmethod
-    def summarize_compiled(compiled, masked=frozenset(), equate=False, mask_shown=False):
+    def summarize_compiled(compiled, masked=frozenset(), equate=None, mask_shown=False):
         """Get a summary of what compiled code does that doesn't depend on its layout
         (with strings in it that contain any of masked, ignoring whitespace, left out, and, if equate, without the
-        differences that EquivalentCode takes out, and, if mask_shown, without the code that MatchErrors show)."""
+        differences that it (EquivalentCode, or a subclass) takes out, and, if mask_shown, without the code that MatchErrors show)."""
         try:
             with warnings.catch_warnings():
                 # (e.g. invalid escape sequences in strings, which the compiler already warns about)
@@ -3811,7 +4050,7 @@ class Verifier(object):
                 return compiled
 
         if equate:
-            tree = EquivalentCode(tree).visit(tree)
+            tree = equate(tree).visit(tree)
 
         def summarize_str(value):
             # (on Python 2, a string without a prefix is bytes here, in UTF-8 if it's not from a bytes literal)
@@ -3853,16 +4092,16 @@ class Verifier(object):
         except CoconutSyntaxError:
             return False
 
-    def same_fixed(self, original, fixed, changed_lines, reordered=False):
-        """Whether fixed (original with deprecated or discouraged syntax replaced) does the same thing as the original code (see
-        EquivalentCode), without any warnings that the original doesn't have, ignoring the strings that compiled code uses
+    def same_fixed(self, original, fixed, changed_lines, reordered=False, equivalent=EquivalentCode):
+        """Whether fixed (original with deprecated or discouraged syntax replaced) does the same thing as the original code (other
+        than what equivalent takes out), without any warnings that the original doesn't have, ignoring the strings that compiled code uses
         to show the given changed lines in messages (and, if reordered, the order of the strings and comments in the code,
         but not in the Python it compiles to)."""
         # (lines that are just punctuation, like a closing parenthesis, could be in any string)
         masked = frozenset(any_whitespace_regex.sub("", line) for line in changed_lines if word_char_regex.search(line))
         try:
-            fixed_summary = self.summarize(fixed, masked, equate=True)
-            original_summary = self.summarize(original, masked, equate=True)
+            fixed_summary = self.summarize(fixed, masked, equate=equivalent)
+            original_summary = self.summarize(original, masked, equate=equivalent)
             if self.warning_counts(fixed) - self.warning_counts(original):
                 return False
         except CoconutSyntaxError:
@@ -3889,7 +4128,7 @@ isolated_verifier = Verifier()
 
 def format_code(code, verify=True, line_length=None, line_ranges=None):
     """Format Coconut code. Only whitespace changes (along with parentheses and trailing commas when splitting long
-    lines and pipelines onto several lines, and the syntax that fix_deprecated_syntax replaces), and only in ways that
+    lines and pipelines onto several lines, and the syntax that fix_deprecated_syntax and make_clearer replace), and only in ways that
     don't change what the code does. Lines that are line_length (default 90) characters or longer are split where possible.
 
     If line_ranges is given, as (first, last) pairs of line numbers (counting from 1), only the statements on those
@@ -3932,8 +4171,28 @@ def format_code(code, verify=True, line_length=None, line_ranges=None):
         code, runs = marked
     if verify:
         # (only when verifying, since the fixes are only kept if they don't change what the code does)
-        code = fix_deprecated_syntax(code, line_length)
-    formatter = Formatter(code, keep_indentation=runs is not None)
+        code = make_clearer(fix_deprecated_syntax(code, line_length), line_length)
+    formatted = lay_out(code, line_length, verify, only_some_lines=runs is not None)
+    if verify:
+        # (what make_clearer does can depend on how the code is split onto lines)
+        for _ in range(max_fallback_attempts):
+            clearer = make_clearer(formatted, line_length) if formatted != code else formatted
+            if clearer == formatted:
+                break
+            code, formatted = clearer, lay_out(clearer, line_length, only_some_lines=runs is not None)
+    if runs is not None:
+        formatted = unmark_line_ranges(formatted, runs)
+    while coding_ln is None and get_source_encoding(formatted.encode(default_encoding, "replace"))[0] != encoding:
+        # (a comment like '# coding: latin-1' only says what encoding a file is in if it's on one of the first two lines, so
+        #  the blank lines that kept it from being on one of them have to stay)
+        formatted = "\n" + formatted
+    return formatted.replace("\n", newline) if newline != "\n" else formatted
+
+
+def lay_out(code, line_length, verify=True, only_some_lines=False):
+    """Format just the whitespace in code (and the parentheses and trailing commas that splitting it onto several lines needs). If
+    only_some_lines, the rest of its lines are marked as ones to leave as they are (see mark_line_ranges)."""
+    formatter = Formatter(code, keep_indentation=only_some_lines)
     formatter.prepare()
     unsplit = formatter.render()
     splitter = PipelineSplitter(unsplit)
@@ -3963,23 +4222,17 @@ def format_code(code, verify=True, line_length=None, line_ranges=None):
                         formatted = wrapped
         if wrapper is not None and wrapper.candidates:
             formatted = apply_verified(code, wrapper)
-    if runs is None:
+    if not only_some_lines:
         hoister = ParenthesisHoister(formatted, line_length)
         if hoister.candidates:
             formatted = apply_verified(formatted, hoister) if verify else hoister.render()
     if formatted != unsplit:
         # (there are more blank lines around definitions that have been split)
         formatted = normalize_blank_lines(formatted)
-        if verify and runs is None:
+        if verify and not only_some_lines:
             # (splitting a long line can put strings that were next to each other on lines of their own)
             formatted = apply_fixes(Formatter(formatted), lambda formatter: string_concat_fixes(formatter.tokens)).code
-    if runs is not None:
-        formatted = unmark_line_ranges(formatted, runs)
-    while coding_ln is None and get_source_encoding(formatted.encode(default_encoding, "replace"))[0] != encoding:
-        # (a comment like '# coding: latin-1' only says what encoding a file is in if it's on one of the first two lines, so
-        #  the blank lines that kept it from being on one of them have to stay)
-        formatted = "\n" + formatted
-    return formatted.replace("\n", newline) if newline != "\n" else formatted
+    return formatted
 
 
 def check_line_ranges(line_ranges):

@@ -15443,7 +15443,7 @@ def test_formatter() -> bool:
         ("def f((|x,*xs|), y=(|)) = (| *xs |)$[0]\n", "def f((| x, *xs |), y=(|)) = (| *xs |)$[0]\n"),
         # (pipelines with two or more pipes get each step on its own line)
         ("xs|>map$(.+1)|>list\n", "(\n    xs\n    |> map$(.+1)\n    |> list\n)\n"),
-        ("def f(xs) = xs|>map$(x=>x+1)|>list  # comment\n", "def f(xs) = (\n    xs\n    |> map$(x => x + 1)\n    |> list\n)  # comment\n"),
+        ("def f(xs) = xs|>map$(x=>x+1)|>list  # comment\n", "def f(xs) = (\n    xs\n    |> map$(.+1)\n    |> list\n)  # comment\n"),
         ("class A:\n    def f(self, xs):\n        return (xs |> g |> h)\n", "class A:\n    def f(self, xs):\n        return (\n            xs\n            |> g\n            |> h\n        )\n"),
         ("print(xs |> g |> h)\n", "print(\n    xs\n    |> g\n    |> h\n)\n"),
         ("y = a \u21a6 b \u21a6 c\n", "y = (\n    a\n    \u21a6 b\n    \u21a6 c\n)\n"),
@@ -15479,7 +15479,7 @@ def test_formatter() -> bool:
         ("ys = xs |> map$(\n    f) |> list\n", "ys = xs |> map$(\n    f) |> list\n"),
         #  (including with soft keywords that can only be names there)
         ("data = match |> matches.where$(data=case) |> x.data\n", "data = (\n    match\n    |> matches.where$(data=case)\n    |> x.data\n)\n"),
-        ("ys = xs |> map$(match => match.group(1)) |> list\n", "ys = (\n    xs\n    |> map$(match => match.group(1))\n    |> list\n)\n"),
+        ("ys = xs |> map$(match => -match.group(1)) |> list\n", "ys = (\n    xs\n    |> map$(match => -match.group(1))\n    |> list\n)\n"),
         ("y = xs |> g |> h  # NOQA\n", "y = xs |> g |> h  # NOQA\n"),
         ("ys = xs |> map$(.+1) |> y => [z for (z, [_]) in y]\n", "ys = xs |> map$(.+1) |> y => [z for (z, [_]) in y]\n"),
         ("f = (x)=>x\ng = x=>x\n", "f = (x) => x\ng = x => x\n"),
@@ -15669,6 +15669,52 @@ def test_formatter() -> bool:
         ("\n\n# a comment\nx  = 1\n", "# a comment\nx = 1\n"),
     ]:
         assert format_code(code) == formatted == format_code(formatted), (code, format_code(code), format_code(formatted))
+    if not PY2:
+        # (nested calls that go through some items one step at a time become pipelines)
+        for code, formatted in [
+            ("ys = sorted(set(map(f, xs)))  # a\n", "ys = (\n    xs\n    |> map$(f)\n    |> set\n    |> sorted\n)  # a\n"),
+            ("def f(self, xs):\n    return \", \".join(map(str, sorted(xs, key=len)))\n", "def f(self, xs):\n    return (\n        xs\n        |> sorted$(key=len)\n        |> map$(str)\n        |> \", \".join\n    )\n"),
+            ("def f(xs) = list(filter((def (x: int) => x > 1), sorted(xs)))\n", "def f(xs) = (\n    xs\n    |> sorted\n    |> filter$(def (x: int) => x > 1)\n    |> list\n)\n"),
+            #  (two calls only do if the inner one doesn't fit on one line)
+            ("result = list(map(some_function_with_a_name, the_name_of_some_items_that_are_long.whose_attribute_is_as_well))\n", "result = (\n    the_name_of_some_items_that_are_long.whose_attribute_is_as_well\n    |> map$(some_function_with_a_name)\n    |> list\n)\n"),
+            #  (but not if they're only part of something, don't start with some items, make data, need more than one argument from the
+            #   calls in them, or have a comment that could be about them)
+        ] + [(code, code) for code in (
+            "ys = list(map(f, xs))\n",
+            "n = str(int(len(xs)))\n",
+            "print(sorted(set(map(f, xs))))\n",
+            "ys = sorted(set(map(f, xs))) + [1]\n",
+            "for x in sorted(set(map(f, xs))):\n    pass\n",
+            "assert sorted(set(map(f, xs)))\n",
+            "@f(set(map(f, xs)))\ndef g() = 1\n",
+            "ys = sorted(set(map(f, xs, zs)))\n",
+            "ys = Some(list(map(f, xs)))\n",
+            "self.items.append(list(map(f, xs)))\n",
+            "ys = sorted(set(map(f, [x for x in xs])))\n",
+            "ys = sorted(set(map(f(g(1)), xs)))\n",
+            "ys = sorted(set(map(f, xs)))  # type: ignore\n",
+            "ys = sorted(set(map(f, xs)))  # fmt: skip\n",
+        )] + [
+            # (lambdas given to built-ins become operator sections, implicit partials, or what they call)
+            ("def f(xs) = map(x => x + 1, xs)\n", "def f(xs) = map((.+1), xs)\n"),
+            ("def f(xs) = xs |> map$(x => 2 * x)\n", "def f(xs) = xs |> map$(2*.)\n"),
+            ("def f(xs, n) = xs |> filter$(x => x not in n)\n", "def f(xs, n) = xs |> filter$(. not in n)\n"),
+            ("def f(xs) = sorted(xs, key=x => x.name)\n", "def f(xs) = sorted(xs, key=.name)\n"),
+            ("def f(xs) = max(xs, key=x => x[0])\n", "def f(xs) = max(xs, key=.[0])\n"),
+            ("def f(xs) = map(lambda x: str(x), xs)\n", "def f(xs) = map(str, xs)\n"),
+            #  (unless that could change what they do or give a warning, or something else calls them)
+        ] + [(code, code) for code in (
+            "def f(xs):\n    n = 1\n    ys = map(x => x + n, xs)\n    n = 2\n    return ys\n",
+            "def f(xs) = map(x => x + g(), xs)\n",
+            "def f(xs) = map(x => x + undefined, xs)\n",
+            "def f(xs) = map(x => x + x, xs)\n",
+            "def f(xs) = map((x=1) => x + 1, xs)\n",
+            "def f(xs) = filter(x => x % 2 == 0, xs)\n",
+            "def f(xs) = g(x => x + 1, xs)\n",
+            "def f(xs) = map(x => x + 1, xs)  # NOQA\n",
+            "from a import *\n\ndef f(xs) = map(x => x + 1, xs)\n",
+        )]:
+            assert format_code(code) == formatted == format_code(formatted), (code, format_code(code), format_code(formatted))
     # (long lines are split as in Black, shown here with a shorter line length)
     for code, formatted in (
         ("y = f(first, second, third, fourth_arg_x1)\n", "y = f(\n    first, second, third, fourth_arg_x1\n)\n"),

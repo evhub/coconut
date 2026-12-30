@@ -1205,7 +1205,7 @@ repos:
     -   id: coconut-format
 ```
 
-Other than replacing deprecated and discouraged syntax (see below), the formatter only changes whitespace (and adds parentheses and trailing commas when it splits lines), following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
+Other than replacing deprecated and discouraged syntax and writing nested calls and lambdas more simply (see below), the formatter only changes whitespace (and adds parentheses and trailing commas when it splits lines), following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
 - indentation is four spaces per level, and inside a bracket that ends its line, the contents are indented one more level than that line (or two, as in [PEP 8](https://peps.python.org/pep-0008/#indentation), in a line that opens a block, like a `def`'s parameters, unless the closing bracket is on a line of its own), with a closing bracket that starts a line back at that line's indentation (other lines that continue a statement, like ones lined up with what comes after a bracket, stay lined up);
 - spaces go around binary operators (including Coconut's, like `|>` and `=>`) and after commas and colons, but not inside brackets (other than those of [lazy lists](#lazy-lists), as in `(| x, y |)`), with the same exceptions as in Black for keyword arguments (`f(x=1)`), simple powers (`x**2`), and slices (`xs[1:2]`, but `xs[i + 1 :]`), while Coconut-specific syntax like [operator functions](#operator-functions) and sections (`(+)`, `(.+1)`), [partial application](#partial-application) (`f$(x)`), and equality patterns (`case ==x:`) keeps its usual spacing, [custom operators](#custom-operators) (which are single operators from the line after the one that declares or imports them, as they are to the compiler) get a space on each side when they're between two operands (`x <op> y`, and likewise `x <op>= y`) and otherwise keep the spacing they have (`<op> x`, `x <op>`), and comments get two spaces before them (when they follow code) and a space after the `#` (except for comments like `#!` and `#:`);
 - trailing whitespace is removed, as are blank lines at the start of the file and right after a block opener or decorator, and runs of blank lines are capped at two at the top level and one inside blocks;
@@ -1214,7 +1214,7 @@ Other than replacing deprecated and discouraged syntax (see below), the formatte
   ```coconut
   ys = (
       xs
-      |> map$(x => x + 1)
+      |> map$(.+1)
       |> filter$(.>0)
       |> list
   )
@@ -1275,7 +1275,13 @@ Likewise, where Coconut gives a warning (or an [error with `--strict`](#strict-m
 
 It leaves all other warnings, such as the one for `(.%2==0)`, for you to look at, and any code with a `# NOQA` comment that turns off the warning as it is.
 
-The formatter only makes each of these replacements if the result does the same thing as before: it has to compile to the same Python, apart from messages that show the changed line and the names, `object`s, and `+`s above.
+The formatter also makes two of the [language server's refactorings](#language-server), but only in the cases where the result is clearer nearly every time:
+- nested calls that put some items through [`map`](#enhanced-built-ins), `filter`, `filterfalse`, `takewhile`, `dropwhile`, `starmap`, `reduce`, [`scan`](#scan), [`thread_map`, or `process_map`](#process_map-and-thread_map) and at least two other functions (or one, if the innermost call is on several lines, such as because it's too long for one) become a [pipeline](#pipes), if they're all of a statement or its value, as in `xs |> map$(f) |> set |> sorted` for `sorted(set(map(f, xs)))`, with each step on its own line as above; and
+- lambdas that are given to a built-in like `map`, `filter`, or `sorted` (as its `key`) or are a step of a pipeline become an [operator section, implicit partial](#implicit-partial-application), or just the function that they call, if that's all that they are, as in `(.+1)` for `x => x + 1`, `.name` for `x => x.name`, and `f` for `x => f(x)`. Since a lambda looks up the names in it each time it's called, while an operator section only does so once, the formatter leaves lambdas alone that use anything that could change in between (or, in notebooks, anything from another cell).
+
+It leaves lines with comments for other tools on them (such as `# NOQA` or `# type: ignore`) alone here as well, and only does this when it runs on Python 3.
+
+The formatter only makes each of these replacements if the result does the same thing as before: it has to compile to the same Python, apart from messages that show the changed line and the names, `object`s, `+`s, and lambdas above.
 
 To leave code exactly as you wrote it (a hand-aligned table, say), put it between a `# fmt: off` comment and a `# fmt: on` comment, each on a line of its own (without a `# fmt: on`, the rest of the file is left alone), or end a line with `# fmt: skip` (after any other comment, as in `# NOQA  # fmt: skip`) to leave the whole statement that line is part of alone, as in Black. The formatter then changes nothing in those lines, including deprecated syntax, except that a statement moves along with the block it's in when that block's indentation changes, so that the code still lines up:
 ```coconut
