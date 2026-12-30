@@ -9810,9 +9810,14 @@ def f[T](x):
             "x => y", "=> x", "(=> x)", "def (x) => y", "[\n        x,  # c\n        y\n    ]", "if x: x", "if x:\n        [y]", "g(x); [x]", "x  # c",
         ):
             assert expr_stmt_warnings(in_expr_stmt_func(inert_stmt)) == [("nothing", False)], inert_stmt
-        for inert_stmt in ("[x]\n    + y", "[x]\n    -y", "x  # c\n\n    # d\n    + g(x)", "x\n    .foo(1)", "x\n    + x\n    + g(x)"):
+        for inert_stmt in (
+            "[x]\n    + y", "[x]\n    -y", "x  # c\n\n    # d\n    + g(x)", "x\n    .foo(1)", "x\n    + x\n    + g(x)", "x\n    .foo(g(1))\n    .bar",
+        ):
             assert expr_stmt_warnings(in_expr_stmt_func(inert_stmt)) == [("nothing", True)], inert_stmt
-        for dropped_stmt in ("g(x)\n    + g(y)", "x.y\n    - 1", "x[0]\n    + x[1]\n    + x[2]", "x |> g\n    + 1", "x + y\n    + 1", "x == y\n    + 1"):
+        for dropped_stmt in ("g(x)\n    + g(y)", "x.y\n    - 1", "x[0]\n    + x[1]\n    + x[2]", "x |> g\n    + 1", "x + y\n    + 1", "x == y\n    + 1",
+            "g(x)\n    .foo()", "x.y  # c\n\n    # d\n    .foo('a', [1])  # e\n    .bar.baz(g(x))[0]", "x |> g\n    .foo", "g(\n        x,\n    )\n    .foo(\n        y,\n    )",
+            "if y: g(x)\n    .foo()",
+        ):
             assert expr_stmt_warnings(in_expr_stmt_func(dropped_stmt)) == [("dropped", True)], dropped_stmt
         # (after a statement that isn't just an expression, but ends with one)
         for assigned in (
@@ -9820,8 +9825,14 @@ def f[T](x):
             "if x: x = y", "x = [\n        x,\n\n        y,\n    ]", "x = \\\n        y", "x = y  # c\n\n    # + d", "def h(x) = x",
         ):
             assert expr_stmt_warnings(in_expr_stmt_func(assigned + "\n    + g(y)")) == [("dropped", "prev")], assigned
+            assert expr_stmt_warnings(in_expr_stmt_func(assigned + "\n    .foo(1, 'a')\n    .bar")) == [("nothing", "prev")], assigned
+            assert expr_stmt_warnings(in_expr_stmt_func(assigned + "\n    .foo(g(y))")) == [("dropped", "prev")], assigned
         assert expr_stmt_warnings(in_expr_stmt_func("x = y\n    - y * 2  # c\n    + y\n    - 1")) == [("dropped", "prev")]
         assert expr_stmt_warnings(in_expr_stmt_func("x = y\n    -1")) == [("nothing", "prev")]
+        assert expr_stmt_warnings(in_expr_stmt_func("pass\n    .foo(1)")) == [("nothing", False)]
+        # (what a function returns)
+        assert expr_stmt_warnings("def f(x, g) =\n    g(x)\n    .foo('a')\n    .bar()\n") == [("dropped", True)]
+        assert expr_stmt_warnings("case def f:\n    case(x) =\n        str(x)\n        .foo()\n    case(x, y) = y\n") == [("dropped", True)]
         for used_stmt in (
             # (strings, and what stands for doing nothing)
             '"a"', '"""a"""', '"a" + "b" |> g', "...", "None", "pass",
@@ -9829,6 +9840,7 @@ def f[T](x):
             "g(x)", "x |> g", "[g(x)]", "[g(y) for y in x]", "x.y", "x[0]", "x >> y", "x == y", "x + y", "-x", "not x", "x and y", "x if y else x",
             "1 / 0", "[*x]", "{**x}", "x, g(x)", "x = y", "[x, y] = x", "x: int", "del x", "return x", "raise x",
             "x.y = [x]", "x = [y]\n    x = + y", "x = y\n    -y\n    +g(x)", "x = y\n    + y |> g", "x = y\n    (+ g(y))", "g(x)\n    -y", "g(x)\n    +y |> g", "x = y; [x] |> g",
+            "g(x)\n    .foo() |> g", "g(x)\n    (.foo())", "x = y\n    .foo() |> g", "g(x)\n    .5 |> g", "print(x)\n    .foo() |> g",
             # (what the line before can't have been meant to go on with)
             "x = y;\n    + y", "pass\n    + y", "del x\n    + y", "global z\n    + y", "if y:\n        x = y\n    + y", "if y:\n        + y",
             # (what's only there to see whether it raises an error, or for type checkers)
@@ -9839,6 +9851,8 @@ def f[T](x):
         # (what a function returns, what the names of an import, which could be lazy, or of a class body could do, and values
         #  that are used)
         for used_code in (
+            "def f(x) =\n    y = x\n    .foo(y)\n", "def f(x) =\n    print(x)\n    .foo(x)\n", 'def f(x) =\n    """Docs."""\n    .foo(x)\n',
+            "def f(x) =\n    None\n    .foo(x)\n", "def f(x, g) =\n    g(x)\n    (.foo(x))\n",
             "def f(x) = x\n", "def f(x) =\n    x\n", "def f(x) =\n    print(x)\n    -x\n", "def f(x) =\n    y = [x]\n    [y]\n", "def f(x) =\n    y = x\n    + y\n",
             "case def f:\n    case([x]) = x\n    case(x) =\n        [x]\n", "def f(x) = def (y) => print(y); x\n",
             "import os\nos\n", "class A:\n    print\n", "class A:\n    def f(self):\n        __class__\n", "x = 1\nz = match x:\n    case 1 = 2\n    case _ = x\n", "x = where:\n    y = 5\n    [y]\n",

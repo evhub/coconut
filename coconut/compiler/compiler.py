@@ -10353,6 +10353,12 @@ if TYPE_CHECKING:
     #  there, or the start of a .name or .name(...), which is only a function there
     continued_line_regex = lazy_compile_regex(r"\n(?:\s|#\d+" + unwrapper + r")*(?P<op>[+-](?!>)(?P<space>\s)?|\.[^\W\d])", re.U)
     comment_ref_regex = lazy_compile_regex(r"#(\d+)" + unwrapper)
+    # (in source with the contents of its brackets blanked out) a line that's nothing but .name and .name(...) calls, and
+    #  (without any strings in it) one that doesn't call anything when it's evaluated
+    attr_partial_regex = lazy_compile_regex(r"(?:\.[^\W\d]\w*(?:\( *\)|\[ *\])*)+\Z", re.U)
+    inert_attr_partial_regex = lazy_compile_regex(r"(?:\.[^\W\d]\w*(?:\([^()\[\]{}]*\))?)+\Z", re.U)
+    # what doesn't give anything that a .name on the line below it could have been meant for
+    valueless_call_regex = lazy_compile_regex(r"print\s*\(")
     # what a statement that ends with an expression starts with, or, if that's not what it starts with, has in it (along with
     #  what find_top_level_assign finds)
     ends_with_expr_regex = lazy_compile_regex(r"(?:return|raise|assert|yield)\b")
@@ -10408,6 +10414,10 @@ if TYPE_CHECKING:
             or self.coconut_augassign_regex.search(prev_stmt) is not None
         )
 
+    def is_attr_partial(self, source):
+        """Determine whether the given processed source of a statement is nothing but .name and .name(...) calls."""
+        return source.startswith(".") and self.attr_partial_regex.match(top_level_text(source)) is not None
+
     def check_expr_stmt(self, original, loc, stmt):
         """Check for a statement at loc that's just an expression, with the given compiled code, whose value is thrown away even
         though it can't do anything else, or even though the next line looks like it was meant to be part of the expression or
@@ -10420,12 +10430,26 @@ if TYPE_CHECKING:
         continued = self.continued_line_regex.match(original, end) if end != -1 else None
         is_type_expr = self.type_expr_only_regex.match(stmt)
         may_be_inert = is_type_expr or self.inert_expr_start_regex.match(original, loc) or self.inert_lambda_regex.match(stmt)
+        # (a pipeline, for example, can start with a .name(...) that's supposed to be a function)
+        if continued and continued.group("op").startswith("."):
+            next_line = strip_comment(original[continued.start("op"):line_bounds(original, continued.start("op"))[1]])
+            next_is_partial = (
+                self.is_attr_partial(next_line)
+                and not self.valueless_call_regex.match(original, loc)
+                # (a docstring can be above the function that a function returns)
+                and inert_expr_kind(self.str_ref_regex.sub("''", strip_comment(original[loc:end]))) not in ("string", "placeholder")
+            )
+        else:
+            next_is_partial = False
         if not continued and not may_be_inert:
             return self.check_unreturned_value(original, loc, end)
 
         stmts = split_top_level(self.comment_ref_regex.sub("", original[loc:end if end != -1 else len(original)]), ";")
         source = stmts[0].rstrip()
         kind = "type expression" if is_type_expr else None
+        is_partial = self.is_attr_partial(source)
+        if is_partial and self.inert_attr_partial_regex.match(source):
+            kind = "partial"
         if may_be_inert:
             # (what's in a string doesn't matter here, other than for an f-string, which has a prefix)
             for code in (source, stmt) if self.inert_lambda_regex.match(stmt) else (source,):
@@ -10439,11 +10463,12 @@ if TYPE_CHECKING:
             if kind is not None and self.expr_stmt_is_wanted(original, loc, kind):
                 return None
 
-        # (with a space after it, a + or - can't have been meant as a sign, as the one in 'print(x)' and then '-x' could be)
+        # (with a space after it, a + or - can't have been meant as a sign, as the one in 'print(x)' and then '-x' could be, while
+        #  a .name(...) that's on a line of its own could only be a function that nothing calls, or that's returned)
         already_found = loc in self.continued_line_locs
         if continued and (
             len(stmts) > 1
-            or kind is None and (not (already_found or continued.group("space")) or find_top_level_assign(source) != -1)
+            or kind is None and (not (already_found or continued.group("space") or next_is_partial) or find_top_level_assign(source) != -1)
         ):
             continued = None
         if continued:
@@ -10452,8 +10477,9 @@ if TYPE_CHECKING:
         if already_found:
             return None
         # (if what it compiles to doesn't start with the + or - too, it passes the result to something, as in '+ x |> print')
-        continues_prev = source.startswith(("+", "-")) and not source.startswith("->") and (
+        continues_prev = (is_partial or source.startswith(("+", "-")) and not source.startswith("->")) and (
             kind is not None
+            or is_partial and not self.expr_stmt_is_wanted(original, loc, "expression")
             or source[1:2].isspace() and stmt.startswith(source[0]) and not self.expr_stmt_is_wanted(original, loc, "expression")
         ) and self.follows_assign_or_return(original, loc)
 
