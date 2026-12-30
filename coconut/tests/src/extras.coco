@@ -13549,9 +13549,9 @@ changed = 5
             return weakref.ref(obj)
         module = run("changing", "def f([x, 1]) = x", False)
         obj_refs = [obj_error(module)]
-        parsed = match_explainer.kept_code[-1]
+        parsed: match_explainer.ParsedCode = list(match_explainer.kept_code)[-1]
         obj_refs.append(obj_error(module))
-        assert match_explainer.kept_code[-1] is parsed
+        assert list(match_explainer.kept_code)[-1] is parsed
         for _ in range(3):
             gc.collect()
         assert [ref() for ref in obj_refs] == [None, None]
