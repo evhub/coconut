@@ -2004,6 +2004,8 @@ class Refactorer(object):
         check(loop.items[0].is_name("for") and loop.items[-1].is_op(":") and i and len(loop.children) == 1)
         check(i + 1 == len(siblings) or not siblings[i + 1].items[0].is_name("else"))
         first, inner = siblings[i - 1], loop.children[0]
+        self.check_understood(first.items)
+        self.check_understood(loop.items)
         check(len(first.items) == 3 and first.items[0].kind == NAME and first.items[1].is_op("=") and first.items[2].is_group("[") and not first.items[2].items)
         start, end = self.span(first.items)[0], end_of_statement(loop)
         check(start[0] < loop.items[0].line and not self.lines[start[0]][:start[1]].strip() and not self.lines[end[0]][end[1]:].strip())
@@ -2061,6 +2063,7 @@ class Refactorer(object):
         items, children = siblings[i].items, siblings[i].children
         def_index = FileScopes.function_index(items)
         check(def_index is not None and not any(item.is_name("case", "yield") for item in items[:def_index]))
+        self.check_understood(items)
         end = header_end(items, def_index + 1, (":", "="))
         check(end is not None and items[end].is_op(":"))
         statements = [items[end + 1:]] if items[end + 1:] else [child.items for child in children]
