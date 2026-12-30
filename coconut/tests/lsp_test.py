@@ -728,6 +728,7 @@ def main(xs):
     # (but not if it'd be evaluated earlier than something that matters, more or less often, or somewhere else)
     ("def main(xs) = f(g(1), «g(2)»)", "Extract variable", None),
     ("def main(xs) = f((y := 1), «(y, 2)»)", "Extract variable", None),
+    ("def main(xs) = xs |> f |> (. + «xs[0]»)", "Extract variable", None),
     ("def main(xs) = f(1 if xs else «g(2)»)", "Extract variable", None),
     ("def main(xs) = xs and «g(2)»", "Extract variable", None),
     ("def main(xs):\n    while f(«g(xs)») > 100: pass", "Extract variable", None),
@@ -748,6 +749,7 @@ def main(xs):
     ("def main(xs) = [«f(x, xs[0])» for x in xs]", "Extract function", "def new_function(x, xs) = f(x, xs[0])\n\n\ndef main(xs) = [new_function(x, xs) for x in xs]"),
     ("def main(xs) = f(sum(x + i for i, x in «enumerate(xs)»), 2)", "Extract function", "def new_function(xs) = enumerate(xs)\n\n\ndef main(xs) = f(sum(x + i for i, x in new_function(xs)), 2)"),
     ("def main(xs) = f(sum(x + i for i, «x in enumerate(xs)»), 2)", "Extract function", None),
+    ('__all__ = «["main"]»\ndef main(xs) = 1', "Extract function", None),
     # (or from statements)
     ("def main(xs):\n    total = 0\n    «for x in xs:\n        total += f(x)\n        # the last one\n        last = g(x)\n    total *= 2»\n    return total", "Extract function", """\
 def new_function(xs, total):

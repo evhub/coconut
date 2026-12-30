@@ -1219,8 +1219,16 @@ class Refactorer(object):
         self.check_contents(region.items, (), (":=",))
         for items in region.before:
             check(self.commute(node, self.parser.parse(items)))
-        for parent, index in above:
+        for depth, (parent, index) in enumerate(above):
             check(parent.parts[index][1])
+            if parent.kind == "pipe" and index:
+                # (what's piped into earlier has been called by then)
+                check(index == 1 or self.is_fixed(node))
+                step = above[depth + 1][0] if depth + 1 < len(above) else None
+                if step is not None and step.kind == "implicit partial" and self.effect(node) == ACT:
+                    # (.a.b(<node>) gets .a first, and .a().b(<node>) calls it)
+                    head = [item for item in step.items if item.end_position() <= node.start]
+                    check(len(head) == 1 or len(head) == 2 and head[1].text not in self.facts.attributes)
             for i, (part, when) in enumerate(parent.parts):
                 if when and i != index and (i < index or parent.unordered):
                     check(self.commute(node, part, parent))
@@ -1439,10 +1447,12 @@ class Refactorer(object):
             i -= 1
         parent, index = above[i] if i >= 0 else (None, None)
         # (what's piped into can be evaluated before or after what's piped into it, depending on what it is)
-        check(parent is None or parent.kind != "pipe" or not index or self.effect(node) == STABLE)
+        check(parent is None or parent.kind != "pipe" or not index or self.is_fixed(node))
         check(not self.is_callee(node, above))
         self.check_no_directives(node.start, node.end)
         self.check_not_recursive(node.items, path)
+        siblings, i = path[-1]
+        check(not siblings[i].items[0].is_name("__all__"))  # (which is read without being run)
         params = self.parameters(node, path)
         name = self.new_name("new_function")
         code = "def " + name + "(" + ", ".join(params) + ") = " + self.value_source(node) + "\n"
