@@ -673,7 +673,7 @@ MAX_LINE_LENGTH = 100  # of what rewriting something puts on a single line
 # functions that take a function and then what it's for, whose calls are clearer as the steps of a pipeline
 _PIPED_INTO = ("map", "filter", "filterfalse", "takewhile", "dropwhile", "starmap", "reduce", "scan", "thread_map", "process_map")
 # the start of any code that the formatter could rewrite
-_could_format_regex = re.compile(r"=>|\u21d2|\b(?:" + "|".join(_PIPED_INTO) + r")\(")
+_could_format_regex = re.compile(r"\b(?:" + "|".join(_PIPED_INTO) + r")\(")
 
 
 class Region(object):
@@ -1976,10 +1976,9 @@ class Refactorer(object):
 
     # ------------------------------------------------------------------ what the formatter rewrites
 
-    def clear_rewrites(self, line_length, known_names):
+    def clear_rewrites(self, line_length):
         """The edits for each of the rewrites that make code clearer nearly every time, for the formatter: nested calls that go through some
-        items one step at a time as a pipeline, and lambdas that are exactly an operator section, an attribute, or another function as that.
-        Names that aren't in the file (which could be from another cell of a notebook) have to be in known_names (the built-ins)."""
+        items one step at a time as a pipeline."""
         found = []
         # (parsing only the statements that could have something to rewrite in them, which is most of what makes this fast)
         possible = [i for i, line in enumerate(self.lines) if _could_format_regex.search(line)]
@@ -1996,13 +1995,11 @@ class Refactorer(object):
             except CannotRefactor:
                 continue
             for region in regions:
-                node = self.parser.parse(region.items)
                 if region.items[-1] is items[-1] and not region.is_assert and not items[0].is_name(*_HEADERS) and not items[0].is_op("@"):
                     try:
-                        found.append(self.to_clear_pipeline(node, line_length))
+                        found.append(self.to_clear_pipeline(self.parser.parse(region.items), line_length))
                     except CannotRefactor:
                         pass
-                found += self.to_clear_functions(path, node, known_names)
         return found
 
     def paths(self, siblings, above=()):
@@ -2087,24 +2084,6 @@ class Refactorer(object):
             return False
         return node.kind in ("name", "attribute", "index", "list", "tuple", "literal") and not self.has_call(node)
 
-    def to_clear_functions(self, path, node, known_names, above=()):
-        """Turn the lambdas in a Node that to_section can turn into something simpler into that."""
-        found = []
-        nodes = list(above) + [(node, None)]
-        if node.kind == "lambda":
-            try:
-                edits = self.to_section(path, nodes, is_simple=True)
-                start, end = self.span(node.items)
-                for use in self.uses_in(start, end):
-                    check(use.kind != REF or use.name in known_names or self.scopes.lookup(use.name, use.scope))
-                return [edits]
-            except CannotRefactor:
-                pass
-        for i, (part, _) in enumerate(node.parts):
-            if part.items:
-                found += self.to_clear_functions(path, part, known_names, list(above) + [(node, i)])
-        return found
-
     # ------------------------------------------------------------------ lambdas
 
     def function_argument(self, nodes, kinds):
@@ -2149,9 +2128,8 @@ class Refactorer(object):
             if use.kind == REF:
                 check(use.name not in self.facts.shared and (now or not found or self.is_constant(found, path)))
 
-    def to_section(self, path, nodes, is_simple=False):
-        """Turn x => x + 1 into (. + 1) (whose parentheses can be a partial's own), or x => f(y, x) into f$(y) (unless
-        is_simple)."""
+    def to_section(self, path, nodes):
+        """Turn x => x + 1 into (. + 1) (whose parentheses can be a partial's own), or x => f(y, x) into f$(y)."""
         node, whole, above, now = self.function_argument(nodes, ("lambda",))
         check(node.params is not None and len(node.params) == 1 and node.params[0].kind == NAME)
         self.check_comments(whole.start, whole.end)
@@ -2180,7 +2158,7 @@ class Refactorer(object):
             return section(self.source(left.items) + " " + body.ops[0] + " .")
         if body.kind == "call" and any(arg.kind == "" and is_param(arg.node) for arg in body.args):
             callee = body.callee
-            check(callee.kind == "name" and not (is_simple and len(body.args) > 1))
+            check(callee.kind == "name")
             self.check_constant_names(callee, path, now)
             for arg in body.args:
                 check(arg.kind in ("", "=") and arg.node is not None)

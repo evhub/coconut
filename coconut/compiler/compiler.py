@@ -9909,6 +9909,14 @@ if TYPE_CHECKING:
         self.check_none_coalesce_operands(original, tokens)
         return self.pipe_handle(original, loc, tokens)
 
+    # a method of a string, as in ", ".join
+    str_method_regex = lazy_compile_regex(re.escape(strwrapper) + r"\d+" + re.escape(unwrapper) + r"\.[^\W\d]\w*\Z", re.U)
+
+    def piped_func_code(self, func):
+        """Get the code for calling the given function on what's piped into it, up to its arguments."""
+        # (which has to look like any other call of a method of a string for tail call optimization to leave it alone)
+        return func if self.str_method_regex.match(func) else "(" + func + ")"
+
     def pipe_handle(self, original, loc, tokens, **kwargs):
         """Process pipe calls."""
         self.internal_assert(set(kwargs) <= set(("top", "outer", "value_used")), original, loc, "unknown pipe_handle keyword arguments", kwargs)
@@ -10035,7 +10043,7 @@ if TYPE_CHECKING:
                         self.warn_pipe_into_chain(original, loc)
                     # (a partial with a ?, as in x |> f$(?, y), which would evaluate y before x)
                     if isinstance(func, PlaceholderPartialResult) and not stars and self.can_swap_evaluation(original, subexpr, func.values_after):
-                        return "({f})({args})".format(f=func.func, args=join_args((func.args_before, subexpr, func.args_after)))
+                        return self.piped_func_code(func.func) + "(" + join_args((func.args_before, subexpr, func.args_after)) + ")"
                     # Pyright types the parameters of a lambda that's called directly as if its arguments
                     #  weren't unpacked, so pass star piped lambdas to the star pipe functions instead,
                     #  whose overloads give the lambda's parameters their types
@@ -10045,7 +10053,7 @@ if TYPE_CHECKING:
                             x=subexpr,
                             f=func,
                         )
-                    return "({f})({stars}{x})".format(f=func, stars=star_str, x=subexpr)
+                    return self.piped_func_code(func) + "(" + star_str + subexpr + ")"
                 elif name == "partial":
                     func, pos_args, star_args, kwd_args, dubstar_args = split_item
                     # (a left operator section, as in 3 |> (2 ** .), whose operator can go in directly)
@@ -10059,7 +10067,7 @@ if TYPE_CHECKING:
                         star_args = self.universalize_star_args(star_args + [piped_args], later_args=kwd_args + dubstar_args)
                     else:
                         star_args = star_args + [subexpr]
-                    return "({f})({args})".format(f=func, args=join_args(pos_args, star_args, kwd_args, dubstar_args))
+                    return self.piped_func_code(func) + "(" + join_args(pos_args, star_args, kwd_args, dubstar_args) + ")"
                 elif name == "implicit partial":
                     if stars:
                         kinds = set(step[0] for step in split_item)
