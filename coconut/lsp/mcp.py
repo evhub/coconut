@@ -404,6 +404,9 @@ class McpServer(object):
 
 
 def serve_mcp():
+    # (which is always in UTF-8, unlike what Python uses by default on Windows)
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     out = sys.stdout
     sys.stdout = sys.stderr  # keep stray prints out of the protocol stream
     return McpServer(sys.stdin, out).run()

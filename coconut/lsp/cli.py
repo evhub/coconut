@@ -508,6 +508,9 @@ def main(argv=None):
     if command == "mcp":
         from coconut.lsp.mcp import serve_mcp
         return serve_mcp()
+    # (show what the encoding of our output doesn't have, which is most characters in a pipe on Windows, as Python does in errors)
+    if getattr(sys.stdout, "errors", None) in ("strict", "surrogateescape") and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     if command == "info":
         from coconut.lsp.compiler import coconut_info, coconut_unavailable_message
         from coconut.lsp.intel import jedi_available

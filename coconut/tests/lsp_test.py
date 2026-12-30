@@ -2599,6 +2599,30 @@ def test_completion_before_imports_are_compiled(tmp_path):
     assert completions() == ["triple"]
 
 
+def test_overlay_file_in_use(tmp_path, monkeypatch):
+    # what another process, such as a type checker, is reading can't be replaced on Windows, and so gets replaced later instead
+    from coconut.lsp.overlay import Overlay
+    root = tmp_path / "proj"
+    write_files(root, {"main.coco": "import a\n", "a.coco": "x = 1\n"})
+    overlay = Overlay(lambda code: "# compiled\n" + code, str(tmp_path / "mirror"))
+
+    def prepare():
+        overlay.prepare(str(root / "main.coco"), "import a\n", [str(root)])
+        mirrored = Path(overlay.mirror_path(str(root / "a.coco"), [str(root)]))
+        assert not list(mirrored.parent.glob("*.tmp"))
+        return mirrored.read_text()
+
+    assert prepare() == "# compiled\nx = 1\n"
+    (root / "a.coco").write_text("x = 22\n")
+    set_age(root / "a.coco", 60)
+    with monkeypatch.context() as patched:
+        def replace(old, new):
+            raise PermissionError(13, "Access is denied", old, 5, new)
+        patched.setattr(os, "replace", replace)
+        assert prepare() == "# compiled\nx = 1\n"
+    assert prepare() == "# compiled\nx = 22\n"
+
+
 def test_module_completion(tmp_path):
     write_files(tmp_path, {
         "shapes/__init__.coco": "from .round import Circle as Round\nfrom .flat import *\nimport os\nunit = 1\n",
@@ -4273,6 +4297,20 @@ def tool(mcp, name, **args):
     response = mcp("tools/call", {"name": name, "arguments": args})
     result = response["result"]
     return result["content"][0]["text"], result["isError"]
+
+
+def test_mcp_encoding(tmp_path):
+    # what an agent sends is in UTF-8, whatever encoding Python uses by default (e.g. on Windows)
+    env = dict(os.environ, PYTHONIOENCODING="cp1252", PYTHONUTF8="0")
+    # (\u0141 has a byte in UTF-8 that isn't anything in cp1252)
+    code = "x  = '\u2192\u0141'\n"
+    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "coconut_format", "arguments": {"code": code}}}
+    out = subprocess.run(
+        SERVER_CMD + ["mcp"], input=json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n", env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+    ).stdout
+    result = json.loads(out.decode("utf-8"))["result"]
+    assert not result["isError"] and "x = '\u2192\u0141'" in result["content"][0]["text"], result
 
 
 def test_mcp_tools_list(mcp):

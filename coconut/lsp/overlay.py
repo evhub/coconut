@@ -289,7 +289,11 @@ class Overlay(object):
                 compiled += ("" if compiled.endswith("\n") else "\n") + KEY_PREFIX + key + "\n"
             # keep a stale version rather than nothing; otherwise expose at least the definitions
             if compiled is not None or not os.path.exists(mirror):
-                self._write(mirror, compiled or "")
+                try:
+                    self._write(mirror, compiled or "")
+                except OSError:
+                    # (another process could be reading it on Windows, so the next time that it's needed, this tries again)
+                    return
         self.compiled[mirror] = (real, mtime)
 
     def _key(self, text):
@@ -337,7 +341,7 @@ class Overlay(object):
                     os.makedirs(os.path.dirname(mirror), exist_ok=True)
                     tmp = self._temp_path(mirror)
                     shutil.copyfile(real, tmp)
-                    os.replace(tmp, mirror)
+                    self._move(tmp, mirror)
             except OSError:
                 continue
             self.copied[mirror] = (real, mtime)
@@ -352,7 +356,16 @@ class Overlay(object):
         tmp = self._temp_path(path)
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
-        os.replace(tmp, path)
+        self._move(tmp, path)
+
+    @staticmethod
+    def _move(tmp, path):
+        """Move a temporary file to path, or delete it if that's not possible, as when another process is reading path on Windows."""
+        try:
+            os.replace(tmp, path)
+        except OSError:
+            os.remove(tmp)
+            raise
 
     # ------------------------------------------------------------------ cleaning up
 
