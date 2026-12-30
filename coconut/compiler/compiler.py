@@ -298,6 +298,7 @@ from coconut.compiler.parse_errors import (
     char_message,
     diagnose_parse_error,
     match_after_for_message,
+    missing_operand_in_brackets_message,
     missing_operand_message,
     matches_section_re,
     no_matches_section_space_message,
@@ -3510,8 +3511,8 @@ class Compiler(Grammar, CompilerSettings):
                 if self.f_str_lambda_params_regex.search(co_expr):
                     raise CoconutDeferredSyntaxError("a 'lambda' in a format string has to be in parentheses, since the first ':' starts the format specification (or use '=>', as in f'{x => x + 1}')", loc)
                 diagnosis = self.diagnose_parse_err(inner_original, err.loc)
-                # (err.loc can be before an operator at the end that's missing an operand, as in f"{x +}")
-                message = missing_operand_message(pre_procd.rstrip()) if diagnosis is None else diagnosis[0]
+                # (err.loc can be before an operator that's missing an operand, as in f"{x +}" or f"{f(x +)}")
+                message = missing_operand_message(pre_procd.rstrip()) or missing_operand_in_brackets_message(pre_procd) if diagnosis is None else diagnosis[0]
                 raise CoconutDeferredSyntaxError(
                     "parsing failed for format string expression: " + co_expr + ("" if message is None else " (" + message + ")"),
                     loc,
