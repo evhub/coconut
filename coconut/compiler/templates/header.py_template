@@ -2683,6 +2683,9 @@ class _coconut_base_parallel_map(map):
             func_wrapper, args = _coconut_parallel_map_func_wrapper(self.__class__, self.func, True), {_coconut_}zip(*self.iters, strict=True)
         else:
             func_wrapper, args = _coconut_parallel_map_func_wrapper(self.__class__, self.func, True), _coconut.zip(*self.iters)
+        if _coconut_sys.version_info < (3, 7):{COMMENT.where_a_pool_ignores_an_error_from_getting_its_first_task_and_gives_no_results_so_the_items_for_it_are_gotten_here_instead}
+            args = _coconut.iter(args)
+            args = _coconut.itertools.chain(_coconut.tuple(_coconut.itertools.islice(args, self.chunksize)), args)
         if self.timeout is None:
             return map_func(func_wrapper, args, self.chunksize)
         chunked = self.chunksize != 1 and not _coconut.isinstance(pool, _coconut_serial_pool)

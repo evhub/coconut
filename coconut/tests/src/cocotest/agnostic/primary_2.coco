@@ -2065,6 +2065,15 @@ def reiterable_errors_test() -> bool:
         pickleable = pickle_round_trip(pickleable)
         assert pickleable$[:2] |> list == [2, 1]
 
+    # an error from getting the very first item, or one in the first chunk, isn't ignored
+    for at in (0, 1):
+        for chunksize in (1, 2):
+            for timeout in (None, 60):
+                first_fails: Any = thread_map(ident, fails(at), chunksize=chunksize, timeout=timeout)
+                for _ in range(2):
+                    assert_raises(=> list(first_fails), ZeroDivisionError)
+                assert_raises(=> list(thread_map((+), fails(at), count(), chunksize=chunksize, timeout=timeout)), ZeroDivisionError)
+
     # parallel maps over iterators give the same items each time however they're used, but ones over lists still try again after an error
     def gen(n):
         for i in range(n):
