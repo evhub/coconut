@@ -4402,6 +4402,23 @@ line 6''')
         "try:\n    abc\nfinally:\n    try: pass\n    except NameError: pass",
     ):
         assert_raises(=> parse(undefined_code, "block"), CoconutStyleError, err_has="found undefined name 'abc'")
+    # (a pattern that starts like a definition doesn't define a name)
+    for undefined_code in (
+        "data abc(1) = 1",
+        "class abc(1) = 1",
+        "match data abc(1) = 1",
+        "match class abc(x=1), y = 1, 2",
+        "x = 1\nmatch data abc.x(1) = x",
+        "def f():\n    data abc(1) or int() = 1\n    return 2",
+    ):
+        assert_raises(=> parse(undefined_code, "block"), CoconutStyleError, err_has="found undefined name 'abc'")
+    for defined_code in (
+        "data abc(x)\ndata abc(y) = abc(1)",
+        "data abc(x=1): y = 1\nabc",
+        "match data abc(x=1): y = 1\nabc",
+        "class abc(object if 1 == 1 else int): y = 1\nabc",
+    ):
+        assert parse(defined_code, "block")
     try:
         parse(d"""
         1
@@ -11297,6 +11314,8 @@ class F:
     x = 1
     y = 2
 """)
+    # an infix check with nothing before it, which is first only looked for here
+    assert parse("def f(n) =\n    [n for `isinstance$(?, int)` in [1]]\n")
     # what was parsed before something doesn't change what it compiles to
     setup(line_numbers=False)
     for before in ("match def f{num}(x) = x\n", "match B(x) in y: pass\n"):

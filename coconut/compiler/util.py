@@ -2109,7 +2109,7 @@ class Wrap(ParseElementEnhance):
         (This isn't a context manager, since it runs for every wrapped parse, and a
         generator-based context manager's overhead is a noticeable part of compile times.)"""
         if not self.include_in_packrat_context:
-            return self.parse_wrapped_item(original, loc, args, kwargs)
+            return self.parse_wrapped_item(original, loc, *args, **kwargs)
         nesting_group = self.packrat_nesting_group
         if nesting_group is None:
             identifier = self.identifier
@@ -2123,7 +2123,7 @@ class Wrap(ParseElementEnhance):
         new_packrat_context = old_packrat_context | frozenset((identifier,))
         set_packrat_context(new_packrat_context)
         try:
-            return self.parse_wrapped_item(original, loc, args, kwargs)
+            return self.parse_wrapped_item(original, loc, *args, **kwargs)
         finally:
             if ParserElement.packrat_context != new_packrat_context:
                 internal_assert(False, "invalid popped Wrap identifier", self.identifier)
@@ -2131,10 +2131,12 @@ class Wrap(ParseElementEnhance):
             if nesting_group is not None:
                 Wrap.nesting_depths[nesting_group] -= 1
 
-    def parse_wrapped_item(self, original, loc, args, kwargs):
+    def parse_wrapped_item(self, original, loc, doActions=True):
         """Parse the wrapped item (evaluating it right away if greedy)."""
-        parse_loc, tokens = ParseElementEnhance.parseImpl(self, original, loc, *args, **kwargs)
-        if self.greedy:
+        parse_loc, tokens = ParseElementEnhance.parseImpl(self, original, loc, doActions)
+        # (when only looking ahead, no actions have run, so there's nothing to evaluate; and trying to anyway would never
+        #  finish for an empty result with a name whose action would have replaced it, since pyparsing puts it in itself)
+        if self.greedy and doActions:
             if logger.tracing and not final_evaluate_tokens.enabled:
                 logger.log_tag("cached_parse invalidated by", self)
             tokens = ParseResults(evaluate_tokens(tokens))
@@ -3039,6 +3041,34 @@ class InStatementAhead(ScannedToken):
                     return loc, match.end()
                 ended = token == ";"
         return (loc if self.only_in_brackets else None), len(instring) - 1
+
+
+class DestructuringAhead(ScannedToken):
+    """PyParsing token that matches, without consuming anything, after a data or class keyword that starts a pattern to
+    destructure with, as in 'data A(x) = y', rather than a definition: where there's an = in the rest of the statement's
+    header that isn't in any brackets.
+
+    The name of a class is handled as soon as it's parsed, so trying to parse the pattern as a definition first would record
+    that its name gets assigned there."""
+    token_regex = lazy_regex(r"[()\[\]{}:;\n]|(?<![=!<>:])=(?![=>])", re.U)
+
+    def __init__(self):
+        super(DestructuringAhead, self).__init__("destructuring assignment")
+
+    def find_end(self, instring, loc):
+        """Get (loc if there is such an = there else None, how far in instring that depended on)."""
+        depth = 0
+        for match in self.token_regex.finditer(instring, loc):
+            token = match.group()
+            if token in open_chars:
+                depth += 1
+            elif token in close_chars:
+                depth -= 1
+                if depth < 0:
+                    return None, match.end()
+            elif depth == 0 or token == "\n":
+                return (loc if token == "=" else None), match.end()
+        return None, len(instring) - 1
 
 
 class NamedTupleAhead(ScannedToken):

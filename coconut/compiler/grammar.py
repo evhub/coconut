@@ -131,6 +131,7 @@ from coconut.compiler.util import (
     FirstOnLine,
     TypeExprKeyword,
     CompAhead,
+    DestructuringAhead,
     InStatementAhead,
     NamedTupleAhead,
     PythonNameAhead,
@@ -2985,9 +2986,12 @@ class Grammar(object):
         )
         classlist_ref = Forward()
         class_suite = suite | attach(newline, class_suite_handle)
+        # (what starts with 'class A(x) = ' or 'data A(x) = ' is a pattern)
+        class_keyword = keyword("class").suppress() + ~DestructuringAhead()
+        data_keyword = keyword("data").suppress() + ~DestructuringAhead()
         classdef_ref = (
             Optional(decorators, default="")
-            + keyword("class").suppress()
+            + class_keyword
             + classname
             + Optional(type_params, default=())
             + classlist
@@ -4151,7 +4155,7 @@ class Grammar(object):
         )
         datadef_ref = (
             Optional(decorators, default="")
-            + keyword("data").suppress()
+            + data_keyword
             + classname
             + Optional(type_params, default=())
             + data_args
@@ -4167,7 +4171,7 @@ class Grammar(object):
         match_datadef_ref = (
             Optional(decorators, default="")
             + Optional(keyword("match").suppress())
-            + keyword("data").suppress()
+            + data_keyword
             + classname
             + match_data_args
             + data_inherit
