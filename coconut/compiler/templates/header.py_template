@@ -5398,175 +5398,183 @@ def _coconut_call_or_coefficient(func, *args):
     for x in args:
         func = func * x{COMMENT.no_times_equals_to_avoid_modification}
     return func
+def _coconut_def_op_protocols():
+    """Define the protocols that operators in types are, if they aren't already, which isn't done until they're needed, since importing typing is slow."""
+    with _coconut_op_protocols_lock:
+        if "_coconut_StdlibProtocol" not in _coconut.globals():{COMMENT.the_last_one}
+            _coconut_make_op_protocols()
+_coconut_op_protocols_lock = _coconut.threading.RLock()
+def _coconut_make_op_protocols():
+    global {op_protocols}
 {def_Protocol}
-class _coconut_StdlibProtocol(_coconut_Protocol):
-    """An empty Protocol for making the standard library's Protocol come before typing_extensions' in what inherits from both (see protocol_intersect_expr_handle)."""
-class _coconut_SupportsAdd(_coconut_Protocol):
-    """Coconut (+) Protocol. Equivalent to:
+    class _coconut_SupportsAdd(_coconut_Protocol):
+        """Coconut (+) Protocol. Equivalent to:
 
-        class SupportsAdd[T, U, V](Protocol):
-            def __add__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __add__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((+) in a typing context is a Protocol)")
-class _coconut_SupportsMinus(_coconut_Protocol):
-    """Coconut (-) Protocol. Equivalent to:
+            class SupportsAdd[T, U, V](Protocol):
+                def __add__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __add__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((+) in a typing context is a Protocol)")
+    class _coconut_SupportsMinus(_coconut_Protocol):
+        """Coconut (-) Protocol. Equivalent to:
 
-        class SupportsMinus[T, U, V](Protocol):
-            def __sub__(self: T, other: U) -> V:
-                raise NotImplementedError
-            def __neg__(self: T) -> V:
-                raise NotImplementedError
-    """
-    def __sub__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((-) in a typing context is a Protocol)")
-    def __neg__(self):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((-) in a typing context is a Protocol)")
-class _coconut_SupportsMul(_coconut_Protocol):
-    """Coconut (*) Protocol. Equivalent to:
+            class SupportsMinus[T, U, V](Protocol):
+                def __sub__(self: T, other: U) -> V:
+                    raise NotImplementedError
+                def __neg__(self: T) -> V:
+                    raise NotImplementedError
+        """
+        def __sub__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((-) in a typing context is a Protocol)")
+        def __neg__(self):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((-) in a typing context is a Protocol)")
+    class _coconut_SupportsMul(_coconut_Protocol):
+        """Coconut (*) Protocol. Equivalent to:
 
-        class SupportsMul[T, U, V](Protocol):
-            def __mul__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __mul__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((*) in a typing context is a Protocol)")
-class _coconut_SupportsPow(_coconut_Protocol):
-    """Coconut (**) Protocol. Equivalent to:
+            class SupportsMul[T, U, V](Protocol):
+                def __mul__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __mul__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((*) in a typing context is a Protocol)")
+    class _coconut_SupportsPow(_coconut_Protocol):
+        """Coconut (**) Protocol. Equivalent to:
 
-        class SupportsPow[T, U, V](Protocol):
-            def __pow__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __pow__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((**) in a typing context is a Protocol)")
-class _coconut_SupportsTruediv(_coconut_Protocol):
-    """Coconut (/) Protocol. Equivalent to:
+            class SupportsPow[T, U, V](Protocol):
+                def __pow__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __pow__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((**) in a typing context is a Protocol)")
+    class _coconut_SupportsTruediv(_coconut_Protocol):
+        """Coconut (/) Protocol. Equivalent to:
 
-        class SupportsTruediv[T, U, V](Protocol):
-            def __truediv__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __truediv__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((/) in a typing context is a Protocol)")
-class _coconut_SupportsFloordiv(_coconut_Protocol):
-    """Coconut (//) Protocol. Equivalent to:
+            class SupportsTruediv[T, U, V](Protocol):
+                def __truediv__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __truediv__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((/) in a typing context is a Protocol)")
+    class _coconut_SupportsFloordiv(_coconut_Protocol):
+        """Coconut (//) Protocol. Equivalent to:
 
-        class SupportsFloordiv[T, U, V](Protocol):
-            def __floordiv__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __floordiv__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((//) in a typing context is a Protocol)")
-class _coconut_SupportsMod(_coconut_Protocol):
-    """Coconut (%) Protocol. Equivalent to:
+            class SupportsFloordiv[T, U, V](Protocol):
+                def __floordiv__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __floordiv__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((//) in a typing context is a Protocol)")
+    class _coconut_SupportsMod(_coconut_Protocol):
+        """Coconut (%) Protocol. Equivalent to:
 
-        class SupportsMod[T, U, V](Protocol):
-            def __mod__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __mod__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((%) in a typing context is a Protocol)")
-class _coconut_SupportsAnd(_coconut_Protocol):
-    """Coconut (&) Protocol. Equivalent to:
+            class SupportsMod[T, U, V](Protocol):
+                def __mod__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __mod__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((%) in a typing context is a Protocol)")
+    class _coconut_SupportsAnd(_coconut_Protocol):
+        """Coconut (&) Protocol. Equivalent to:
 
-        class SupportsAnd[T, U, V](Protocol):
-            def __and__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __and__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((&) in a typing context is a Protocol)")
-class _coconut_SupportsXor(_coconut_Protocol):
-    """Coconut (^) Protocol. Equivalent to:
+            class SupportsAnd[T, U, V](Protocol):
+                def __and__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __and__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((&) in a typing context is a Protocol)")
+    class _coconut_SupportsXor(_coconut_Protocol):
+        """Coconut (^) Protocol. Equivalent to:
 
-        class SupportsXor[T, U, V](Protocol):
-            def __xor__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __xor__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((^) in a typing context is a Protocol)")
-class _coconut_SupportsOr(_coconut_Protocol):
-    """Coconut (|) Protocol. Equivalent to:
+            class SupportsXor[T, U, V](Protocol):
+                def __xor__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __xor__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((^) in a typing context is a Protocol)")
+    class _coconut_SupportsOr(_coconut_Protocol):
+        """Coconut (|) Protocol. Equivalent to:
 
-        class SupportsOr[T, U, V](Protocol):
-            def __or__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __or__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((|) in a typing context is a Protocol)")
-class _coconut_SupportsLshift(_coconut_Protocol):
-    """Coconut (<<) Protocol. Equivalent to:
+            class SupportsOr[T, U, V](Protocol):
+                def __or__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __or__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((|) in a typing context is a Protocol)")
+    class _coconut_SupportsLshift(_coconut_Protocol):
+        """Coconut (<<) Protocol. Equivalent to:
 
-        class SupportsLshift[T, U, V](Protocol):
-            def __lshift__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __lshift__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((<<) in a typing context is a Protocol)")
-class _coconut_SupportsRshift(_coconut_Protocol):
-    """Coconut (>>) Protocol. Equivalent to:
+            class SupportsLshift[T, U, V](Protocol):
+                def __lshift__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __lshift__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((<<) in a typing context is a Protocol)")
+    class _coconut_SupportsRshift(_coconut_Protocol):
+        """Coconut (>>) Protocol. Equivalent to:
 
-        class SupportsRshift[T, U, V](Protocol):
-            def __rshift__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __rshift__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((>>) in a typing context is a Protocol)")
-class _coconut_SupportsMatmul(_coconut_Protocol):
-    """Coconut (@) Protocol. Equivalent to:
+            class SupportsRshift[T, U, V](Protocol):
+                def __rshift__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __rshift__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((>>) in a typing context is a Protocol)")
+    class _coconut_SupportsMatmul(_coconut_Protocol):
+        """Coconut (@) Protocol. Equivalent to:
 
-        class SupportsMatmul[T, U, V](Protocol):
-            def __matmul__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __matmul__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((@) in a typing context is a Protocol)")
-class _coconut_SupportsInv(_coconut_Protocol):
-    """Coconut (~) Protocol. Equivalent to:
+            class SupportsMatmul[T, U, V](Protocol):
+                def __matmul__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __matmul__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((@) in a typing context is a Protocol)")
+    class _coconut_SupportsInv(_coconut_Protocol):
+        """Coconut (~) Protocol. Equivalent to:
 
-        class SupportsInv[T, V](Protocol):
-            def __invert__(self: T) -> V:
-                raise NotImplementedError(...)
-    """
-    def __invert__(self):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((~) in a typing context is a Protocol)")
-class _coconut_SupportsLt(_coconut_Protocol):
-    """Coconut (<) Protocol. Equivalent to:
+            class SupportsInv[T, V](Protocol):
+                def __invert__(self: T) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __invert__(self):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((~) in a typing context is a Protocol)")
+    class _coconut_SupportsLt(_coconut_Protocol):
+        """Coconut (<) Protocol. Equivalent to:
 
-        class SupportsLt[T, U, V](Protocol):
-            def __lt__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __lt__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((<) in a typing context is a Protocol)")
-class _coconut_SupportsLe(_coconut_Protocol):
-    """Coconut (<=) Protocol. Equivalent to:
+            class SupportsLt[T, U, V](Protocol):
+                def __lt__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __lt__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((<) in a typing context is a Protocol)")
+    class _coconut_SupportsLe(_coconut_Protocol):
+        """Coconut (<=) Protocol. Equivalent to:
 
-        class SupportsLe[T, U, V](Protocol):
-            def __le__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __le__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((<=) in a typing context is a Protocol)")
-class _coconut_SupportsGt(_coconut_Protocol):
-    """Coconut (>) Protocol. Equivalent to:
+            class SupportsLe[T, U, V](Protocol):
+                def __le__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __le__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((<=) in a typing context is a Protocol)")
+    class _coconut_SupportsGt(_coconut_Protocol):
+        """Coconut (>) Protocol. Equivalent to:
 
-        class SupportsGt[T, U, V](Protocol):
-            def __gt__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __gt__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((>) in a typing context is a Protocol)")
-class _coconut_SupportsGe(_coconut_Protocol):
-    """Coconut (>=) Protocol. Equivalent to:
+            class SupportsGt[T, U, V](Protocol):
+                def __gt__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __gt__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((>) in a typing context is a Protocol)")
+    class _coconut_SupportsGe(_coconut_Protocol):
+        """Coconut (>=) Protocol. Equivalent to:
 
-        class SupportsGe[T, U, V](Protocol):
-            def __ge__(self: T, other: U) -> V:
-                raise NotImplementedError(...)
-    """
-    def __ge__(self, other):
-        raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((>=) in a typing context is a Protocol)")
+            class SupportsGe[T, U, V](Protocol):
+                def __ge__(self: T, other: U) -> V:
+                    raise NotImplementedError(...)
+        """
+        def __ge__(self, other):
+            raise _coconut.NotImplementedError("Protocol methods cannot be called at runtime ((>=) in a typing context is a Protocol)")
+    class _coconut_StdlibProtocol(_coconut_Protocol):
+        """An empty Protocol for making the standard library's Protocol come before typing_extensions' in what inherits from both (see protocol_intersect_expr_handle)."""
 @_coconut_wraps(_coconut.functools.reduce)
 def reduce(function, iterable, initial=_coconut_sentinel):
     if initial is _coconut_sentinel:
@@ -5575,6 +5583,7 @@ def reduce(function, iterable, initial=_coconut_sentinel):
 class _coconut_base_while(_coconut_has_iter):
     __slots__ = ("func", "next_iter")
     def __new__(cls, predicate, iterable):
+        _coconut_check_callable(cls, predicate)
         self = _coconut.super(_coconut_base_while, cls).__new__(cls, iterable)
         self.func = predicate
         self.next_iter = None
@@ -5583,7 +5592,6 @@ class _coconut_base_while(_coconut_has_iter):
         return "%s(%r, %s)" % (self.__class__.__name__, self.func, _coconut.repr(self.iter))
     def __reduce__(self):
         return (self.__class__, (self.func, self.iter))
-        _coconut_check_callable(cls, predicate)
     def __copy__(self):
         return self.__class__(self.func, self.get_new_iter())
     def __next__(self):{COMMENT.like_map_zip_and_filter_next_takes_items_from_a_separate_iterator_so_takewhile_and_dropwhile_can_still_be_used_as_iterators_as_with_itertools}
@@ -5599,6 +5607,7 @@ class _coconut_base_while(_coconut_has_iter):
     index = _coconut_iter_index
 class takewhile(_coconut_base_while):
     __slots__ = ()
+    _coconut_ends_early = True{COMMENT.even_if_what_its_over_never_ends}
     __doc__ = _coconut.getattr(_coconut.itertools.takewhile, "__doc__", "takewhile(predicate, iterable) yields items from iterable as long as predicate(item) is true.")
     def __iter__(self):
         return _coconut.itertools.takewhile(_coconut_unary_func(self.func), self.iter)
@@ -5607,7 +5616,6 @@ class dropwhile(_coconut_base_while):
     __doc__ = _coconut.getattr(_coconut.itertools.dropwhile, "__doc__", "dropwhile(predicate, iterable) skips items from iterable as long as predicate(item) is true, then yields every remaining item.")
     def __iter__(self):
         return _coconut.itertools.dropwhile(_coconut_unary_func(self.func), self.iter)
-    _coconut_ends_early = True{COMMENT.even_if_what_its_over_never_ends}
 {def_async_map}
 {def_aliases}
 _coconut_self_match_types = {self_match_types}

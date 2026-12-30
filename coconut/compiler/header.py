@@ -50,6 +50,7 @@ from coconut.constants import (
     update_op_funcs,
     code_exts,
     type_checked_builtins,
+    op_func_protocols,
 )
 from coconut.util import (
     univ_open,
@@ -1170,7 +1171,8 @@ def aclose(self):
     #  (extra_format_dict is to keep indentation levels matching)
     extra_format_dict = dict(
         # when anything is added to this list it must also be added to *both* __coconut__ stub files
-        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}{unpack_comma}{yield_from_comma}{def_params_comma}{except_star_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_SupportsAdd, _coconut_SupportsMinus, _coconut_SupportsMul, _coconut_SupportsPow, _coconut_SupportsTruediv, _coconut_SupportsFloordiv, _coconut_SupportsMod, _coconut_SupportsAnd, _coconut_SupportsXor, _coconut_SupportsOr, _coconut_SupportsLshift, _coconut_SupportsRshift, _coconut_SupportsMatmul, _coconut_SupportsInv, _coconut_SupportsLt, _coconut_SupportsLe, _coconut_SupportsGt, _coconut_SupportsGe, _coconut_StdlibProtocol, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_lambda_partial, _coconut_builtin_partial, _coconut_left_section, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_pattern_calls, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_mark_new_as_match, _coconut_match_params, _coconut_new_match_params, _coconut_gen_return, _coconut_returning_gen, _coconut_reiterable, _coconut_self_match_types, _coconut_self_match, _coconut_iterable_types, _coconut_match_take, _coconut_match_rest, _coconut_match_iterators, _coconut_pattern_iterators, _coconut_caught, _coconut_except_if, _coconut_is_data_type, _coconut_match_fields, _coconut_match_data_fields, _coconut_matched_fields, _coconut_tuple_getitem, _coconut_tuple_len, _coconut_fields_eq, _coconut_fields_hash, _coconut_all_fields, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_chain_op, _coconut_data_reduce, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_mk_dict, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_frozendict, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_update_target, _coconut_match_signature, _coconut_implicit_lambda, _coconut_lazy_annotate_def, _coconut_lazy_annotate_namespace, _coconut_type_alias, _coconut_star_import, _coconut_header_vars".format(**format_dict),
+        #  (other than op_protocols, which only the files that use them import)
+        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}{unpack_comma}{yield_from_comma}{def_params_comma}{except_star_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_lambda_partial, _coconut_builtin_partial, _coconut_left_section, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_pattern_calls, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_mark_new_as_match, _coconut_match_params, _coconut_new_match_params, _coconut_gen_return, _coconut_returning_gen, _coconut_reiterable, _coconut_self_match_types, _coconut_self_match, _coconut_iterable_types, _coconut_match_take, _coconut_match_rest, _coconut_match_iterators, _coconut_pattern_iterators, _coconut_caught, _coconut_except_if, _coconut_is_data_type, _coconut_match_fields, _coconut_match_data_fields, _coconut_matched_fields, _coconut_tuple_getitem, _coconut_tuple_len, _coconut_fields_eq, _coconut_fields_hash, _coconut_all_fields, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_chain_op, _coconut_data_reduce, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_mk_dict, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_multiset, _coconut_frozendict, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_update_target, _coconut_match_signature, _coconut_implicit_lambda, _coconut_lazy_annotate_def, _coconut_lazy_annotate_namespace, _coconut_type_alias, _coconut_star_import, _coconut_header_vars".format(**format_dict),
         # (these go in the function in the header that makes _coconut.typing)
         import_typing=pycondition(
             (3, 5),
@@ -1314,7 +1316,12 @@ _coconut.vars(typing).update(_coconut.vars(plain_typing))
         # (for the data types and anonymous namedtuples whose fields have types, so that they don't need typing_extensions)
         def_NamedTuple=pycondition(
             (3, 6),
-            if_ge="from typing import NamedTuple",
+            if_ge='''
+@_coconut_lazy_import
+def NamedTuple():
+    from typing import NamedTuple
+    return NamedTuple
+            ''',
             if_lt='''
 @staticmethod
 def NamedTuple(name, fields):
@@ -1322,12 +1329,14 @@ def NamedTuple(name, fields):
             ''',
             indent=1,
         ),
-        # (for the protocols below, which every program defines, so that they don't need typing_extensions either)
+        # (for the operators' protocols, so that they don't need typing_extensions either)
         def_Protocol=pycondition(
             (3, 8),
             if_ge="from typing import Protocol as _coconut_Protocol",
             if_lt="_coconut_Protocol = _coconut.typing.Protocol",
+            indent=1,
         ),
+        op_protocols=", ".join(op_protocols),
         def_exc_groups=pycondition(
             (3, 11),
             if_ge="BaseExceptionGroup, ExceptionGroup = BaseExceptionGroup, ExceptionGroup",
@@ -1739,29 +1748,45 @@ def get_future_imports(target, no_wrap):
         return ""
 
 
-def get_exc_groups_header(target, lazy=False):
-    """Get the code that binds the names of the built-in exception groups, which compiled code usually doesn't need, since it gets
-    them from _coconut wherever it uses them (see exc_group_proc in the compiler). If lazy, which is for __coconut__.py, that's
-    where Python 3.7+ lets a module do so without importing them (from the exceptiongroup package) until something uses them."""
-    return base_pycondition(
+# the names of the protocols that operators in types are, and of the one that others inherit from along with them
+op_protocols = tuple(sorted(op_func_protocols.values())) + ("_coconut_StdlibProtocol",)
+
+
+def get_lazy_names_header(target, lazy=False):
+    """Get the code that binds the names that most compiled code doesn't need and that take importing something: those of the
+    operators' protocols, which only files that use them import, and those of the built-in exception groups, which compiled code
+    gets from _coconut wherever it uses them (see exc_group_proc in the compiler). If lazy, which is for __coconut__.py, that's
+    where Python 3.7+ lets a module do so without importing them (from typing and the exceptiongroup package) until something
+    uses them."""
+    eager = "_coconut_def_op_protocols()\n" + base_pycondition(
         target,
         (3, 11),
-        if_lt="BaseExceptionGroup, ExceptionGroup = _coconut.BaseExceptionGroup, _coconut.ExceptionGroup" if not lazy else base_pycondition(
-            target,
-            (3, 7),
-            # (which aren't imported from anywhere there, since no version of exceptiongroup is available)
-            if_lt="BaseExceptionGroup, ExceptionGroup = _coconut.BaseExceptionGroup, _coconut.ExceptionGroup",
-            if_ge='''
+        if_lt="BaseExceptionGroup, ExceptionGroup = _coconut.BaseExceptionGroup, _coconut.ExceptionGroup",
+        newline=True,
+    )
+    if not lazy:
+        return eager
+    module_getattr = '''
 def __getattr__(name):
-    if name in ("BaseExceptionGroup", "ExceptionGroup"):
-        return _coconut.getattr(_coconut, name)
-    # (from __coconut__ import * looks this up before getting all the names that the module has, which, for Python code, have to
-    #  include these, but which compiled code, whose header defines _coconut_header_info, doesn't need them in)
-    if name == "__all__" and "_coconut_header_info" not in _coconut_sys._getframe(1).f_globals:
-        _coconut.globals().update(BaseExceptionGroup=_coconut.BaseExceptionGroup, ExceptionGroup=_coconut.ExceptionGroup)
-    raise _coconut.AttributeError("module '" + __name__ + "' has no attribute '" + name + "'")
-            ''',
-        ),
+    if name in {op_protocols}:
+        _coconut_def_op_protocols()
+        return _coconut.globals()[name]
+'''.format(op_protocols=tuple_str_of(op_protocols, add_quotes=True))
+    if get_target_info(target) < (3, 11):
+        module_getattr += '''    if _coconut_sys.version_info < (3, 11):
+        if name in ("BaseExceptionGroup", "ExceptionGroup"):
+            return _coconut.getattr(_coconut, name)
+        # (from __coconut__ import * looks this up before getting all the names that the module has, which, for Python code, have
+        #  to include these, but which compiled code, whose header defines _coconut_header_info, doesn't need them in)
+        if name == "__all__" and "_coconut_header_info" not in _coconut_sys._getframe(1).f_globals:
+            _coconut.globals().update(BaseExceptionGroup=_coconut.BaseExceptionGroup, ExceptionGroup=_coconut.ExceptionGroup)
+'''
+    return base_pycondition(
+        target,
+        (3, 7),
+        # (where no version of exceptiongroup is available, so nothing is imported for the exception groups)
+        if_lt=eager,
+        if_ge=module_getattr + '''    raise _coconut.AttributeError("module '" + __name__ + "' has no attribute '" + name + "'")''',
         newline=True,
     )
 
@@ -1810,11 +1835,12 @@ def import_star_from(module, redefined_builtins, redeclared_builtins, redefining
     return redefining_imports + "if TYPE_CHECKING:\n" + _indent(import_names) + "else:\n    " + import_star + "\n"
 
 
-def getheader(which, use_hash, target, no_tco, strict, no_wrap, redefined_builtins=(), redeclared_builtins=(), redefining_modules=()):
+def getheader(which, use_hash, target, no_tco, strict, no_wrap, redefined_builtins=(), redeclared_builtins=(), redefining_modules=(), used_op_protocols=op_protocols):
     """Generate the specified header.
 
     IMPORTANT: Any new arguments to this function must be duplicated to header_info and (except for use_hash,
-    redefined_builtins, redeclared_builtins, and redefining_modules, which are different for every file) process_header_args.
+    redefined_builtins, redeclared_builtins, redefining_modules, and used_op_protocols, which are different for every file)
+    process_header_args.
     """
     internal_assert(
         which.startswith("package") or which in (
@@ -1835,6 +1861,7 @@ def getheader(which, use_hash, target, no_tco, strict, no_wrap, redefined_builti
     else:
         header_info = None
     format_dict = process_header_args(which, target, no_tco, strict, no_wrap)
+    op_protocol_imports = "".join(", " + name for name in used_op_protocols)
 
     def import_handle_cls_kwargs_from(module):
         """Import _coconut_handle_cls_kwargs, which type checkers see as Annotated (so that, compiled for MyPy,
@@ -1942,7 +1969,7 @@ if not TYPE_CHECKING:
                             if getattr(_coconut_v_type, "__module__", None) == {__coconut__}:
                                 _coconut_v_type.__module__ = _coconut_full_module_name
                 _coconut_sys.modules[_coconut_full_module_name] = _coconut__coconut__
-{import_star}from __coconut__ import {underscore_imports}
+{import_star}from __coconut__ import {underscore_imports}{op_protocol_imports}
 {import_handle_cls_kwargs_from_coconut}if not TYPE_CHECKING:
     if _coconut_pop_path:
         _coconut_sys.path.pop(0)
@@ -1957,6 +1984,7 @@ if not TYPE_CHECKING:
             newline=True,
         ).format(
             import_os=import_os.rstrip(),
+            op_protocol_imports=op_protocol_imports,
             header_info=header_info,
             coconut_file_dir=coconut_file_dir,
             coconut_package_slice="[:-" + str(levels_up) + "]" if levels_up else "",
@@ -1966,8 +1994,8 @@ if not TYPE_CHECKING:
         )
 
     if which == "sys":
-        header += import_star_from("coconut.__coconut__", redefined_builtins, redeclared_builtins, redefining_modules) + '''from coconut.__coconut__ import {underscore_imports}
-'''.format(**format_dict) + import_handle_cls_kwargs_from("coconut.__coconut__")
+        header += import_star_from("coconut.__coconut__", redefined_builtins, redeclared_builtins, redefining_modules) + '''from coconut.__coconut__ import {underscore_imports}{op_protocol_imports}
+'''.format(op_protocol_imports=op_protocol_imports, **format_dict) + import_handle_cls_kwargs_from("coconut.__coconut__")
 
     # remove coconut_cache_dir from __file__ if it was put there by auto compilation
     fix_file_code = prepare(
@@ -2019,16 +2047,17 @@ _coconut_cached__coconut__ = _coconut_sys.modules.get({_coconut_cached__coconut_
 '''
 
     if which != "file":
-        return header + builtins_header + get_exc_groups_header(target, lazy=which == "__coconut__") + header_vars
+        return header + builtins_header + get_lazy_names_header(target, lazy=which == "__coconut__") + header_vars
 
     # type checkers can't understand most of what defines the built-ins, so they see a standalone file as importing them,
     #  as a file with a package header does, which gets them from the type stubs
     return header + '''
 if TYPE_CHECKING:
-{import_star}    from __coconut__ import {underscore_imports}
+{import_star}    from __coconut__ import {underscore_imports}{op_protocol_imports}
 {import_handle_cls_kwargs_from_coconut}else:
 '''.format(
         import_star=_indent(import_star_from("__coconut__", redefined_builtins, redeclared_builtins, redefining_modules)),
+        op_protocol_imports=op_protocol_imports,
         import_handle_cls_kwargs_from_coconut=_indent(import_handle_cls_kwargs_from("__coconut__")),
         **format_dict
-    ) + _indent(builtins_header + header_vars) + section("Compiled Coconut")
+    ) + _indent(builtins_header + ("_coconut_def_op_protocols()\n" if used_op_protocols else "") + header_vars) + section("Compiled Coconut")

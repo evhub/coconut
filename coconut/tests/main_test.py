@@ -10201,7 +10201,7 @@ assert not imported, imported
     # (Python 3.4 needs asyncio.coroutine when the header loads, and other implementations may import these modules on their own)
     if (CPYTHON or PYPY) and (PY35 or PY2):
         def test_lazy_header_imports(self):
-            # compiled code shouldn't spend time importing modules like asyncio and multiprocessing when it starts up unless it uses them
+            # compiled code shouldn't spend time importing modules like asyncio, typing, and multiprocessing when it starts up unless it uses them
             lazy_dir = tempfile.mkdtemp()
             try:
                 src_file = os.path.join(lazy_dir, "lazy_imports.coco")
@@ -10211,7 +10211,8 @@ assert not imported, imported
                         "import sys\n"
                         "assert 'asyncio' not in sys.modules, 'asyncio was imported on startup'\n"
                         "assert 'multiprocessing' not in sys.modules, 'multiprocessing was imported on startup'\n"
-                        "pickle_was_imported = 'pickle' in sys.modules or 'cPickle' in sys.modules\n"
+                        + ("assert 'typing' not in sys.modules, 'typing was imported on startup'\n" if CPYTHON and PY37 else "")
+                        + "pickle_was_imported = 'pickle' in sys.modules or 'cPickle' in sys.modules\n"
                         "assert thread_map((.+1), range(3)) |> list == [1, 2, 3]\n"
                         "assert 'multiprocessing' in sys.modules\n"
                         + (
