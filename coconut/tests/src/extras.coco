@@ -13805,6 +13805,31 @@ def test_eager_calls() -> bool:
     return True
 
 
+def test_eager_generator_expressions() -> bool:
+    """Test that using up a generator expression right away compiles to a comprehension only where that does the same thing."""
+    setup(target="3.13", line_numbers=False)
+    def compiled(line) = parse("a = " + line + "\n", "block").rstrip()[len("a = "):]
+    for line, out in (
+        ("list(x + 1 for x in xs)", "[x + 1 for x in xs]"),
+        ("list((x, y) for x in xs if x for y in x)", "[(x, y) for x in xs if x for y in x]"),
+        ("(x + 1 for x in xs) |> list", "[x + 1 for x in xs]"),
+        ("set(x + 1 for x in xs)", "{x + 1 for x in xs}"),
+        ("','.join(str(x) for x in xs)", "','.join([str(x) for x in xs])"),
+        # what's not much faster with a list, or uses more memory with one
+        ("sum(x + 1 for x in xs)", "sum((x + 1 for x in xs))"),
+        ("any(x > 1 for x in xs)", "any((x > 1 for x in xs))"),
+        ("tuple(x + 1 for x in xs)", "tuple((x + 1 for x in xs))"),
+        ("sorted(x + 1 for x in xs)", "sorted((x + 1 for x in xs))"),
+        # (a StopIteration in a generator expression is a RuntimeError)
+        ("list(next(x) for x in xs)", "list((next(x) for x in xs))"),
+        ("list((x + 1 for x in xs), 1)", "list((x + 1 for x in xs), 1)"),
+        ("f.join(x + 1 for x in xs)", "f.join((x + 1 for x in xs))"),
+    ):
+        assert compiled(line) == out, (line, compiled(line), out)
+    setup()
+    return True
+
+
 def test_expression_lines() -> bool:
     """Check that each line of a statement that spans several gets a line of its own in the compiled code, wherever it's
     in brackets, with the right line number."""
@@ -16622,6 +16647,7 @@ def test_extras() -> bool:
         assert test_shown_patterns() is True
         assert test_match_explanations() is True
         assert test_eager_calls() is True
+        assert test_eager_generator_expressions() is True
         assert test_expression_lines() is True
         assert test_line_numbers() is True
         assert test_comments() is True

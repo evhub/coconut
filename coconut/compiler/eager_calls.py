@@ -8,7 +8,7 @@
 """
 Authors: Claude
 License: Apache 2.0
-Description: Turns calls that use up a map or filter right away into comprehensions.
+Description: Turns calls that use up a map, filter, or generator expression right away into comprehensions.
 
 Calling a lambda for each item takes much longer than evaluating its body in a comprehension, so
 
@@ -53,6 +53,8 @@ from coconut.compiler.util import (
     find_at_top_level,
     split_display,
     strip_enclosing_parens,
+    find_comp_clauses,
+    find_first_comp_iterable,
 )
 from coconut.compiler.grammar import infix_ops_for_funcs
 from coconut.compiler.scoping import Renamer, Scope
@@ -80,10 +82,17 @@ brackets_for_map = {
     "min": "()",
     "max": "()",
 }
-# what the code of a function that's one of those ends with, and what comes after that when it's given a map or filter, where only looking for the latter with a regex is much faster
+brackets_for_gen_expr = {
+    "list": "[]",
+    "set": "{}",
+    "join": "[]",
+}
+
+# what the code of a function that's one of those ends with, and what comes after that when it's given a map, filter, or generator
+#  expression, where only looking for the latter with a regex is much faster
 eager_func_ends = tuple(sorted(set(brackets_for_map) - set(["join"]))) + (".join",)
 max_eager_func_end_len = max(len(func_end) for func_end in eager_func_ends)
-eager_arg_regex = lazy_compile_regex(r"\((?=\(*(?:map|filter)\)?\()")
+eager_arg_regex = lazy_compile_regex(r"\((?=\(*(?:map|filter)\)?\(|\()")
 eager_func_regex = lazy_compile_regex(r"(?:\b(" + "|".join(eager_func_ends[:-1]) + r")|" + str_pattern + r"\.join)\Z")
 # what can be an f-string
 f_str_marker_regex = lazy_compile_regex(strwrapper + r"(?P<str>\d+)" + unwrapper + r"|\\(?P<passthrough>\d+)" + unwrapper)
@@ -138,6 +147,11 @@ unsafe_regex = lazy_compile_regex(
     r"\\|:=|\b(?:yield|await|async|locals|vars|dir|eval|exec|execfile|super|breakpoint|next|send|throw|StopIteration|__next__|__class__"
     + r"|_getframe|currentframe|stack|asyncio_From)\b",
 )
+# (what generator expressions can have in them is mostly the same as what comprehensions can)
+unsafe_in_gen_expr_regex = lazy_compile_regex(
+    r"\\|:=|\b(?:yield|await|async|locals|vars|dir|eval|exec|execfile|super|breakpoint|next|send|throw|StopIteration|__next__"
+    + r"|_getframe|currentframe|stack|asyncio_From)\b",
+)
 # what can't be in what a comprehension loops over
 unsafe_iterable_regex = lazy_compile_regex(r"\\|:=|\b(?:yield|await|async|asyncio_From)\b")
 
@@ -168,8 +182,8 @@ class Comprehension(object):
 
 
 class EagerCallConverter(object):
-    """Turns the calls in the given compiled code (without any deferred code in it) that use up a map or
-    filter right away into comprehensions. has_eager_f_strs is whether there are any in f-strings, and outer is the one for the code that it's in at outer_span if it's in an f-string."""
+    """Turns the calls in the given compiled code (without any deferred code in it) that use up a map, filter, or generator
+    expression right away into comprehensions. has_eager_f_strs is whether there are any in f-strings, and outer is the one for the code that it's in at outer_span if it's in an f-string."""
 
     def __init__(self, comp, code, has_eager_f_strs, outer=None, outer_span=None):
         self.comp = comp
@@ -252,7 +266,12 @@ class EagerCallConverter(object):
             native_arg = self.use_native_iterator(first_arg)
             if native_arg != first_arg:
                 return call_start + ",".join([native_arg] + other_args) + ")"
-            return None
+            brackets = brackets_for_gen_expr.get(func)
+            if brackets is None:
+                return None
+            comp = self.get_gen_expr(first_arg)
+            if comp is None:
+                return None
         comp_code = brackets[0] + self.comp_code(comp) + brackets[1]
         if brackets != "()":
             comp_code = self.separate_variables(comp_code, loc, args_start)
@@ -572,6 +591,24 @@ class EagerCallConverter(object):
         renamer.rename_uses(lambda use: self.scope_binding(use).kind == "root", {name: new_name})
         return "".join([tok.text for tok in toks])
 
+    def get_gen_expr(self, expr):
+        """Get the Comprehension for the given generator expression, or None if it isn't one or can't be turned into one."""
+        inside = strip_enclosing_parens(expr)
+        if inside == expr.strip():
+            return None
+        own_clauses, _ = find_comp_clauses(inside)
+        first_for = next((ind for kwd, _, ind in own_clauses if kwd == "for"), None)
+        if first_for is None:
+            return None
+        start, end = find_first_comp_iterable(own_clauses, inside)
+        if (
+            unsafe_in_gen_expr_regex.search(self.comp.with_f_str_exprs(inside[:start]))
+            or unsafe_in_gen_expr_regex.search(self.comp.with_f_str_exprs(inside[end:]))
+            or unsafe_iterable_regex.search(self.comp.with_f_str_exprs(inside[start:end]))
+        ):
+            return None
+        return Comprehension(inside[:first_for].strip(), [inside[first_for:].strip()])
+
     def separate_variables(self, comp_code, start, args_start):
         """Rename the variables of the comprehensions in the given one, which replaces the call that starts at start and has
         arguments that start at args_start, such that none of them can be mistaken for ones around it, or return None if that can't be done.
@@ -632,7 +669,7 @@ def tok_depth(toks, ind):
 
 def find_eager_calls(code):
     """Get [(where the call starts, what's called, where its arguments start), ...] for the calls in the given compiled code that
-    could be ones that use up a map or filter."""
+    could be ones that use up a map, filter, or generator expression."""
     found = []
     for match in eager_arg_regex.finditer(code):
         func_end = match.start()
@@ -653,7 +690,7 @@ def find_eager_calls(code):
 
 
 def convert_eager_calls(comp, code):
-    """Turn the calls in the given compiled code that use up a map or filter right away into comprehensions."""
+    """Turn the calls in the given compiled code that use up a map, filter, or generator expression right away into comprehensions."""
     has_eager_f_strs = any(find_eager_calls(expr) for exprs in comp.f_str_exprs.values() for expr in exprs) or any(
         find_eager_calls(expr) for expr in comp.passthrough_exprs.values()
     )
