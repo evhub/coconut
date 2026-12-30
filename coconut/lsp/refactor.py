@@ -1963,8 +1963,8 @@ class Refactorer(object):
         start, end = self.span(node.items)
         for use in self.uses_in(start, end):
             found = self.scopes.lookup(use.name, use.scope)
-            if use.kind == REF and found:
-                check(use.name not in self.facts.shared and (now or self.is_constant(found, path)))
+            if use.kind == REF:
+                check(use.name not in self.facts.shared and (now or not found or self.is_constant(found, path)))
 
     def to_section(self, path, nodes):
         """Turn x => x + 1 into (. + 1), or x => f(y, x) into f$(y)."""
