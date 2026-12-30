@@ -337,8 +337,120 @@ class DC:
     f: int = 2
 
 
+# decorators see the annotations of what they decorate as Python 3.14 has them
+seen_annotations: list[tuple[str, dict[str, typing.Any]]] = []
+
+def sees_annotations(func: typing.Any) -> typing.Any:
+    seen_annotations.append((func.__name__, dict(func.__annotations__)))
+    return func
+
+def sees_hints(func: typing.Any) -> typing.Any:
+    seen_annotations.append((func.__name__, typing.get_type_hints(func)))
+    return func
+
+def sees_signature(func: typing.Any) -> typing.Any:
+    params = inspect.signature(func).parameters
+    seen_annotations.append((func.__name__, {name: param.annotation for name, param in params.items()}))
+    return func
+
+def checks_types(func: typing.Any) -> typing.Any:
+    types = {name: type_ for name, type_ in func.__annotations__.items() if name != "return"}
+    @functools.wraps(func)
+    def checked(**kwargs) -> typing.Any:
+        for name, value in kwargs.items():
+            if not isinstance(value, types[name]):
+                raise ValueError(name)
+        return func(**kwargs)
+    return checked
+
+@sees_annotations
+def seen_in_module(x: int, y: "int") -> Later = Later()
+
+# (an annotation with the same name as a field isn't the field)
+data HasLater(Later, y):
+    @sees_annotations
+    def seen_method(self, x: Later) -> None: pass
+
+def decorators_test() -> bool:
+    """Test that decorators get evaluated annotations."""
+    assert seen_annotations.pop() == ("seen_method", {"x": Later, "return": None}), (seen_annotations, HasLater)
+    assert seen_annotations.pop() == ("seen_in_module", {"x": int, "y": "int", "return": Later}), seen_annotations
+    class Local
+
+    @sees_annotations
+    def annotated(x: Local) -> int = 1
+    assert seen_annotations.pop() == ("annotated", {"x": Local, "return": int})
+    @sees_hints
+    def hinted(x: Local) -> int = 1
+    assert seen_annotations.pop() == ("hinted", {"x": Local, "return": int})
+    @sees_signature
+    def signed(x: Local, y: int = 0) -> int = 1
+    assert seen_annotations.pop() == ("signed", {"x": Local, "y": int})
+    @sees_annotations
+    @method_deco
+    @method_deco
+    def wrapped(x: Local) -> int = 1
+    assert seen_annotations.pop() == ("wrapped", {"x": Local, "return": int}) and wrapped.__annotations__ == {"x": Local, "return": int}
+    # (a tail call and a tail recursive call)
+    @sees_annotations
+    def tail_calling(x: Local) -> int = annotated(x)
+    assert seen_annotations.pop() == ("tail_calling", {"x": Local, "return": int}) and tail_calling(Local()) == 1
+    @sees_annotations
+    def recursive(n: int, x: Local) -> int = 1 if n == 0 else recursive(n - 1, x)
+    assert seen_annotations.pop() == ("recursive", {"n": int, "x": Local, "return": int}) and recursive(3, Local()) == 1
+
+    @functools.singledispatch
+    def kind(x: object) -> str = "object"
+    @kind.register
+    def _kind_int(x: int) -> str = "int"
+    @kind.register
+    def _kind_local(x: Local) -> str = "local"
+    assert [kind(1), kind(Local()), kind("")] == ["int", "local", "object"]
+
+    @checks_types
+    def checked(x: int, y: Local) -> int = x
+    assert checked(x=1, y=Local()) == 1
+    try:
+        checked(x="1", y=Local())
+    except ValueError as err:
+        assert str(err) == "x"
+    else:
+        assert False
+
+    class Methods:
+        class Nested
+        class __Private
+        @sees_annotations
+        def method(self, x: Nested, y: Local) -> None: pass
+        assert seen_annotations.pop() == ("method", {"x": Nested, "y": Local, "return": None})
+        @sees_annotations
+        def private(self, x: __Private) -> None: pass
+        assert seen_annotations.pop() == ("private", {"x": __Private, "return": None})
+        @property
+        @sees_annotations
+        def prop(self) -> Local = Local()
+        assert seen_annotations.pop() == ("prop", {"return": Local})
+        @functools.singledispatchmethod
+        def kind(self, x: object) -> str = "object"
+        @kind.register
+        def _kind_local(self, x: Local) -> str = "local"
+    assert Methods().prop `isinstance` Local
+    assert [Methods().kind(1), Methods().kind(Local())] == ["object", "local"]
+
+    # (Python 3.14 raises a NameError for these instead)
+    if sys.version_info < (3, 14):
+        @sees_annotations
+        def later(x: LocalLater) -> int = 1
+        class LocalLater
+        assert seen_annotations.pop() == ("later", {"x": "LocalLater", "return": int})
+        assert later.__annotations__ == {"x": LocalLater, "return": int}
+    assert seen_annotations == []
+    return True
+
+
 def lazy_annotations_test() -> bool:
     """Test that annotations are evaluated lazily, as in Python 3.14."""
+    assert decorators_test()
     assert fwd.__annotations__ == {"x": Later, "return": Later}, fwd.__annotations__
     assert fwd.__annotations__ is fwd.__annotations__
     assert typing.get_type_hints(fwd) == {"x": Later, "return": Later}

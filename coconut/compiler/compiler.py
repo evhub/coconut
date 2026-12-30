@@ -7258,6 +7258,16 @@ else:
 
     # (whether a function is a static method doesn't change anything other than what type checkers see)
     staticmethod_decorator_regex = lazy_compile_regex(r"@[ \t]*(?:\w+\.)*staticmethod\b", re.U)
+    # decorators that never look at the annotations of what they decorate
+    ignores_annotations_regex = lazy_compile_regex(
+        r"@[ \t]*(?:(property|staticmethod|classmethod)|\w+\.(?:setter|getter|deleter)|(?:\w+\.)*(?:abstractmethod|override|final|overload))\s*\Z",
+        re.U,
+    )
+
+    def ignores_annotations(self, decorator):
+        """Whether the given decorator is known to never look at the annotations of what it decorates."""
+        decorator_match = self.ignores_annotations_regex.match(decorator)
+        return bool(decorator_match) and not (decorator_match.group(1) and self.is_shadowed_builtin(decorator_match.group(1)))
 
     # (the comment that typedef_handle puts a return type in, any other comments, and a docstring)
     stub_body_regex = lazy_compile_regex(
@@ -7291,6 +7301,8 @@ else:
         def_stmt = raw_lines.pop(0)
         out = []
         has_decorators = bool(decorators)
+        # (whether it has any that could look at its annotations)
+        has_other_decorators = any(not self.ignores_annotations(line) for line in map(rem_comment, decorators.splitlines()) if line.strip())
         # (why TRE can't be done on the function at all, for 'recursive def' to report, and where to point when reporting it)
         no_tre_because = None
         no_tre_ln = None
@@ -7833,16 +7845,36 @@ else:
 
         func_code = self.read_known_data_fields(partial(self.known_import_targets, original, loc, func_scope, is_stmt_lambda), func_code)
 
-        # backport Python 3.14's lazy annotations once the function is defined (and decorated)
-        #  (functions defined directly in class bodies get them from _coconut_lazy_annotate_namespace in classdef_handle;
-        #  this has to be after decorating and not a decorator itself, since type checkers treat decorated methods differently)
+        # backport Python 3.14's lazy annotations once the function is defined, or, if it has decorators that could look at its
+        #  annotations, before any of them do
+        #  (functions defined directly in class bodies get them from _coconut_lazy_annotate_namespace in classdef_handle, unless they
+        #  have such decorators; this isn't a decorator for the others, since type checkers treat decorated methods differently)
         lazy_annotate_stmt = ""
         in_class_body, in_function = annotation_scope
         # (MyPy needs the overloads of a function to come right after each other, and typing.overload doesn't return the function anyway)
         is_overload = any(self.overload_decorator_regex.match(split_comment(line)[0]) for line in decorators.splitlines())
-        lazy_annotations = None if is_match_func or in_class_body or func_name is None or is_overload else self.def_lazy_annotations(def_stmt)
-        if lazy_annotations is not None:
-            closure_names = self.annotation_closure_names(lazy_annotations) if in_function else []
+        # (a copyclosure function's decorators only see what the variables around it were when it was defined)
+        lazy_before_decorators = has_other_decorators and not copyclosure
+        lazy_annotations = (
+            None if is_match_func or in_class_body and not lazy_before_decorators or func_name is None or is_overload
+            else self.def_lazy_annotations(def_stmt)
+        )
+        closure_names = () if lazy_annotations is None else self.names_needing_closure(
+            self.annotation_closure_names(lazy_annotations),
+            in_function,
+            in_class=in_class_body,
+        )
+        if lazy_annotations is not None and lazy_before_decorators:
+            # (MyPy only knows the type of a decorated function before it gets to it if each decorator is just the name of a function
+            #  that returns what it's given, so this only has arguments for functions and classes in functions, which it checks in
+            #  order, and for private names)
+            decorators += "@_coconut_lazy_annotated"
+            if closure_names:
+                decorators += "_in(" + ("_coconut.locals()" if in_class_body else "None") + ", lambda: " + self.closure_dict_str(closure_names, hide=True) + ")"
+            elif in_class_body:
+                decorators += "_method"
+            decorators += "\n"
+        elif lazy_annotations is not None:
             # (the closure dictionary is only made if the annotations are accessed, since this runs for every function that a
             #  call of the function that it's in makes)
             # (this goes with the first line of the function, since it runs when the function is defined, followed by
