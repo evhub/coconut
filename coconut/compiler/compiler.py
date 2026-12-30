@@ -10085,6 +10085,9 @@ if TYPE_CHECKING:
         # (they're all evaluated before any of them is called either way, but in the opposite order)
         if ":=" in args or any(self.runs_code(self.made_func_regex.sub("[", func)) for func in funcs):
             return None
+        # (type checkers don't understand calls of a lambda with star arguments)
+        if any(stars and is_lambda_expr(func) for func, stars in zip(funcs, all_stars)):
+            return None
         code = args
         for func, stars in zip(funcs, all_stars):
             code = self.call_code(original, "(" + func + ")" if is_lambda_expr(func) or " " in func else func, "*" * stars + code)

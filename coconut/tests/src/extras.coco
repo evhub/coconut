@@ -13894,6 +13894,8 @@ def test_direct_calls() -> bool:
         ("(. + 1)(x, y)", "(_coconut_complex_partial(_coconut.operator.add, {1: 1}, 2, ()))(x, y)"),
         ("(f ..> g(1))(x)", "(_coconut_base_compose(f, (g(1), 0, False)))(x)"),
         ("(f ..?> g)(x)", "(_coconut_base_compose(f, (g, 0, True)))(x)"),
+        # (type checkers don't understand calls of a lambda with star arguments)
+        ("(f ..*> ((a, b) => a))(x)", "(_coconut_base_compose(f, ((lambda a, b: a), 1, False)))(x)"),
         # what isn't called
         ("f$(x)", "_coconut_partial(f, x)"),
         ("f$(x).func(y)", "_coconut_partial(f, x).func(y)"),
@@ -13969,6 +13971,33 @@ z = 1  #6
         (_coconut.map)(int,  #4
         (_coconut.map)(int,  #3
         text.split(",")))))  #2
+""",
+        ),
+        # (as do sections that are put into a comprehension)
+        (
+            """def f(xs) = (
+    xs
+    |> map$(1 / .)
+    |> list
+)
+""",
+            """def f(xs):  #1
+    return (  #2
+        [1 / _coconut_obj for _coconut_obj in xs])  #3
+""",
+        ),
+        (
+            """y = (
+    xs
+    |> map$(.[0])
+    |> filter$(. > 2)
+    |> list
+)
+""",
+            """y = ([_coconut_obj_1 for _coconut_obj in  #1
+    xs for _coconut_obj_1 in  #2
+    [_coconut_obj[0]] if  #3
+    _coconut_obj_1 > 2])  #4
 """,
         ),
         (
