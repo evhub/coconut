@@ -983,7 +983,9 @@ def tee(iterable, n=2):
         raise _coconut.ValueError("tee: n cannot be negative")
     elif n == 0:
         return ()
-    elif n == 1:
+    if not _coconut.hasattr(_coconut_type(iterable), "__iter__"):
+        _coconut_check_iterable({_coconut_}tee, iterable)
+    if n == 1:
         return (iterable,)
     elif _coconut_is_reiterable(iterable):
         return (iterable,) * n
@@ -1041,6 +1043,33 @@ class _coconut_has_iter(_coconut_baseclass):
         return _coconut_reiterable_attr(self, "iter")
     def __fmap__(self, func):
         return {_coconut_}map(func, self)
+class _coconut_failed_iterator(_coconut_baseclass):
+    """Raises the given error again every time its next item is needed."""
+    __slots__ = ("error", "traceback", "context")
+    def __init__(self, error, traceback=None):
+        self.error = error
+        self.traceback = traceback
+        self.context = _coconut.getattr(error, "__context__", None)
+    def __iter__(self):
+        return self
+    def __next__(self):
+        if _coconut_sys.version_info >= (3,):{COMMENT.otherwise_these_would_have_whatever_was_added_the_last_time_the_error_was_raised}
+            self.error.__traceback__ = self.traceback
+            self.error.__context__ = self.context
+        raise self.error
+{py2_next}    def __reduce__(self):
+        return (self.__class__, (self.error,))
+def _coconut_get_failed_iterator():
+    """Get what to replace an iterator with once it has raised the error that's being handled, or None if it can still be used.
+
+    An iterator can't be used after an error, since a generator just ends there, and something like Python's map skips the item, neither of which can be told apart from the right items."""
+    _, err, traceback = _coconut_sys.exc_info()
+    traceback = traceback and traceback.tb_next{COMMENT.without_the_frame_that_the_error_is_being_handled_in}
+    if not _coconut.isinstance(err, _coconut.Exception):{COMMENT.raising_a_KeyboardInterrupt_or_SystemExit_again_could_stop_a_program_that_already_handled_it}
+        return _coconut_failed_iterator(_coconut.RuntimeError("cannot get the rest of the items, since " + _coconut_type(err).__name__ + " interrupted getting one of them"))
+    if traceback is None and _coconut_type(err) is _coconut.ValueError and err.args == ("generator already executing",):{COMMENT.which_only_means_that_a_generator_tried_to_get_its_own_next_item}
+        return None
+    return _coconut_failed_iterator(err, traceback)
 class reiterable(_coconut_has_iter):
     """Allow an iterator to be iterated over multiple times with the same results.
 
@@ -1081,6 +1110,10 @@ class reiterable(_coconut_has_iter):
                         self.source = _coconut.iter(self.iter)
                         self.cache = []
         return _coconut_sentinel
+    def _source_failed(self):
+        """Remember the error from getting an item from the source, which is being handled in the function that called this."""
+        if self.source is not None and not _coconut.isinstance(self.source, _coconut_failed_iterator):
+            self.source = _coconut_get_failed_iterator() or self.source
     def _cache_to(self, num_items):
         """Make sure the first num_items items are cached, returning whether there are that many."""
         cache = self.cache
@@ -1096,6 +1129,10 @@ class reiterable(_coconut_has_iter):
                 except _coconut.StopIteration:
                     self.source = None
                     return False
+                except:
+                    self._source_failed()
+                    self = source = None{COMMENT.otherwise_the_traceback_would_keep_them_alive}
+                    raise
                 cache.append(item)
         return True
     def _iter_cache(self):
@@ -1120,6 +1157,10 @@ class reiterable(_coconut_has_iter):
                     self.source = None
                     return
                 cache.append(item)
+            except:
+                self._source_failed()
+                self = source = None{COMMENT.otherwise_the_traceback_would_keep_them_alive}
+                raise
             finally:
                 release()
             yield item
@@ -1165,8 +1206,13 @@ class reiterable(_coconut_has_iter):
         with self.lock:
             source = self.source
             if source is not None:
-                for item in source:
-                    self.cache.append(item)
+                try:
+                    for item in source:
+                        self.cache.append(item)
+                except:
+                    self._source_failed()
+                    self = source = None
+                    raise
                 self.source = None
         return {_coconut_}reversed(self.cache)
     def __len__(self):
@@ -2246,7 +2292,7 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
     def _iter_all_levels(self, new=False):
         """Iterate over all levels of the iterable."""
         for item in (self.get_new_iter() if new else self.iter):
-            if _coconut.isinstance(item, _coconut.abc.Iterable):
+            if _coconut.isinstance(item, _coconut.abc.Iterable) and not _coconut.isinstance(item, _coconut.str_like_types):{COMMENT.a_str_only_has_more_strs_in_it}
                 for subitem in self.__class__(item, None):
                     yield subitem
             else:
@@ -2641,14 +2687,30 @@ class _coconut_base_parallel_map(map):
         # (the lock makes sure the map is only ever executed once, even if multiple threads iterate over it at once)
         with self.lock:
             if self.result is None:
-                with self.multiple_sequential_calls():
-                    result = _coconut.tuple(self._execute_map())
+                if _coconut_type(self.iters[0]) is _coconut_failed_iterator:
+                    _coconut.next(self.iters[0])
+                try:
+                    with self.multiple_sequential_calls():
+                        result = _coconut.tuple(self._execute_map())
+                except:
+                    if _coconut.any(_coconut_is_used_up(it) for it in self.iters):{COMMENT.otherwise_trying_again_can_still_give_the_right_result}
+                        failed = _coconut_get_failed_iterator()
+                        if failed is not None:
+                            if self.given is None:
+                                self.given = (self.func,) + self.iters
+                            self.func = {_coconut_}ident
+                            self.iters = (failed,)
+                    raise
                 if self.given is None:{COMMENT.what_equality_goes_by_since_it_cant_change}
                     self.given = (self.func,) + self.iters
                 self.func = {_coconut_}ident
                 self.iters = (result,)
                 self.result = result
             return self.result
+    def _keep_items(self):
+        """Keep whatever makes something else out of the iterables from using them up, since these can be iterated over multiple times even when given iterators."""
+        if self.result is None and not self.stream:
+            _coconut_reiterable_attrs(self, "iters")
     def to_stream(self):
         """Stream the map operation, yielding results one at a time."""
         pool = self._get_pool_stack()[-1]
@@ -2671,9 +2733,11 @@ class _coconut_base_parallel_map(map):
 {py2_next}    # (these all read both func and iters, which to_tuple changes, so they need the lock)
     def __getitem__(self, index):
         with self.lock:
+            self._keep_items()
             return _coconut.super(_coconut_base_parallel_map, self).__getitem__(index)
     def __reversed__(self):
         with self.lock:
+            self._keep_items()
             return _coconut.super(_coconut_base_parallel_map, self).__reversed__()
     def __repr__(self):
         with self.lock:
@@ -2686,6 +2750,7 @@ class _coconut_base_parallel_map(map):
             return copy
     def __fmap__(self, func):
         with self.lock:
+            self._keep_items()
             return _coconut.super(_coconut_base_parallel_map, self).__fmap__(func)
     def __contains__(self, elem):
         return elem in self.to_tuple()
@@ -3049,6 +3114,13 @@ class count(_coconut_baseclass):
     __slots__ = ("start", "step")
     __doc__ = getattr(_coconut.itertools.count, "__doc__", "count(start, step) returns an infinite iterator starting at start and increasing by step.")
     def __init__(self, start=0, step=1):
+        try:
+            start + step
+        except _coconut.TypeError as err:
+            if step:{COMMENT.otherwise_its_never_added}
+                raise _coconut.TypeError(self.__class__.__name__ + ": " + _coconut.str(err)){from_None}
+        except _coconut.Exception:{COMMENT.eg_since_start_is_the_last_date_that_there_is_in_which_case_it_can_still_be_used}
+            pass
         self.start = start
         self.step = step
     def __reduce__(self):
@@ -3595,6 +3667,8 @@ class recursive_generator(_coconut_base_callable):
     Particularly useful for recursive generators, which may require recursive_generator to function properly."""
     __slots__ = ("func", "reit_store", "__dict__")
     def __init__(self, func):
+        if not _coconut.callable(func):
+            raise _coconut_not_callable_error(self.__class__, func)
         self.func = func
         self.reit_store = {empty_py_dict}
         _coconut_update_wrapper(self, func)
@@ -5125,6 +5199,8 @@ class flip(_coconut_base_callable):
     If nargs is passed, only the first nargs arguments are reversed."""
     __slots__ = ("func", "nargs")
     def __init__(self, func, nargs=None):
+        if not _coconut.callable(func):
+            raise _coconut_not_callable_error(self.__class__, func)
         self.func = func
         if nargs is None:
             self.nargs = None
@@ -5202,6 +5278,8 @@ class lift(_coconut_base_callable):
     __slots__ = ("func",)
     _apart = False
     def __new__(cls, func, *func_args, **func_kwargs):
+        if not _coconut.callable(func):
+            raise _coconut_not_callable_error(cls, func)
         self = _coconut.super({_coconut_}lift, cls).__new__(cls)
         self.func = func
         if func_args or func_kwargs:
@@ -5212,6 +5290,9 @@ class lift(_coconut_base_callable):
     def __repr__(self):
         return "lift%s(%r)" % (("_apart" if self._apart else ""), self.func)
     def __call__(_coconut_self, *func_args, **func_kwargs):
+        for func in (func_args + _coconut.tuple(func_kwargs.values()) if func_kwargs else func_args):
+            if not _coconut.callable(func):
+                raise _coconut_not_callable_error(_coconut_self.__class__, func)
         return _coconut_lifted(_coconut_self._apart, _coconut_self.func, func_args, func_kwargs)
 class lift_apart(lift):
     """Lift a function up so that all of its arguments are functions that each take separate arguments.

@@ -1810,6 +1810,7 @@ def error_messages_test() -> bool:
 def consistent_iterators_test() -> bool:
     """Test that the iterator built-ins reject what they can't use when they're made, and otherwise act like lists would."""
     import copy as copy_module
+    import datetime
     def untyped(x: Any) -> Any = x
     none = untyped(None)
     one = untyped(1)
@@ -1831,6 +1832,18 @@ def consistent_iterators_test() -> bool:
     ]:
         assert_raises(not_callable_maker, TypeError, err_has=[name + ": '", "' object is not callable"])
     assert_raises(=> scan(untyped([1]), untyped(abs)), TypeError, err_has="scan: 'list' object is not callable")
+    for name, bad_func_maker in untyped([
+        ("flip", => flip(one)), ("lift", => lift(one)), ("lift", => lift(max)(abs, one)), ("lift", => lift(max)(abs, key=one)),
+        ("lift_apart", => lift_apart(one)), ("lift_apart", => lift_apart(max, abs, one)), ("recursive_generator", => recursive_generator(one)),
+    ]):
+        assert_raises(bad_func_maker, TypeError, err_has=name + ": 'int' object is not callable")
+    for n in (1, 2):
+        assert_raises(=> tee(one, n), TypeError, err_has="tee: 'int' object is not iterable")
+    assert_raises(=> count(untyped("a")), TypeError, err_has="count: ")
+    assert_raises(=> count(none), TypeError, err_has="count: ")
+    assert count(none, 0)$[:2] |> list == [None, None]
+    last_date = datetime.date.max
+    assert count(untyped(last_date), untyped(datetime.timedelta(days=1)))[0] == last_date
 
     # in, .count(), and .index() compare items, even where what they come from would look for something else (or raise an error)
     for strs in untyped((reversed("abab"), flatten(["ab", "ab"]), cycle("ab", 2)) :: (cartesian_product("ab", "ab") |> map$("".join) |> flatten,)):
@@ -1877,9 +1890,180 @@ def consistent_iterators_test() -> bool:
     assert count(0.5).index(2.5) == 2 and count(0.5).index(2.5) `isinstance` int
     assert_raises(=> count()[untyped(1.5)], TypeError)
 
+    # flattening all levels doesn't look for more levels in strings
+    assert flatten(untyped(["ab", [b"cd", ["", [1]]]]), None) |> list == ["ab", b"cd", "", 1]
+    assert flatten("ab", None) |> list == ["a", "b"] == flatten("ab", None) |> reversed |> list |> .[::-1]
+
     # reprs say everything that they need to
     assert repr(flatten([[[1]]], None)) == "flatten([[[1]]], None)"
     assert pickle_round_trip(reversed(collections.deque([1, 2]))) |> list == [2, 1]
+    return True
+
+
+class FailsAtZero:
+    def __init__(self, n):
+        self.n = n
+    def __iter__(self) = self
+    def __next__(self):
+        if not self.n:
+            raise ValueError("reached zero")
+        self.n -= 1
+        return self.n + 1
+    next = __next__
+
+
+def reiterable_errors_test() -> bool:
+    """Test that an error in something reiterable is raised every time rather than the items stopping there or it being skipped."""
+    import copy as copy_module
+    import gc
+    import threading
+    def untyped(x: Any) -> Any = x
+    def fails(at: int = 2):
+        for i in range(at):
+            yield i
+        yield 1 // 0
+        yield -1
+    def invert(x) = 1 // x
+    class FailsToCopy:  # so reiterable has to cache what iterating over it gives
+        def __len__(self) = 3
+        def __iter__(self) = fails()
+        def __copy__(self):
+            raise TypeError
+    def make_all() = [
+        reiterable(fails()),
+        recursive_generator(fails)(2),
+        (| 0, 1, 1 // 0, 3 |),
+        (| 0, 1 |) :: (| 1 // 0 |) :: [3],
+        reiterable(py_map(invert, iter([1, 1, 0, 1]))),
+        reiterable(map(invert, iter([1, 1, 0, 1]))),
+        reiterable(untyped(FailsToCopy())),
+        reiterable(fails())$[0:],
+        map((. + 1), reiterable(fails())),
+        copy_module.copy(map((. + 1), fails())),
+        copy_module.copy(scan((+), fails())),
+        copy_module.copy(windowsof(1, fails())),
+        cycle(fails(), 2),
+        reiterable(thread_map(invert, iter([1, 1, 0, 1]))),
+        thread_map((. + 1), map((. + 1), fails())),
+        reiterable(zip(fails(), count())),
+    ]
+    def match_whole(xs):
+        match (| x, y, z |) in xs:
+            return (x, y, z)
+        return None
+    def match_rest(xs):
+        match [x] :: rest in xs:
+            return list(rest)
+        return None
+    for i in range(len(make_all())):
+        for get in untyped([
+            list, list ..> len, .$[2], .$[1:] ..> list, .$[-2:] ..> list, .$[:9] ..> list, ("nothing" in .), copy_module.copy ..> list,
+            map$(ident) ..> list, enumerate ..> list, fmap$(ident) ..> list, match_whole, match_rest, tee ..> .[1] ..> list,
+        ]):
+            xs = untyped(make_all()[i])
+            for _ in range(3):
+                assert_raises(=> get(xs), ZeroDivisionError)
+            if not isinstance(xs, thread_map):
+                assert xs$[:2] |> list |> len == 2, xs
+        xs = make_all()[i]
+        for _ in range(2):
+            if hasattr(xs, "count"):
+                assert_raises(=> xs.count("nothing"), ZeroDivisionError)
+            assert_raises(=> xs$[::-1] |> list, ZeroDivisionError)
+            if i < 4:  # (a map doesn't have to call its function on what comes before the item that it's indexed at)
+                assert_raises(=> xs$[7], ZeroDivisionError)
+
+    # the error is the same one each time, with the same traceback, and is the same for every iterator and thread
+    failing = reiterable(fails())
+    iters = [iter(failing) for _ in range(3)]
+    errs: list = []
+    def get_err(it):
+        try:
+            for _ in it:
+                pass
+        except ZeroDivisionError as err:
+            traceback = getattr(err, "__traceback__", None)
+            depth = 0
+            while traceback is not None:
+                depth += 1
+                traceback = traceback.tb_next
+            errs.append((err, depth))
+    def handle_then_get_err(it):
+        try:
+            raise KeyError
+        except KeyError:
+            get_err(it)
+    for it in iters + [failing] * 3:
+        get_err(it)
+    threads = [threading.Thread(target=get_err$(failing)) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+        thread.join()
+    handle_then_get_err(failing)
+    get_err(failing)
+    assert len(errs) == 11
+    for err, depth in errs:
+        assert err is errs[0][0]
+    assert errs[1:] |> map$(.[1]) |> all_equal
+    assert getattr(errs[0][0], "__context__", None) is None
+
+    # interruptions aren't raised again, but what was lost is still an error
+    for interruption in (KeyboardInterrupt, SystemExit, GeneratorExit):
+        def interrupted():
+            yield 1
+            raise interruption()
+        interruptible = reiterable(interrupted())
+        assert_raises(=> list(interruptible), interruption)
+        for _ in range(2):
+            assert_raises(=> list(interruptible), RuntimeError, err_has=interruption.__name__)
+            assert interruptible$[0] == 1
+
+    # a generator that catches the error from using itself too early can still go on
+    def looks_ahead():
+        yield 1
+        try:
+            untyped(looking)$[2]
+        except ValueError:
+            yield 2
+        yield 3
+    looking: Any = reiterable(looks_ahead())
+    assert list(looking) == [1, 2, 3] == list(looking)
+
+    # a reiterable that raised an error isn't kept alive by it, and can be pickled along with it
+    class Item
+    def fails_after(item):
+        yield item
+        raise ValueError("no more")
+    def use_new_item():
+        item = Item()
+        assert_raises(=> reiterable(fails_after(item)) |> list, ValueError)
+        return weakref.ref(item)
+    item_ref = use_new_item()
+    gc.collect()
+    assert item_ref() is None
+    pickleable = reiterable(FailsAtZero(2))
+    for _ in range(2):
+        assert_raises(=> list(pickleable), ValueError, err_has="reached zero")
+        pickleable = pickle_round_trip(pickleable)
+        assert pickleable$[:2] |> list == [2, 1]
+
+    # parallel maps over iterators give the same items each time however they're used, but ones over lists still try again after an error
+    def gen(n):
+        for i in range(n):
+            yield i
+    par: Any = thread_map((. + 1), gen(3))
+    for _ in range(2):
+        assert par$[0] == 1 and par$[1:] |> list == [2, 3] and par |> fmap$(-) |> list == [-1, -2, -3] and par |> reversed |> list == [3, 2, 1]
+    assert list(par) == [1, 2, 3] == list(par)
+    attempts = []
+    def works_the_second_time(x):
+        attempts.append(x)
+        if len(attempts) == 1:
+            raise ValueError
+        return x
+    trying = thread_map(works_the_second_time, [1])
+    assert_raises(=> list(trying), ValueError)
+    assert list(trying) == [1] == list(trying)
     return True
 
 
@@ -6197,6 +6381,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert safe_call_test()
     assert error_messages_test()
     assert consistent_iterators_test()
+    assert reiterable_errors_test()
     assert single_updates_test()
     assert partial_attrs_test()
     assert data_comparisons_test()

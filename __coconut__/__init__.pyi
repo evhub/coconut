@@ -1106,7 +1106,8 @@ _coconut_windowsof = windowsof
 class flatten(_coconut_has_iter[_Tco]):
     """Flatten an iterable of iterables into a single iterable.
     Only flattens the top level of the iterable unless levels is passed
-    (levels=0 returns the iterable unchanged and levels=None flattens all levels).
+    (levels=0 returns the iterable unchanged and levels=None flattens all levels,
+    except that strings and bytes are treated as single items).
 
     Note that flatten does not support len or indexing (use iterator slicing instead)."""
     levels: _t.Optional[int]

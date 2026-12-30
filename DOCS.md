@@ -5951,7 +5951,7 @@ _Can't be done without a series of method definitions for each data type. See th
 
 #### `derive_data_methods`
 
-**derive\_data\_methods**(_data\_type_)
+**derive\_data\_methods**(_cls_)
 
 Coconut provides the `derive_data_methods` class decorator to derive the comparison and sequence methods that a [`data`](#data) type doesn't define from the ones that it does, so that all of them agree, rather than the ones that it doesn't define still using the tuple of its fields. Without it, Coconut warns about a `data` type that defines only some of these methods (see [`data`](#data)).
 
@@ -6434,6 +6434,8 @@ print(product(range(1, 10)))
 
 `reiterable` caches the items of the given iterator as they're computed, so each item is only computed once. (If the given iterable can be copied, though, as Coconut's lazy built-ins like [`map`](#enhanced-built-ins) can, `reiterable` iterates over copies of it instead, so e.g. a [`map`](#enhanced-built-ins)'s or an [`unfold`](#unfold)'s function is called again each time. To only compute each item once even then, as when the function isn't pure, give `reiterable` an ordinary iterator: `reiterable(iter(unfold(func, seed)))`.) `reiterable` objects also support indexing, such that `reiterable(it)[n]` only computes the first `n + 1` items of `it`, and only the first time, as well as `in`, `reversed`, `.count`, `.index`, and `len` (when the given iterable supports it).
 
+If getting an item raises an error, getting that item (or any after it) again raises the same error again, so `xs = (| 1, 1 // 0, 3 |)` always raises a `ZeroDivisionError` when it's iterated over, rather than ever looking like it only has one item. (If it was a `KeyboardInterrupt`, `SystemExit`, or anything else that isn't an `Exception`, that is a `RuntimeError` that says what it was instead.) This goes for everything that is `reiterable`, including [lazy lists](#lazy-lists) and [`recursive_generator`](#recursive_generator) iterators, as well as [`process_map` and `thread_map`](#process_map-and-thread_map) over iterators.
+
 `reiterable` objects are thread-safe: they can be iterated over and indexed into from multiple threads at once, and the underlying iterator is only ever advanced by one thread at a time. That makes `reiterable` the way to share an iterator between threads, and it's also why [lazy lists](#lazy-lists) and [`recursive_generator`](#recursive_generator) iterators, which are `reiterable`, are thread-safe. [`tee`](#tee) can be used in place of `reiterable` when the iterator is only used from one thread, though `reiterable` is generally recommended over `tee`.
 
 ##### Example
@@ -6639,7 +6641,7 @@ positives = itertools.dropwhile(lambda x: x < 0, numiter)
 
 Coconut provides an enhanced version of `itertools.chain.from_iterable` as a built-in under the name `flatten` with added support for `reversed`, `repr`, `in`, `.count()`, `.index()`, and `fmap`.
 
-By default, `flatten` only flattens the top level of the given iterable/array. If _levels_ is passed, however, it can be used to control the number of levels flattened, with `0` meaning no flattening and `None` flattening as many iterables as are found. Note that if _levels_ is set to any non-`None` value, the first _levels_ levels must be iterables, or else an error will be raised.
+By default, `flatten` only flattens the top level of the given iterable/array. If _levels_ is passed, however, it can be used to control the number of levels flattened, with `0` meaning no flattening and `None` flattening as many iterables as are found (except that strings and bytes are treated as single items). Note that if _levels_ is set to any non-`None` value, the first _levels_ levels must be iterables, or else an error will be raised.
 
 ##### Python Docs
 
@@ -7054,7 +7056,7 @@ all_equal([1, 1, 2])
 
 Coconut provides an optimized version of `itertools.tee` as a built-in under the name `tee`.
 
-Though `tee` is not deprecated, [`reiterable`](#reiterable) is generally recommended over `tee`. In particular, just like those of `itertools.tee`, the iterators that `tee` returns can't be used from multiple threads at once, whereas `reiterable` objects can.
+Though `tee` is not deprecated, [`reiterable`](#reiterable) is generally recommended over `tee`. In particular, just like those of `itertools.tee`, the iterators that `tee` returns can't be used from multiple threads at once, whereas `reiterable` objects can, and if the given iterator raises an error, only the first of them to get there raises it, whereas `reiterable` objects raise it every time.
 
 Custom `tee`/`reiterable` implementations for custom [Containers/Collections](https://docs.python.org/3/library/collections.abc.html) should be put in the `__copy__` method. Note that all [Sequences/Mappings/Sets](https://docs.python.org/3/library/collections.abc.html), as well as [`iterate`](#iterate) and [`unfold`](#unfold) objects, are always assumed to be reiterable even without calling `__copy__`.
 
