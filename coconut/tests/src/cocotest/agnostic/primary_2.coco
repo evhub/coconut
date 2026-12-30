@@ -2007,10 +2007,14 @@ def reiterable_errors_test() -> bool:
             get_err(it)
     for it in iters + [failing] * 3:
         get_err(it)
-    threads = [threading.Thread(target=get_err$(failing)) for _ in range(3)]
-    for thread in threads:
-        thread.start()
-        thread.join()
+    for _ in range(3):
+        # (WebAssembly has no threads)
+        if sys.platform in ("emscripten", "wasi"):
+            get_err(failing)
+        else:
+            thread = threading.Thread(target=get_err$(failing))
+            thread.start()
+            thread.join()
     handle_then_get_err(failing)
     get_err(failing)
     assert len(errs) == 11
