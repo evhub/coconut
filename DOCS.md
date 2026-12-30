@@ -468,6 +468,8 @@ The style issues which will cause `--strict` to throw an error are:
 - missing new line at end of file
 - trailing whitespace at end of lines
 - use of the Python-style `lambda` statement (use [Coconut's lambda syntax](#lambdas) instead)
+- [lambdas](#lambdas) that could be an [implicit partial or operator section](#implicit-partial-application) that's faster, such as `sorted(xs, key=x => x[1])` (use `key=.[1]`), `map$(x => x.name)` (use `map$(.name)`), and `map$(x => x + 1)` (use `map$(. + 1)`). This is only for lambdas that are arguments or are piped into, have a single parameter, use it once, and otherwise only have literals in them, as in `x => x.attr`, `x => x.method(1)`, `x => x[0]`, and `x => 2 * x`. Since sections with their operand on the right, like `(. + 1)`, are only faster than a lambda when `map` is what calls them (or they're piped into), it doesn't suggest them for anything else, nor an implicit partial with more than one method call or index
+- calls of `str.format` that could be an `f`-string that's shorter and faster, such as `"{} is {:>5}".format(name, x.value)` (use `f"{name} is {x.value:>5}"`). This is only for a string literal whose fields use each argument once, in the order that they're given, where the arguments are just names, attributes, indices, or a single call (and none of them could change what an earlier one shows), so not for `"{0} {0}".format(x)`, `"{x}".format(**kwargs)`, or `template.format(x)`, nor if the `f`-string wouldn't fit on one line
 - use of backslash continuation (use [parenthetical continuation](#enhanced-parenthetical-continuation) instead)
 - Python-3.10/PEP-634-style dotted names in pattern-matching (Coconut style is to preface these with `==`), except for ones like `x.y` in a pattern that also binds `x`, where [`==x.y` can mean something else](#match)
 - use of `:` instead of `<:` to specify upper bounds in [Coconut's type parameter syntax](#type-parameter-syntax)
@@ -860,7 +862,7 @@ Coconut's iterator slicing is very similar to Python's `itertools.islice`, but u
 
 **Coconut:**
 ```coconut
-map(x => x*2, range(10**100))$[-1] |> print
+map((. * 2), range(10**100))$[-1] |> print
 ```
 
 **Python:**
@@ -5065,7 +5067,7 @@ def ident(x, *, side_effect=None):
 **Coconut:**
 ```coconut
 dbg = ident$(side_effect=print)
-total = [1, 2, 3] |> map$(x => x * 2) |> list |> dbg |> sum  # prints [2, 4, 6]
+total = [1, 2, 3] |> map$(. * 2) |> list |> dbg |> sum  # prints [2, 4, 6]
 labeled = range(3) |> map$(ident$(side_effect=print$("item:"))) |> list  # prints item: 0, item: 1, item: 2
 ```
 
@@ -5420,7 +5422,7 @@ _Can't be done without defining a custom `map` type. The full definition of `map
 ```coconut
 range(0, 12, 2)[4]  # 8
 
-map((i => i*2), range(10))[2]  # 4
+map((. * 2), range(10))[2]  # 4
 ```
 
 **Python:**
@@ -6146,7 +6148,7 @@ In the process of lazily applying operations to iterators, eventually a point is
 
 **Coconut:**
 ```coconut
-range(10) |> map$((x) => x**2) |> map$(print) |> consume
+range(10) |> map$(. ** 2) |> map$(print) |> consume
 ```
 
 **Python:**

@@ -66,7 +66,7 @@ assert abs(([Circle(1), Rect(2, 5)] |> map$(area) |> sum) - 13.14) < 1e-9
 # Starting Out
 
 assert range(10) |> filter$(x => x % 2 == 0) |> sum == 20
-assert range(1, 6) |> map$(x => x**2) |> list == [1, 4, 9, 16, 25]
+assert range(1, 6) |> map$(x => x * x) |> list == [1, 4, 9, 16, 25]
 
 def mean(xs) = sum(xs) / len(xs)
 assert mean([1, 2, 3]) == 2

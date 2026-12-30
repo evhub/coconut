@@ -63,6 +63,7 @@ from coconut._pyparsing import (
 
 from coconut.root import _coconut_partial as partial
 from coconut.constants import (
+    default_format_line_length,
     max_syntax_errs,
     max_reparsed_lines_factor,
     min_reparsed_lines,
@@ -2314,6 +2315,10 @@ class Compiler(Grammar, CompilerSettings):
         """Whether the errors of --strict get raised, rather than collected as if they were warnings (see parse), which is
         what to check, rather than strict, for whether to handle them the way errors or warnings have to be handled."""
         return self.strict and not logger.collecting_style_errs
+
+    # whether to leave out what there is to say about the style of code that another warning already says to replace (which the
+    #  formatter, which can't make that change, sets to False)
+    hide_covered_warnings = True
 
     def style_err(self, message, original, loc, raise_err_func=None, **kwargs):
         """In strict mode, raise a CoconutStyleError (or, if given raise_err_func, get what to return from it), or, if they're
@@ -7227,9 +7232,12 @@ else:
         docstring, body = self.split_docstring(body)
         return comment + indent + (docstring + "\n" if docstring is not None else "") + code_to_add + body
 
-    def basic_lambdef_handle(self, loc, tokens):
+    def basic_lambdef_handle(self, original, loc, tokens):
         """Process lambdas."""
         params, body = tokens
+        err = self.check_lambda_for_partial(original, loc)
+        if err is not None:
+            return err
         # (most lambdas just have parameters that are names, which there's nothing to check or do about)
         if "*" in params or "/" in params or "=" in params:
             internal_assert(params.startswith("lambda") and params.endswith(":"), "invalid lambda parameters", params)
@@ -10848,6 +10856,10 @@ if TYPE_CHECKING:
         out = tokens.pop(0)
         if out == "type":
             self.check_type_call(original, loc, tokens)
+        elif len(tokens) > 1 and tokens[0] == ".format" and out.endswith(unwrapper):
+            err = self.check_format_call(original, loc)
+            if err is not None:
+                return err
         for i, trailer in enumerate(tokens):
             if isinstance(trailer, str):
                 # (calls of cast, isinstance and issubclass with 'A | B' as their type, below Python 3.10)
@@ -20398,6 +20410,102 @@ if not TYPE_CHECKING:
                 origin=string,
             )
 
+    # a call of the format method of a string that isn't an f-string
+    str_format_regex = lazy_compile_regex(r"(?P<raw>[rR]?)" + re.escape(strwrapper) + r"(?P<ref>\d+)" + re.escape(unwrapper) + r"[ \t\f]*\.[ \t\f]*format[ \t]*\([ \t\f]*")
+    # an argument of it that's short and simple enough to go in an f-string: a name, with any attributes and constant or variable
+    #  indices, or one call with just those as its arguments
+    simple_format_item = r"[^\W\d]\w*(?:\.[^\W\d]\w*|\[(?:-?\d+|[^\W\d]\w*(?:\.[^\W\d]\w*)*)\])*"
+    str_format_arg_regex = lazy_compile_regex(
+        r"(?:(?P<name>[^\W\d]\w*)[ \t]*=[ \t]*)?(?P<value>(?P<func>{item})(?P<call>\((?:(?:{item}|\d+)(?:,[ ]?(?:{item}|\d+))*)?\))?)[ \t\f]*(?P<end>,[ \t\f]*\)?|\))".format(item=simple_format_item),
+        re.U,
+    )
+    # a replacement field with nothing in its format spec that has to be written any differently in an f-string, or anything else in
+    #  the format string
+    format_field_regex = lazy_compile_regex(r"\{(?P<name>\w*)(?P<rest>(?:![rsa])?(?::[^{}\\'\"\n]*)?)\}|\{\{|\}\}|[^{}]+", re.U)
+    # escapes that could be of a brace, or that have braces of their own
+    brace_escape_regex = lazy_compile_regex(r"\\(?:N|x7|u007|U0000007|1|\n)")
+    # built-in functions that can't change what was formatted before them
+    pure_format_funcs = ("abs", "ascii", "bin", "chr", "float", "hex", "int", "len", "oct", "ord", "repr", "round", "str", "type")
+    max_format_arg_len = 40
+
+    def check_format_call(self, original, loc):
+        """Warn (or get an error to return, if it's one with --strict) about a call of the format method of a string literal if it means
+        exactly the same thing as an f-string that's cleaner than it: if it's given only short, simple arguments, each of which is used
+        by exactly one field, in the same order."""
+        start = move_loc_to_non_whitespace(original, loc)
+        match = self.str_format_regex.match(original, start)
+        if match is None or original[start - 1:start] == unwrapper:
+            return None
+        reftype, ref_data = self.get_ref(None, match.group("ref"))
+        if reftype != "str":
+            return None
+        text, strchar = ref_data
+        raw = match.group("raw")
+        if "\n" in text or not raw and self.brace_escape_regex.search(text):
+            return None
+
+        # get the names (or indices) and code of the arguments
+        args = []
+        end = match.end()
+        while True:
+            arg = self.str_format_arg_regex.match(original, end)
+            if arg is None:
+                return None
+            value = arg.group("value")
+            if (
+                len(value) > self.max_format_arg_len
+                # (str.format evaluates everything before it formats anything, unlike an f-string)
+                or args and arg.group("call") and arg.group("func") not in self.pure_format_funcs
+            ):
+                return None
+            args.append((arg.group("name") or str(len(args)), self.reformat(value, ignore_errors=True)))
+            end = arg.end()
+            if arg.group("end").endswith(")"):
+                break
+
+        # put them in the fields
+        new_text = []
+        used = pos = 0
+        while pos < len(text):
+            part = self.format_field_regex.match(text, pos)
+            if part is None:
+                return None
+            pos = part.end()
+            name, rest = part.group("name"), part.group("rest")
+            if name is None:
+                new_text.append(part.group(0))
+                continue
+            if used == len(args) or (name or str(used)) != args[used][0]:
+                return None
+            # (Python 2's !r shows strings differently from an f-string's in Coconut)
+            if rest.startswith(("!r", "!a")) and not self.target.startswith("3"):
+                return None
+            new_text.append("{" + args[used][1] + rest + "}")
+            used += 1
+        if used != len(args):
+            return None
+        f_str = "f" + raw + strchar + "".join(new_text) + strchar
+
+        # check that it fits on the line that it would be on
+        if "\f" in original[start:end]:
+            line_start = max(original.rfind(newline, 0, start) for newline in "\n\f") + 1
+            line_end = self.line_end_regex.search(original, end).start()
+            line = self.reformat(original[line_start:start], ignore_errors=True) + f_str + self.reformat(original[end:line_end], ignore_errors=True)
+            if len(line) >= default_format_line_length:
+                return None
+        old = raw + strchar + text + strchar + original[original.index(unwrapper, start) + 1:end].replace("\f", "\n")
+        return self.strict_err_or_warn(
+            "found '.format' where an f-string is shorter and faster (use '{f_str}' instead)".format(f_str=f_str),
+            original,
+            start,
+            noqa_able=True,
+            endpoint=end,
+            suggestion=(old, f_str),
+            raise_err_func=self.deferred_error,
+        )
+
+    line_end_regex = lazy_compile_regex(r"[\n\f]|\Z")
+
     def wrap_f_str_text(self, text, strchar, raw, origin=None):
         """Wrap a string of the given text from the f-string that origin is the reference to."""
         # (a raw string can't end with an odd number of backslashes, but the text before a replacement field can)
@@ -24717,6 +24825,8 @@ else:
 
     def lambdef_check(self, original, loc, tokens):
         """Check for Python-style lambdas."""
+        if self.hide_covered_warnings and self.get_lambda_partial(original, loc) is not None:
+            return tokens[0]
         # (pointing at just its parameters, and fixed by replacing them, unless a default is another lambda with its own colon)
         endpoint = None
         depth = 0
@@ -24754,6 +24864,8 @@ else:
         arrow = "->" if original.startswith("->", loc) else "\u2192"
         arrow_end = loc + len(arrow)
         params, params_start = self.lambda_params_before(original, loc)
+        if self.hide_covered_warnings and self.get_lambda_partial(original, params_start) is not None:
+            return None
         new_arrow = "=>" if arrow == "->" else "\u21d2"
         # (after another operator, as in 'f(key=-> _)', it needs a space, since '==>' would be something else)
         needs_space = arrow == "->" and re.search(r"[^\w\s()\[\]{},;]\Z", original[:loc]) is not None
@@ -24852,6 +24964,158 @@ else:
         """Get how to show the given source of a lambda's parameters in a message."""
         shown = self.reformat(on_one_line(params), ignore_errors=True, for_display=True)
         return shown if len(shown) <= max_shown_lambda_params_len else "(...)"
+
+    # an immutable literal, or a tuple of them, where strings have been replaced with references to them
+    simple_literal_pattern = (
+        r"(?:[-+]?[ \t]*(?:0[xXoObB]\w+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][-+]?\d+)?[jJ]?)"
+        + r"|[bBrR]{0,2}" + re.escape(strwrapper) + r"\d+" + re.escape(unwrapper) + r"|True|False|None|\.\.\.)(?![\w.])"
+    )
+    literal_or_tuple_pattern = r"(?:{literal}|\([ \t]*(?:(?:{literal}[ \t]*,[ \t]*)+(?:{literal}[ \t]*)?)?\))".format(literal=simple_literal_pattern)
+    # the operators that sections do exactly the same thing with (as opposed to and, or, and ??, which only evaluate what's after
+    #  them if they need it, and which type checkers know more about in a lambda)
+    lambda_section_op_pattern = r"(?:\*\*|//|<<|>>|[=!<>]=|[-+*/%@&^|<>]|(?:not[ \t]+)?in\b|is(?:[ \t]+not)?\b)"
+    # a lambda that's just an operator section or an implicit partial with attributes, a method call, or an index (calling the
+    #  function for more than one of those is slower than calling the lambda), up to where its body ends
+    lambda_partial_regex = lazy_compile_regex(
+        (
+            r"(?:(?P<paren>\([ \t]*)?(?P<param>[^\W\d]\w*)[ \t]*(?(paren),?[ \t]*\)[ \t]*)(?:=>|\u21d2|->|\u2192)|lambda[ \t]+(?P<old_param>[^\W\d]\w*)[ \t]*:)[ \t]*"
+            + r"(?P<body>(?P<body_paren>\([ \t]*)?(?:"
+            + r"(?:{param}[ \t]*(?P<right_op>{op})[ \t]*(?P<right>{literal})"
+            + r"|(?P<left>{literal})[ \t]*(?P<left_op>{op})[ \t]*{param})(?!\w)"
+            + r"|{param}(?P<partial>(?:\.[^\W\d]\w*)+"
+            + r"|\.[^\W\d]\w*\([ \t]*(?:(?:[^\W\d]\w*[ \t]*=[ \t]*)?{literal}[ \t]*(?:,[ \t]*(?!\))|(?=\))))*\)"
+            + r"|\[[ \t]*(?:(?P<int_index>[-+]?[ \t]*\d+)|{literal}|{slice_end}:[ \t]*{slice_end}(?::[ \t]*{slice_end})?)[ \t]*\])"
+            + r")(?(body_paren)[ \t]*\)))(?=[ \t]*(?:[)\]}},;\n\f#" + lnwrapper + openindent + closeindent + r"]|<[*?]*\||\Z))"
+        ).format(
+            param=r"(?:(?P=param)|(?P=old_param))(?!\w)",
+            op=lambda_section_op_pattern,
+            literal=literal_or_tuple_pattern,
+            slice_end=r"(?:(?:[-+]?[ \t]*\d+|None)[ \t]*)?",
+        ),
+        re.U,
+    )
+    # the operators whose functions are written in Python, which makes even left sections of them slower than a lambda
+    slow_section_ops = ("-", "in", "not in")
+
+    def get_lambda_partial(self, original, loc):
+        """If the lambda at loc is just an operator section or an implicit partial that's faster than it, as in 'x => x.name' or
+        'map$(x => x + 1)', get (where it starts, where it ends, the partial, whether the partial needs parentheses that are already
+        there around the lambda), otherwise None. Only finds the ones where that always means the same thing and isn't any worse for
+        type checkers: where everything in the lambda other than its parameter is a literal (names can mean something else once
+        it's called), and where it's piped into or an argument of a call or partial (type checkers give each partial a type of
+        its own, so other ones couldn't be assigned to the same variable or put in the same list)."""
+        start = move_loc_to_non_whitespace(original, loc)
+        match = self.lambda_partial_regex.match(original, start)
+        if match is None:
+            return None
+        end = match.end("body")
+        position = self.get_function_position(original, start, end)
+        if position is None:
+            return None
+        before_on_line = original[original.rfind("\n", 0, start) + 1:start]
+        op = match.group("right_op") or match.group("left_op")
+        if op:
+            literal = match.group("right") or match.group("left")
+            # (-1 ** x is -(1 ** x), and MyPy doesn't know what type ("a" + .) returns)
+            if match.group("left_op") and (op == "**" and literal[0] in "+-" or op == "+" and literal.endswith(unwrapper)):
+                return None
+            # (only map calls the operator of a right section directly, unless it's piped into, which calls neither)
+            if position != "|>" and (
+                " ".join(op.split()) in self.slow_section_ops
+                or match.group("right_op") and not self.map_func_before_regex.search(before_on_line)
+            ):
+                return None
+            partial = "(" + (". " + op + " " + literal if match.group("right_op") else literal + " " + op + " .") + ")"
+        else:
+            partial = match.group("partial")
+            names = self.attr_name_regex.findall(partial)
+            # (Python mangles private names in classes, and Coconut already warns about piping into methods like .sort())
+            if any(is_private_name(name) or partial.endswith(")") and name in in_place_method_alternatives for name in names):
+                return None
+            if partial.startswith("["):
+                # (type checkers only know what an index that isn't a constant integer returns if it's a lambda, which doesn't matter
+                #  for a key, and only know what type an index has in a partial once that's called on what it's piped)
+                if (
+                    position == "arg" and not match.group("int_index") and not self.key_before_regex.search(before_on_line)
+                    or self.partial_before_regex.search(before_on_line) and not self.piped_partial_before_regex.search(before_on_line)
+                ):
+                    return None
+                partial = "." + partial
+        if (
+            any(self.get_ref(None, ref)[0] != "str" for ref in self.str_ref_regex.findall(match.group("body")))
+            # (a lambda in a class can be a method of it, which a partial can't)
+            or self.in_class_expr()
+            or self.setattr_before_regex.search(before_on_line)
+            or self.default_before_regex.search(before_on_line)
+            or self.has_noqa_comment(original, start)
+        ):
+            return None
+        # (a section can use the lambda's own parentheses, or those of the partial that it's the only argument of)
+        before = self.last_non_space_before(original, start)
+        has_parens = bool(op) and original[before:before + 1] == "(" and re.match(r"[ \t\f]*\)", original[end:]) is not None and (
+            original[before - 1:before] == "$" or not self.is_call_paren(original, before)
+        )
+        return start, end, partial, has_parens
+
+    def check_lambda_for_partial(self, original, loc):
+        """Warn (or get an error to return, if it's one with --strict) about a lambda that's just an operator section or an implicit
+        partial that's faster than it."""
+        lambda_partial = self.get_lambda_partial(original, loc)
+        if lambda_partial is None:
+            return None
+        start, end, partial, has_parens = lambda_partial
+        lambda_code, partial = (self.reformat(code, ignore_errors=True) for code in (original[start:end], partial))
+        return self.strict_err_or_warn(
+            "needless lambda '{lambda_code}' (use '{partial}' instead, which is faster)".format(lambda_code=lambda_code, partial=partial),
+            original,
+            start,
+            noqa_able=True,
+            endpoint=end,
+            suggestion=(lambda_code, partial[1:-1] if has_parens else partial),
+            raise_err_func=self.deferred_error,
+        )
+
+    def get_function_position(self, original, start, end):
+        """Get "|>" if the expression at original[start:end], other than any parentheses around it, is all of what's piped into, "arg"
+        if it's all of an argument of a call or partial or of what something else is piped into with another pipe, or None."""
+        while True:
+            after = self.spaces_regex.match(original, end).end()
+            before = self.last_non_space_before(original, start)
+            if not (original[before:before + 1] == "(" and original[after:after + 1] == ")") or self.is_call_paren(original, before):
+                break
+            start, end = before, after + 1
+        back_pipe = self.back_pipe_after_regex.match(original, after)
+        if back_pipe is not None:
+            if self.before_piped_into_regex.search(original, max(0, before - len("return")), before + 1):
+                return "|>" if back_pipe.group(0) == "<|" else "arg"
+            return None
+        pipe = self.pipe_before_regex.search(original, max(0, before - len("|**")), before + 1)
+        if pipe is not None:
+            if self.after_piped_into_regex.match(original, after):
+                return "|>" if pipe.group(0) == "|>" else "arg"
+            return None
+        return "arg" if original[after:after + 1] in (",", ")") and self.is_call_arg_position(original, start) else None
+
+    spaces_regex = lazy_compile_regex(r"[ \t\f]*")
+    pipe_before_regex = lazy_compile_regex(r"\|[*?]*>\Z")
+    back_pipe_after_regex = lazy_compile_regex(r"<[*?]*\|")
+    # what a function that's piped into has before it (for backwards pipes) or after it if it isn't part of a larger expression
+    before_piped_into_regex = lazy_compile_regex(r"(?:[(\[{,;:=\n" + openindent + closeindent + r"]|\breturn|\A)\Z")
+    after_piped_into_regex = lazy_compile_regex(r"[)\]},;\n#" + lnwrapper + openindent + closeindent + r"]|\|[*?]*>|\Z")
+    # what the function that map is given has before it
+    map_func_before_regex = lazy_compile_regex(r"(?<![\w.])map\$?\([ \t\f(]*\Z")
+    # what the key of sorted, max, etc. has before it
+    key_before_regex = lazy_compile_regex(r"[(,][ \t\f]*key[ \t]*=[ \t(]*\Z")
+    # what an argument of a partial has before it, or of one that's piped into
+    partial_before_regex = lazy_compile_regex(r"\$\((?:[^()]|\([^()]*\))*(?:(?<!\w)\([ \t\f(]*)?\Z", re.U)
+    piped_partial_before_regex = lazy_compile_regex(r"\|>[ \t]*[\w.]+[ \t]*" + partial_before_regex.pattern, re.U)
+    # the name of an attribute (as opposed to what's in a method call's arguments)
+    attr_name_regex = lazy_compile_regex(r"\.([^\W\d]\w*)", re.U)
+    # (an argument of setattr can be a method of a class too)
+    setattr_before_regex = lazy_compile_regex(r"\bsetattr[ \t]*\([^\n]*\Z")
+    # (the default of a parameter or field, which something else could be given for)
+    default_before_regex = lazy_compile_regex(r"\b(?:def|data)\b(?:[ \t]+[\w.\\]+)?[ \t]*(?:\[[^\]]*\])?[ \t]*\((?:[^()]|\([^()]*\))*(?:(?<!\w)\([ \t\f(]*)?\Z", re.U)
+    str_ref_regex = lazy_compile_regex(re.escape(strwrapper) + r"(\d+)" + re.escape(unwrapper))
 
     # what can come before the end of a lambda's parameters or in brackets in them
     lambda_params_regex = lazy_compile_regex(r"\blambda\b|[:()\[\]{}]")

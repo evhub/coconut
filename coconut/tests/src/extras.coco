@@ -7650,7 +7650,7 @@ match a.b:
     # (what narrows a type only gets a try of its own in the body of a try, and not in a loop that has too many of those)
     match_in = (header, indent, num_cases) => parse(
         header + "\n" + indent + "match x:\n"
-        + "".join("{indent}    case A{n}(): f(x)\n".format(indent=indent, n=n) for n in range(num_cases))
+        + "".join(f"{indent}    case A{n}(): f(x)\n" for n in range(num_cases))
         + "except E:\n    pass\n" * ("try" in header),
         "lenient",
     )
@@ -13276,7 +13276,7 @@ def test_shown_patterns() -> bool:
     for start in ("int() as x = foo(", "for_, [in_, int(x)] = foo("):
         assert shown_patterns(start + "\n    1,  # one\n    [\n        2,\n    ],\n)  # two") == [start + "...)"]
     #  (or the end of a very long pattern)
-    long_pattern, = shown_patterns("match def f(\n" + "".join("    int(x{}),\n".format(i) for i in range(1000)) + ") = 1")
+    long_pattern, = shown_patterns("match def f(\n" + "".join(f"    int(x{i}),\n" for i in range(1000)) + ") = 1")
     assert long_pattern.startswith("match def f(int(x0), int(x1), ") and long_pattern.endswith("...") and len(long_pattern) == 503, long_pattern
     #  (and compiled code doesn't depend on what the terminal can show)
     stdout = sys.stdout
@@ -13504,8 +13504,8 @@ changed = 5
     ]
     code = defs + "tests = {}\n"
     for i, (pattern, tests) in enumerate(patterns):
-        code += "def f{}({}) = 0\n".format(i, pattern)
-        code += "tests[{}] = [{}]\n".format(i, ", ".join("=> f{}({})".format(i, value) for value, _ in tests))
+        code += f"def f{i}({pattern}) = 0\n"
+        code += "tests[{}] = [{}]\n".format(i, ", ".join(f"=> f{i}({value})" for value, _ in tests))
 
     # everything else that raises MatchErrors
     others: list[tuple[str, str, list[str]]] = [
@@ -13554,7 +13554,7 @@ changed = 5
                     explanation = explain(func)
                     assert explanation == expected, (pattern, value, explanation, expected)
             for i, (def_code, call_code, expected) in enumerate(others):
-                module = run("other{}".format(i), def_code + "\nfailing = => " + call_code, is_cell)
+                module = run(f"other{i}", def_code + "\nfailing = => " + call_code, is_cell)
                 explanation = explain(module["failing"])
                 # (there's no Coconut source that the file is from to get the lines of)
                 lines = expected if is_cell else [re.sub(r" \(line \d+\)", "", line) for line in expected]
@@ -13581,7 +13581,7 @@ changed = 5
         # (the code that's still running from before the change isn't what's in the file)
         assert explain(=> module["f"]([1, 2])) in ([], ["[1] is 2, but the pattern needs 1"])
         for i in range(10):
-            assert explain(run("kept{}".format(i), "def f([x, 1]) = x", False)["f"]$([1, 2])) == ["[1] is 2, but the pattern needs 1"]
+            assert explain(run(f"kept{i}", "def f([x, 1]) = x", False)["f"]$([1, 2])) == ["[1] is 2, but the pattern needs 1"]
         assert len(match_explainer.kept_code) == 8
         for var_num in ("", "1", "2"):
             cell = run("again", "def f(xs):\n    (x, 1) = xs", True, var_num)
@@ -14140,7 +14140,7 @@ z = f(x) + (
                 err_ln = traceback.extract_tb(err.__traceback__)[-1].lineno
                 assert err_ln is not None, source
                 err_line = code.splitlines()[err_ln - 1]
-                assert err_line.endswith("  #{ln} (line in Coconut source)".format(ln=ln)), (source, err_line)
+                assert err_line.endswith(f"  #{ln} (line in Coconut source)"), (source, err_line)
             else:
                 assert False, source
     return True
@@ -14283,7 +14283,7 @@ def test_line_numbers() -> bool:
         setup(line_numbers=False, target="sys")
         out = parse(source, "lenient") + "\n"
         for n, code in code_after.items():
-            comment = "# c{n}".format(n=n)
+            comment = f"# c{n}"
             assert out.count(comment + "\n") >= 1, (source, comment, out)
             before, after = out.split(comment + "\n", 1)
             comment_line = before.rsplit("\n", 1)[-1]
@@ -15760,6 +15760,189 @@ def test_lambda_arrows() -> bool:
 # (end of deprecated -> lambdas)
 
 
+def test_slower_spellings() -> bool:
+    """Test the warnings about lambdas that could be operator sections or implicit partials and calls of str.format that could be f-strings."""
+    def suggestions(code, message, **kwargs):
+        """Get what the warnings with message about code suggest, checking that they're errors with --strict, that there's only one of
+        them for each place, and that the formatter doesn't make them itself."""
+        setup(line_numbers=False, target="sys", **kwargs)
+        with collect_warnings() as collected:
+            compiled = parse(code, "block")
+        warned = [err for err in collected if message in err.bare_message]
+        assert not any(err `isinstance` CoconutStyleError for err in warned), warned
+        assert "'->' for lambdas" not in " ".join(err.bare_message for err in collected) or not warned, collected
+        setup(line_numbers=False, target="sys", strict=True, **kwargs)
+        with collect_warnings(strict_errors=True) as errs:
+            assert parse(code, "block") == compiled
+        assert [err.suggestion for err in errs if message in err.bare_message] == [err.suggestion for err in warned], errs
+        assert not any("Python-style lambda" in err.bare_message for err in errs) or not warned, errs
+        assert warned == [] or errs |> map$(.location) |> set |> len == len(errs), errs
+        assert not any(err.keeps_meaning for err in errs if message in err.bare_message)
+        for old, new in warned |> map$(.suggestion):
+            assert code.count(old) == 1, (code, old)
+            code = code.replace(old, new)
+        # (which don't cause any other warnings)
+        setup(line_numbers=False, target="sys", strict=True, **kwargs)
+        assert not warned or parse(code, "block"), code
+        return [new for _, new in warned |> map$(.suggestion)]
+
+    lambda_message = "needless lambda"
+    template = "f = xs = 0\nprint(f, xs, {})\n"
+    for code, suggested in (
+        # (implicit partials are faster everywhere)
+        ("sorted(xs, key=x => x[1])", ".[1]"),
+        ("sorted(xs, key=(x => x[1]), reverse=True)", ".[1]"),
+        ("xs |> sorted$(key=x => x[-1])", ".[-1]"),
+        ("xs |> max$(key=(x) => x['a'])", ".['a']"),
+        ("min(xs, key=x => x[1:])", ".[1:]"),
+        ("xs.sort(key=lambda x: x[0])", ".[0]"),
+        ("xs.sort(key=x -> x[0])", ".[0]"),
+        ("xs |> f$(?, x => x[0])", ".[0]"),
+        ("map(x => x.name, xs)", ".name"),
+        ("map(x => x.a.b, xs)", ".a.b"),
+        ("xs |> map$(x => x.strip()) |> list", ".strip()"),
+        ("xs |> map$(lambda x: x.split(',', maxsplit=1))", ".split(',', maxsplit=1)"),
+        ("f(x => (x.name))", ".name"),
+        ("xs |> (x => x.name) |> f", ".name"),
+        ("[max(x, key=y => y[1]) for x in xs]", ".[1]"),
+        # (as are left sections, other than ones of operators whose functions are written in Python)
+        ("map(x => 2 * x, xs)", "(2 * .)"),
+        ("xs |> filter$(x => 0 < x)", "0 < ."),
+        ("sorted(xs, key=(x => 2 ** x))", "2 ** ."),
+        # (but right sections are only faster than lambdas in map, which calls their operators itself, and when they're piped into)
+        ("map(x => x + 1, xs)", "(. + 1)"),
+        ("xs |> map$(x => x % 2)", ". % 2"),
+        ("xs |> map$((x => x is None))", ". is None"),
+        ("xs |> (x => x + 1)", ". + 1"),
+        ("xs |> (x => 1 - x)", "1 - ."),
+        ("(x => x in (1, 'a')) <| xs", ". in (1, 'a')"),
+    ):
+        assert suggestions(template.format(code), lambda_message) == [suggested], (code, suggestions(template.format(code), lambda_message))
+    for code in (
+        "xs |> filter$(x => x > 0)",
+        "sorted(xs, key=x => x % 10)",
+        "map(x => x - 1, xs)",
+        "map(x => x in (1, 2), xs)",
+        "map(x => 1 - x, xs)",
+        # (which mean something else)
+        "map(x => -1 ** x, xs)",
+        "xs |> filter$(x => 0 < x < 5)",
+        "map(x => x + x, xs)",
+        "map(x => x + f, xs)",
+        "map(x => x[f], xs)",
+        "map(x => x + [], xs)",
+        "map(x => x * 2 + 1, xs)",
+        "map(x => 2 * x.y, xs)",
+        "map(x => f'{xs}' * x, xs)",
+        "map(x => x.f(xs), xs)",
+        "map((x, y) => x + 1, xs, xs)",
+        "map((x=1) => x + 1, xs)",
+        "map((*x) => x[0], xs)",
+        "map(def (x) => x + 1, xs)",
+        "map(def (x: int) => x + 1, xs)",
+        "map((=> _ + 1), xs)",
+        "map(x => not x, xs)",
+        "map(x => x and 1, xs)",
+        "map(x => x ?? 1, xs)",
+        # (which are slower)
+        "map(x => x[0][1], xs)",
+        "map(x => x.a[1], xs)",
+        "map(x => x.strip().lower(), xs)",
+        # (which something else could be used in place of, or which type checkers know less about)
+        "[x => x[1], x => x[2]]",
+        "{'a': x => x.a}",
+        "(x => x.a) if xs else (x => x.b)",
+        "(x => x.a) ..> f",
+        "map$(x => x[1]) ..> list",
+        "map(x => x['a'], xs)",
+        "map(x => 'a' + x, xs)",
+        # (which is for another warning)
+        "xs |> (x => x.sort())",
+        "map(x => x.name, xs))  # NOQA\nprint(1",
+    ):
+        assert suggestions(template.format(code), lambda_message) == [], (code, suggestions(template.format(code), lambda_message))
+    for code in (
+        "def f(k=x => x.a, *, j=(x => x[1])) = k, j\n",
+        "data D(f=x => x.a)\n",
+        "def f(x) =\n    x => x.a\n",
+        "f = x => x[1]\n",
+        "class A:\n    f = property(x => x.a)\n",
+        "class A\nsetattr(A, 'f', x => x.a)\n",
+        "class A:\n    def f(self, xs) = map(x => x.__a, xs)\n",
+    ):
+        assert suggestions(code, lambda_message) == [], code
+
+    format_message = "found '.format'"
+    template = "a = b = c = f = xs = 'a'\nprint(a, b, c, f, xs, {})\n"
+    for code, suggested in (
+        ("'{} is {}'.format(a, b)", "f'{a} is {b}'"),
+        ("'{0} is {1}'.format(a, b)", "f'{a} is {b}'"),
+        ('"{x} is {y:>5}".format(x=a, y=b,)', 'f"{a} is {b:>5}"'),
+        ("'{} {x}'.format(a, x=b)", "f'{a} {b}'"),
+        ("'{{}} {{{!s:<5}}}'.format(a.b[0])", "f'{{}} {{{a.b[0]!s:<5}}}'"),
+        ("r'\\d{}'.format(a)", "fr'\\d{a}'"),
+        ("'\\t{}\\n'.format(a[b])", "f'\\t{a[b]}\\n'"),
+        ('"""\'{}\'""".format(f(a, 1))', 'f"""\'{f(a, 1)}\'"""'),
+        ("'{} {}'.format(a, len(b))", "f'{a} {len(b)}'"),
+        ("'{}'.format(a).strip()", "f'{a}'"),
+        ("'{}'.format(a) |> str", "f'{a}'"),
+        ("'{} {}'.format(\n    a,\n    b,\n)", "f'{a} {b}'"),
+        ("xs |> => '{}'.format(_)", "f'{_}'"),
+    ):
+        # (replace since the code can have braces in it)
+        code = template.replace("{}", code)
+        assert suggestions(code, format_message) == [suggested], (code, suggestions(code, format_message))
+    for code in (
+        "'{}'.format(*a)",
+        "'{a}'.format(**a)",
+        "'{} {}'.format(a, *b)",
+        "a.format(b)",
+        "'{}'.format$(a)",
+        "a |> '{}'.format",
+        # (where not every argument is used once, in order)
+        "'{} {}'.format(a, b, c)",
+        "'{0} {0}'.format(a)",
+        "'{1} {0}'.format(a, b)",
+        "'{y} {x}'.format(x=a, y=b)",
+        "'a'.format()",
+        # (fields with something in them that's different in an f-string, or that aren't any clearer in one)
+        "'{0.a}'.format(a)",
+        "'{0[a]}'.format(a)",
+        "'{:{}}'.format(a, b)",
+        # (arguments that could change what's formatted before them, or that aren't simple enough)
+        "'{} {}'.format(xs, xs.pop())",
+        "'{}'.format(a + b)",
+        "'{}'.format('a')",
+        "'{}'.format(a['b'])",
+        "'{}'.format(a |> b)",
+        "'{}'.format([a, b])",
+        "'{}'.format(a if b else c)",
+        "'{}'.format(x => x)",
+        "'{}'.format(" + "a" * 41 + ")",
+        # (strings that aren't just one normal one)
+        "'a' + 'b'.format()",
+        "b'{}'.decode()",
+        "'\\N{DASH}{}'.format(a)",
+        "'\\x7b}'.format(a)",
+        # (what wouldn't fit on one line)
+        "'" + "a" * 80 + "{} {}'.format(\n    a,\n    b,\n)",
+        "'{}'.format(a))  # NOQA\nprint(1",
+    ):
+        code = template.replace("{}", code) if "print(1" not in code else "a = 1\nprint(" + code + ")\n"
+        assert suggestions(code, format_message) == [], (code, suggestions(code, format_message))
+    # (Python 2's !r shows something else)
+    for target, is_same in ((None, False), ("2", False), ("3", True)):
+        setup(line_numbers=False, target=target)
+        with collect_warnings() as collected:
+            parse("a = 1\nprint('{!r}'.format(a))\n", "block")
+        assert [err.suggestion[1] for err in collected] == (["f'{a!r}'"] if is_same else []), (target, collected)
+    # (and an f-string is what it says it is on the targets without them)
+    setup(line_numbers=False, target="2")
+    assert parse("f'{1} is {2:>5}'", "eval") == "'{0} is {1:>5}'.format((1), (2))"
+    setup(line_numbers=False)
+    return True
+
+
 def test_formatter() -> bool:
     from coconut.formatter import format_code
     for code, formatted in (
@@ -16506,6 +16689,7 @@ def test_extras() -> bool:
         assert test_line_numbers() is True
         assert test_comments() is True
     assert test_typecheck_messages() is True
+    assert test_slower_spellings() is True
     assert test_formatter() is True
     # everything after here uses incremental parsing, so it must come last
     print(".", end="")
