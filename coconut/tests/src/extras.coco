@@ -13301,6 +13301,221 @@ def h(z):
     return True
 
 
+def test_match_explanations() -> bool:
+    import ast
+    import traceback
+    import warnings
+    from coconut.debugger import use_source_line_numbers
+    from coconut.tracebacks import register_remapped_code
+    # (Python 2 doesn't have what this needs, and neither does the traceback module on Python 3.4)
+    if sys.version_info < (3, 5):
+        return True
+
+    setup(line_numbers=True, target="sys")
+    temp_dir = tempfile.mkdtemp()
+    def run(name: str, code: str, is_cell: bool) -> dict[str, Any]:
+        """Run the given code from a file, like compiled code normally is, or with the line numbers of its source, like the Jupyter
+        kernel and the debugger do."""
+        path = os.path.join(temp_dir, name + ".py")
+        with collect_warnings():
+            compiled = parse(code, "sys")
+        module: dict[str, Any] = {"__name__": "explained", "__file__": path}
+        if is_cell:
+            tree = ast.parse(compiled)
+            use_source_line_numbers(tree, compiled, code)
+            register_remapped_code("<" + name + ">", compiled, code)
+            exec(compile(tree, "<" + name + ">", "exec"), module)
+        else:
+            with open(path, "w") as compiled_file:
+                compiled_file.write(compiled)
+            exec(compile(compiled, path, "exec"), module)
+        return module
+    def explain(func) -> list[str]:
+        """Get what the traceback for calling the given function says after what the error itself does."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            try:
+                func()
+            except MatchError as err:
+                error_msg = str(err)
+                # (just the error, as in a doctest, doesn't have it)
+                assert traceback.format_exception_only(type(err), err)[-1].endswith("MatchError: " + error_msg + "\n"), error_msg
+                shown = "".join(traceback.format_exception(type(err), err, err.__traceback__))
+                assert str(err) == error_msg, shown
+                return [line[2:] for line in shown.split(error_msg + "\n")[-1].splitlines()]
+        raise AssertionError(func)
+
+    defs = """
+import enum
+data P(x, y)
+data D(x, y=0)
+class Color(enum.Enum):
+    RED = 1
+    BLUE = 2
+class C:
+    def __init__(self, x):
+        self.x = x
+calls = []
+class Prop:
+    @property
+    def x(self):
+        calls.append("x")
+        return len(calls)
+class Eq:
+    def __eq__(self, other):
+        calls.append("==")
+        return False
+    __hash__ = object.__hash__
+    def __repr__(self) = "Eq()"
+eq = Eq()
+def seen_len(x):
+    calls.append("seen_len")
+    return len(x)
+def raises(x):
+    calls.append("raises")
+    raise MatchError("raises", x)
+limit = 5
+changed = 5
+"""
+    # (a pattern, and what to match against it, with what the traceback for that should say)
+    patterns: list[tuple[str, list[tuple[str, list[str]]]]] = [
+        ("P(x, 0)", [
+            ("P(1, 2)", ["y is 2, but the pattern needs 0"]),
+            ("(1, 0)", ["the argument is a tuple, but the pattern needs a P"]),
+        ]),
+        ("P(P(_, [_, 'a']), _)", [
+            ("P(P(1, [2, 'b']), 3)", ["x.y[1] is 'b', but the pattern needs 'a'"]),
+            ("P(P(1, [2]), 3)", ["x.y has 1 item, but the pattern needs 2"]),
+            ("P(P(1, None), 3)", ["x.y is None, but the pattern needs a sequence"]),
+        ]),
+        # (the error itself already says it when it's the fields that the pattern leaves out)
+        ("D(x=1)", [("D(1, 2)", []), ("D(2)", ["x is 2, but the pattern needs 1"])]),
+        ("C(x=1)", [("C(2)", ["x is 2, but the pattern needs 1"])]),
+        ("C(y=1)", [("C(2)", ["the argument has no attribute 'y', which the pattern needs"])]),
+        # (as it does when it's all of the value that isn't what the pattern says it has to be)
+        ("1", [("2", [])]),
+        ("==Color.RED", [("Color.BLUE", [])]),
+        ("[==Color.RED]", [("[1]", ["[0] is 1, but the pattern needs Color.RED"])]),
+        ("==limit", [("6", ["the argument is 6, but the pattern needs limit, which is 5"])]),
+        ("int()", [("'a'", ["the argument is a str, but the pattern needs an int"])]),
+        ("[int(x)]", [
+            ("[True, 1]", ["the argument has 2 items, but the pattern needs 1"]),
+            ("[None]", ["[0] is None, but the pattern needs an int"]),
+        ]),
+        ("[None, True]", [
+            ("[0, True]", ["[0] is 0, but the pattern needs None"]),
+            ("[None, 1]", ["[1] is 1, but the pattern needs True"]),
+        ]),
+        ("[]", [("[1]", ["the argument has 1 item, but the pattern needs it to be empty"])]),
+        ("[a, 1, *rest, 2]", [
+            ("[1, 1]", ["the argument has 2 items, but the pattern needs at least 3"]),
+            ("[]", ["the argument is empty, but the pattern needs at least 3 items"]),
+            ("[1, 1, 3, 3]", ["[-1] is 3, but the pattern needs 2"]),
+        ]),
+        ("[a, a]", [("[1, 2]", ["[1] is 2, but the pattern needs the same as a, which is 1"])]),
+        ("[*_, 'b', *_]", [("[1, 2]", ["the argument doesn't contain 'b', but the pattern needs it to"])]),
+        ("[*_, P(_, 1), *_]", [("[1, P(1, 2)]", ["nothing in the argument matches what the pattern looks for there"])]),
+        # (without taking anything more from an iterator)
+        ("(| 1, 2, *_ |)", [
+            ("iter([1, 3, 2])", ["[1] is 3, but the pattern needs 2"]),
+            ("iter([1])", ["the argument has 1 item, but the pattern needs at least 2"]),
+        ]),
+        ("(| 1, 2 |)", [("iter([1, 2, 3, 4])", ["the argument has more than 2 items, but the pattern needs 2"])]),
+        ("{'a': 1, 'b': {'c': x}, **_}", [
+            ("{'a': 1, 'b': {}}", ["['b'] has no key 'c', which the pattern needs"]),
+            ("{'a': 2, 'b': {'c': 1}}", ["['a'] is 2, but the pattern needs 1"]),
+            ("{'a': 1, 'b': 2}", ["['b'] is 2 (an int), but the pattern needs a mapping"]),
+        ]),
+        ("{'a': x, **{}}", [("{'a': 1, 'b': 2}", ["the argument has 2 keys, but the pattern needs 1"])]),
+        ("s{1, 2, *_}", [
+            ("s{1}", ["the argument doesn't contain 2, but the pattern needs it to"]),
+            ("[1, 2]", ["the argument is a list, but the pattern needs a set"]),
+        ]),
+        ("'a' + x + ',' + y", [
+            ("'bc,d'", ["the argument doesn't start with 'a', but the pattern needs it to"]),
+            ("'abcd'", ["the rest of the argument is 'bcd', but the pattern needs it to contain ','"]),
+            ("b'a,'", ["the argument is bytes, but the pattern needs a str"]),
+        ]),
+        ("[int(x) as y, _]", [("['a', 1]", ["[0] is 'a' (a str), but the pattern needs an int"])]),
+        ("[1 or 2 or str()]", [("[3]", ["[0] is 3 (an int), but the pattern needs 1, 2 or a str"])]),
+        ("P(1, _) or [_, 2, _]", [("[1, 3, 4]", ["[1] is 3, but the closest alternative in the pattern needs 2"])]),
+        ("[int() and x, y]", [("[1.5, 2]", ["[0] is 1.5 (a float), but the pattern needs an int"])]),
+        ("[not 1, _]", [("[1, 2]", ["[0] is 1, but the pattern needs something other than 1"])]),
+        ("[not [1, _]]", [("[[1, 2]]", ["[0] matches what the 'not' in the pattern rules out"])]),
+        ("[in (1, 2)]", [("[3]", ["[0] is 3, but the pattern needs something in (1, 2)"])]),
+        ("[x, y] if x > y", [("[1, 2]", ["the pattern matches, but its 'if' guard failed with x = 1, y = 2"])]),
+        ("[x `isinstance` int]", [("('a',)", ["[0] is 'a', but the pattern needs it to satisfy `isinstance` int"])]),
+        # (without calling anything again)
+        ("(seen_len) -> 2", [("'a'", ["the result of seen_len is 1, but the pattern needs 2"])]),
+        ("[_, (raises) -> x]", [("[0, 1]", ["raises for [1] raised a MatchError, so the pattern doesn't match"])]),
+        ("[1, Prop(x=0)]", [("[1, Prop()]", ["[1].x is 3, but the pattern needs 0"])]),
+        ("[Eq(), 1]", [("(eq, eq)", ["[1] is Eq(), but the pattern needs 1"])]),
+        # (or saying what only that could say)
+        ("[1, 2]", [("[eq, eq]", [])]),
+        ("[1, 'a']", [("[1, 'b' * 100]", ["[1] is '" + "b" * 79 + "..., but the pattern needs 'a'"])]),
+    ]
+    code = defs + "tests = {}\n"
+    for i, (pattern, tests) in enumerate(patterns):
+        code += "def f{}({}) = 0\n".format(i, pattern)
+        code += "tests[{}] = [{}]\n".format(i, ", ".join("=> f{}({})".format(i, value) for value, _ in tests))
+
+    # everything else that raises MatchErrors
+    others: list[tuple[str, str, list[str]]] = [
+        ("def f(a, [_, 1]) = a", "f(1, [2, 3])", ["in argument 2, [1] is 3, but the pattern needs 1"]),
+        ("match def f(a, int(b), *, c) = a", "f()", ["no argument was given for a, which the pattern needs"]),
+        ("match def f(a, int(b), *, c) = a", "f(1, 'b', c=2)", ["b is 'b' (a str), but the pattern needs an int"]),
+        ("match def f(a, int(b), *, c) = a", "f(1, 2)", ["no argument was given for c, which the pattern needs"]),
+        ("match def f(a, int(b), *, c) = a", "f(1, b=2, a=3)", ["more than one argument was given for a, which the pattern can't have"]),
+        # (the error itself already says which ones there are)
+        ("match def f(a) = a", "f(1, b=2)", []),
+        ("match def f(int(a) = 0, str(b) = 'x') = a", "f(1, b=2)", ["b is 2 (an int), but the pattern needs a str"]),
+        ("def f((a, 1), _) = a", "f((1, 1))", ["the call has 1 positional argument, but the pattern needs 2"]),
+        ("f = def ([x, 1]) => x", "f([1, 2])", ["[1] is 2, but the pattern needs 1"]),
+        ("def f(x):\n    [a, {'k': (b, 1)}] = x", "f([1, {'k': (1, 2)}])", ["[1]['k'][1] is 2, but the pattern needs 1"]),
+        ("def f(x):\n    try:\n        [a, 1] = x\n    finally:\n        x = None", "f([1, 2])", ["[1] is 2, but the pattern needs 1"]),
+        ("def f(xs):\n    for (a, 1) in xs:\n        a", "f([(1, 1), (1, 2)])", ["[1] is 2, but the pattern needs 1"]),
+        ("def f(xs) = [a for (a, 1) in xs]", "f([(1, 1), (1, 2)])", ["[1] is 2, but the pattern needs 1"]),
+        ("def f(xs):\n    for x in xs:\n        (| a, 1 |) = x", "f([iter([1, 1]), iter([1, 2])])", ["[1] is 2, but the pattern needs 1"]),
+        ("import contextlib\n@contextlib.contextmanager\ndef cm():\n    yield (1, 2)\ndef f():\n    with cm() as (a, 1):\n        a", "f()", ["[1] is 2, but the pattern needs 1"]),
+        ("match data f(int(x), y)", "f('a', 1)", ["x is 'a' (a str), but the pattern needs an int"]),
+        ("match data f(x if x > 0)", "f(0)", ["the pattern matches, but its 'if' guard failed with x = 0"]),
+        # (what's raised is the error for the last one)
+        ("f = addpattern((def (0) => 0), (def ([_, 1]) => 1))", "f([1, 2])", ["[1] is 2, but the pattern needs 1"]),
+        ("case def f:\n    case(0) = 0\n    case(1) = 1\n    case(str()) = 2", "f(2)", ["the argument is an int, but the cases need 0, 1 or a str"]),
+        ("case def f:\n    case(0) = 0", "f(2)", ["the argument is 2, but the pattern needs 0"]),
+        ("case def f:\n    case(x, y if x > y) = 0\n    case([x, 1], y) = 1\n    case(x) = 2", "f([1, 2], [3])", [
+            "case 1 (line 2) matches, but its 'if' guard failed with x = [1, 2], y = [3]",
+            "in argument 1, [1] is 2, but case 2 (line 3) needs 1",
+            "the call has 2 positional arguments, but case 3 (line 4) needs at most 1",
+        ]),
+        ("def f(x) = match x:\n    case (0, _) = 0\n    case (1, [_]) = 1\n    case (2, _) = 2", "f((1, []))", [
+            "[0] is 1, but cases 1 and 3 need 0 or 2",
+            "[1] is empty, but case 2 (line 3) needs 1 item",
+        ]),
+        # (names that could be something else now aren't used)
+        ("changed = 5\ndef f([1, ==changed]) = 0\nchanged = 6", "f([2, 5])", ["[0] is 2, but the pattern needs 1"]),
+        ("changed = 5\ndef f([1, ==changed]) = 0\nchanged = 6", "f([1, 5])", []),
+        # (nor is anything said if what was matched has changed such that it would match now)
+        ("def f(xs):\n    try:\n        [1, 2] = xs\n    finally:\n        xs[1] = 2", "f([1, 3])", []),
+    ]
+    try:
+        for is_cell in (False, True):
+            module = run("patterns", code, is_cell)
+            for i, (pattern, tests) in enumerate(patterns):
+                for func, (value, expected) in zip(module["tests"][i], tests, strict=True):
+                    explanation = explain(func)
+                    assert explanation == expected, (pattern, value, explanation, expected)
+            for i, (def_code, call_code, expected) in enumerate(others):
+                module = run("other{}".format(i), def_code + "\nfailing = => " + call_code, is_cell)
+                explanation = explain(module["failing"])
+                # (there's no Coconut source that the file is from to get the lines of)
+                lines = expected if is_cell else [re.sub(r" \(line \d+\)", "", line) for line in expected]
+                assert explanation == lines, (def_code, call_code, explanation, lines)
+    finally:
+        shutil.rmtree(temp_dir)
+    return True
+
+
 def test_lazy_regex() -> bool:
     import copy
     import threading
@@ -16196,6 +16411,7 @@ def test_extras() -> bool:
         assert test_f_string_exprs() is True
         assert test_annotations_in_threads() is True
         assert test_shown_patterns() is True
+        assert test_match_explanations() is True
         assert test_expression_lines() is True
         assert test_line_numbers() is True
         assert test_comments() is True
