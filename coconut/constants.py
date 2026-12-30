@@ -1571,6 +1571,10 @@ kilobyte = 1024
 min_stack_size_kbs = 160
 
 # (WebAssembly platforms, e.g. Pyodide, have no processes)
+# (how many times, and how many seconds apart, to try to replace a file that something has open on Windows)
+max_windows_replace_tries = 100
+windows_replace_interval = 0.01
+
 base_default_jobs = "sys" if not PY26 and not WASM else 0
 
 # (the most processes that ProcessPoolExecutor allows on Windows, which can't wait for more of them at once)

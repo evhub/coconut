@@ -72,6 +72,8 @@ from coconut.constants import (
     newest_py3_ver_str,
     coconut_cache_dir,
     user_cache_subdirs,
+    max_windows_replace_tries,
+    windows_replace_interval,
 )
 
 
@@ -759,14 +761,22 @@ def write_atomically(path, contents):
                     opened.write(contents)
                 if os.path.exists(real_path):
                     shutil.copymode(real_path, temp_path)
-                # (Python 2 doesn't have os.replace, and its os.rename doesn't replace files on Windows)
-                getattr(os, "replace", os.rename)(temp_path, real_path)
+                # (on Windows, a file can't be replaced while anything has it open, which is usually only for a moment)
+                for tries_left in reversed(range(max_windows_replace_tries if WINDOWS else 1)):
+                    try:
+                        # (Python 2 doesn't have os.replace, and its os.rename doesn't replace files on Windows)
+                        getattr(os, "replace", os.rename)(temp_path, real_path)
+                        break
+                    except OSError:
+                        if not tries_left or not hasattr(os, "replace"):
+                            raise
+                        time.sleep(windows_replace_interval)
             except BaseException:
                 if os.path.exists(temp_path):
                     os.remove(temp_path)
                 raise
         except (OSError, IOError):
-            # (the directory might not be writable or, on Windows, something might have the file open)
+            # (the directory might not be writable or, on Windows, something might still have the file open)
             pass
         else:
             return

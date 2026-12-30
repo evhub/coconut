@@ -6361,6 +6361,36 @@ for i in range(20):
         finally:
             shutil.rmtree(test_dir)
 
+    if hasattr(os, "replace"):
+        def test_writing_open_files(self):
+            # on Windows, a file can't be replaced while something else has it open, which is usually only for a moment, so we wait
+            #  for that rather than writing to the file itself, since something else would then see only a part of it
+            from coconut import util
+            old_windows, old_replace = util.WINDOWS, os.replace
+            tries = []
+
+            def replace(old, new):
+                tries.append(new)
+                if len(tries) < 3:
+                    raise PermissionError("in use")
+                old_replace(old, new)
+
+            with using_temp_files({"a.txt": "old"}) as temp_dir:
+                path = os.path.join(temp_dir, "a.txt")
+                if not WINDOWS:
+                    old_file = os.stat(path).st_ino
+                util.WINDOWS, os.replace = True, replace
+                try:
+                    util.write_atomically(path, "new")
+                finally:
+                    util.WINDOWS, os.replace = old_windows, old_replace
+                assert len(tries) == 3 and os.listdir(temp_dir) == ["a.txt"], tries
+                with univ_open(path, "r") as opened:
+                    assert opened.read() == "new"
+                if not WINDOWS:
+                    # (it was replaced, not written to)
+                    assert os.stat(path).st_ino != old_file
+
     def test_package_header(self):
         package_dir = tempfile.mkdtemp()
         try:
@@ -6978,7 +7008,7 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
 
                 error_lines, output = get_error_lines("sys")
                 assert error_lines == expected_errors, (error_lines, expected_errors, output)
-                assert re.search(r"Incompatible types in\s+capture pattern", output), output
+                assert re.search(r"Incompatible\s+types\s+in\s+capture\s+pattern", output), output
 
                 error_lines, output = get_error_lines("sys", "--allow-redefinition")
                 assert error_lines == expected_errors - redefinition_errors, (error_lines, expected_errors - redefinition_errors, output)
@@ -7349,7 +7379,7 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
                         "--cache-dir", os.path.join(generated_code_dir, ".mypy_cache"),
                     ]))
                     assert mypy_error_lines == expected_errors, (target_args, mypy_error_lines, expected_errors, mypy_output)
-                    assert len(re.findall(r'Unused "type: ignore"\s+comment', mypy_output)) == num_unneeded, (target_args, mypy_output)
+                    assert len(re.findall(r'Unused\s+"type:\s+ignore"\s+comment', mypy_output)) == num_unneeded, (target_args, mypy_output)
                     # (which are the errors that it says it found)
                     num_errors = len(re.findall(r"\.coco:[0-9]+: error:", mypy_output))
                     assert "\nFound " + str(num_errors) + " errors in 1 file (checked 1 source file)\n" in mypy_output, (target_args, num_errors, mypy_output)
