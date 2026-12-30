@@ -2922,6 +2922,83 @@ debug_config = copy.copy(config)
 debug_config.debug = True
 ```
 
+### Multidimensional Array Literal/Concatenation Syntax
+
+Coconut supports multidimensional array literal and array [concatenation](https://numpy.org/doc/stable/reference/generated/numpy.concatenate.html)/[stack](https://numpy.org/doc/stable/reference/generated/numpy.stack.html) syntax.
+
+By default, all multidimensional array syntax will simply operate on Python lists of lists (or any non-`str` `Sequence`). However, if [`numpy`](#numpy-integration) objects are used, the appropriate `numpy` calls will be made instead. Arrays that implement the [Python array API standard](#numpy-integration) are supported automatically. To give other custom objects multidimensional array concatenation support, define `type(obj).__matconcat__` (should behave as `np.concat`), `obj.ndim` (should behave as `np.ndarray.ndim`), and `obj.reshape` (should behave as `np.ndarray.reshape`).
+
+As a simple example, 2D matrices can be constructed by separating the rows with `;;` inside of a list literal:
+```coconut_pycon
+>>> [1, 2 ;;
+     3, 4]
+
+[[1, 2], [3, 4]]
+>>> import numpy as np
+>>> np.array([1, 2 ;; 3, 4])
+array([[1, 2],
+       [3, 4]])
+```
+As can be seen, `np.array` (or equivalent) can be used to turn the resulting list of lists into an actual array. This syntax works because `;;` inside of a list literal functions as a concatenation/stack along the `-2` axis (with the inner arrays being broadcast to `(1, 2)` arrays before concatenation). Note that this concatenation is done entirely in Python lists of lists here, since the `np.array` call comes only at the end.
+
+In general, the number of semicolons indicates the dimension from the end on which to concatenate. Thus, `;` indicates concatenation along the `-1` axis, `;;` along the `-2` axis, and so on. Before concatenation, arrays are always broadcast to a shape which is large enough to allow the concatenation.
+
+Thus, if `a` is a `numpy` array, `[a; a]` is equivalent to `np.concatenate((a, a), axis=-1)`, while `[a ;; a]` would be equivalent to a version of `np.concatenate((a, a), axis=-2)` that also ensures that `a` is at least two dimensional. For normal lists of lists, the behavior is the same, but is implemented without any `numpy` calls.
+
+If multiple different concatenation operators are used, the operators with the least number of semicolons will bind most tightly. Thus, you can write a 3D array literal as:
+```coconut_pycon
+>>> [1, 2 ;;
+     3, 4
+     ;;;
+     5, 6 ;;
+     7, 8]
+
+[[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
+```
+
+_Note: the [operator functions](#operator-functions) for multidimensional array concatenation are spelled `[;]`, `[;;]`, etc. (with any number of semicolons). The [implicit partials](#implicit-partial-application) are similarly spelled `[. ; x]`, `[x ; .]`, etc._
+
+##### Comparison to Julia
+
+Coconut's multidimensional array syntax is based on that of [Julia](https://docs.julialang.org/en/v1/manual/arrays/#man-array-literals). The primary difference between Coconut's syntax and Julia's syntax is that multidimensional arrays are row-first in Coconut (following `numpy`), but column-first in Julia. Thus, `;` is vertical concatenation in Julia but **horizontal concatenation** in Coconut and `;;` is horizontal concatenation in Julia but **vertical concatenation** in Coconut.
+
+##### Examples
+
+**Coconut:**
+```coconut_pycon
+>>> [[1;;2] ; [3;;4]]
+[[1, 3], [2, 4]]
+```
+_Array literals can be written in column-first order if the columns are first created via vertical concatenation (`;;`) and then joined via horizontal concatenation (`;`)._
+
+```coconut_pycon
+>>> [range(3) |> list ;; x+1 for x in range(3)]
+[[0, 1, 2], [1, 2, 3]]
+```
+_Arbitrary expressions, including comprehensions, are allowed in multidimensional array literals._
+
+```coconut_pycon
+>>> import numpy as np
+>>> a = np.array([1, 2 ;; 3, 4])
+>>> [a ; a]
+array([[1, 2, 1, 2],
+       [3, 4, 3, 4]])
+>>> [a ;; a]
+array([[1, 2],
+       [3, 4],
+       [1, 2],
+       [3, 4]])
+>>> [a ;;; a]
+array([[[1, 2],
+        [3, 4]],
+
+       [[1, 2],
+        [3, 4]]])
+```
+_General showcase of how the different concatenation operators work using `numpy` arrays._
+
+**Python:** _The equivalent Python array literals can be seen in the printed representations in each example._
+
 ### Lazy Lists
 
 Coconut supports the creation of lazy lists, where the contents in the list will be treated as an iterator and not evaluated until they are needed. Unlike normal iterators, however, lazy lists can be iterated over multiple times and still return the same result. Lazy lists can be created in Coconut simply by surrounding a comma-separated list of items with `(|` and `|)` (so-called "banana brackets") instead of `[` and `]` for a list or `(` and `)` for a tuple.
@@ -3407,83 +3484,6 @@ value = (
 )
 ```
 
-### Multidimensional Array Literal/Concatenation Syntax
-
-Coconut supports multidimensional array literal and array [concatenation](https://numpy.org/doc/stable/reference/generated/numpy.concatenate.html)/[stack](https://numpy.org/doc/stable/reference/generated/numpy.stack.html) syntax.
-
-By default, all multidimensional array syntax will simply operate on Python lists of lists (or any non-`str` `Sequence`). However, if [`numpy`](#numpy-integration) objects are used, the appropriate `numpy` calls will be made instead. Arrays that implement the [Python array API standard](#numpy-integration) are supported automatically. To give other custom objects multidimensional array concatenation support, define `type(obj).__matconcat__` (should behave as `np.concat`), `obj.ndim` (should behave as `np.ndarray.ndim`), and `obj.reshape` (should behave as `np.ndarray.reshape`).
-
-As a simple example, 2D matrices can be constructed by separating the rows with `;;` inside of a list literal:
-```coconut_pycon
->>> [1, 2 ;;
-     3, 4]
-
-[[1, 2], [3, 4]]
->>> import numpy as np
->>> np.array([1, 2 ;; 3, 4])
-array([[1, 2],
-       [3, 4]])
-```
-As can be seen, `np.array` (or equivalent) can be used to turn the resulting list of lists into an actual array. This syntax works because `;;` inside of a list literal functions as a concatenation/stack along the `-2` axis (with the inner arrays being broadcast to `(1, 2)` arrays before concatenation). Note that this concatenation is done entirely in Python lists of lists here, since the `np.array` call comes only at the end.
-
-In general, the number of semicolons indicates the dimension from the end on which to concatenate. Thus, `;` indicates concatenation along the `-1` axis, `;;` along the `-2` axis, and so on. Before concatenation, arrays are always broadcast to a shape which is large enough to allow the concatenation.
-
-Thus, if `a` is a `numpy` array, `[a; a]` is equivalent to `np.concatenate((a, a), axis=-1)`, while `[a ;; a]` would be equivalent to a version of `np.concatenate((a, a), axis=-2)` that also ensures that `a` is at least two dimensional. For normal lists of lists, the behavior is the same, but is implemented without any `numpy` calls.
-
-If multiple different concatenation operators are used, the operators with the least number of semicolons will bind most tightly. Thus, you can write a 3D array literal as:
-```coconut_pycon
->>> [1, 2 ;;
-     3, 4
-     ;;;
-     5, 6 ;;
-     7, 8]
-
-[[[1, 2], [3, 4]], [[5, 6], [7, 8]]]
-```
-
-_Note: the [operator functions](#operator-functions) for multidimensional array concatenation are spelled `[;]`, `[;;]`, etc. (with any number of semicolons). The [implicit partials](#implicit-partial-application) are similarly spelled `[. ; x]`, `[x ; .]`, etc._
-
-##### Comparison to Julia
-
-Coconut's multidimensional array syntax is based on that of [Julia](https://docs.julialang.org/en/v1/manual/arrays/#man-array-literals). The primary difference between Coconut's syntax and Julia's syntax is that multidimensional arrays are row-first in Coconut (following `numpy`), but column-first in Julia. Thus, `;` is vertical concatenation in Julia but **horizontal concatenation** in Coconut and `;;` is horizontal concatenation in Julia but **vertical concatenation** in Coconut.
-
-##### Examples
-
-**Coconut:**
-```coconut_pycon
->>> [[1;;2] ; [3;;4]]
-[[1, 3], [2, 4]]
-```
-_Array literals can be written in column-first order if the columns are first created via vertical concatenation (`;;`) and then joined via horizontal concatenation (`;`)._
-
-```coconut_pycon
->>> [range(3) |> list ;; x+1 for x in range(3)]
-[[0, 1, 2], [1, 2, 3]]
-```
-_Arbitrary expressions, including comprehensions, are allowed in multidimensional array literals._
-
-```coconut_pycon
->>> import numpy as np
->>> a = np.array([1, 2 ;; 3, 4])
->>> [a ; a]
-array([[1, 2, 1, 2],
-       [3, 4, 3, 4]])
->>> [a ;; a]
-array([[1, 2],
-       [3, 4],
-       [1, 2],
-       [3, 4]])
->>> [a ;;; a]
-array([[[1, 2],
-        [3, 4]],
-
-       [[1, 2],
-        [3, 4]]])
-```
-_General showcase of how the different concatenation operators work using `numpy` arrays._
-
-**Python:** _The equivalent Python array literals can be seen in the printed representations in each example._
-
 ### Set Literals
 
 Coconut allows an optional `s` to be prepended in front of Python set literals. While in most cases this does nothing, in the case of the empty set it lets Coconut know that it is an empty set and not an empty dictionary. Set literals also support unpacking syntax (e.g. `s{*xs}`).
@@ -3592,6 +3592,88 @@ local:
 depth: 1
 ---
 ```
+
+### Tail Call Optimization
+
+Coconut will perform automatic [tail call](https://en.wikipedia.org/wiki/Tail_call) optimization and tail recursion elimination on any function that meets the following criteria:
+
+1. it must directly return (using either `return` or [assignment function notation](#assignment-functions)) a call to itself (tail recursion elimination, the most powerful optimization) or another function (tail call optimization), a conditional expression with such a call as any of its values (as in `def count_down(n) = n if n <= 0 else count_down(n - 1)`), an `and`, `or`, or [`??`](#none-coalescing) with such a call as its last operand (as in `def all_even(xs) = not xs or xs[0] % 2 == 0 and all_even(xs[1:])`), or any combination of these,
+2. it must not be a generator (uses `yield`), and if it's an asynchronous function (uses `async`), only tail recursion elimination is done, on calls of itself that are awaited (see below).
+
+The call can also be written as a [pipe](#pipes) or an [infix call](#infix-functions), as in `return n - 1 |> count_down` or `return n - 1 |> sum_to$(?, acc + n)`, and can have a [`where`](#where) block, as in `return count_down(m) where: m = n - 1`.
+
+Tail call optimization (though not tail recursion elimination) will work even for 1) mutual recursion, 2) pattern-matching functions split across multiple definitions using [`addpattern`](#addpattern), and 3) [partial applications](#partial-application) of and [compositions](#function-composition) that end with a tail call optimized function, so continuations like the `loop$(k)` in `def loop(k, n) = step(loop$(k), n)` don't use up the stack. Since only tail call optimized functions can pass a tail call on, a tail call of anything else, such as a built-in, a class, a function compiled with `--no-tco`, or a lambda (other than a [statement lambda](#statement-lambdas)), is just called, as it would be without tail call optimization.
+
+Tail recursion elimination also works for methods that return a call of themselves on their first argument, as in `return self.method(...)`, in classes that aren't defined inside of a function. When `self.method` is still the method being run (rather than, for example, being overridden in a subclass), the call becomes another iteration of a loop, and otherwise it's just a tail call. For a [pattern-matching](#pattern-matching-functions) or [`case`](#case-functions) method, the first argument is called whatever its patterns name it (as `self` in `match def method(self, n)` or `case(self, n)`), which has to be the same name in every case of a `case def`. Tail recursion elimination isn't done on decorated functions or methods.
+
+In an `async` function or method, tail recursion elimination is done on calls of itself that it returns the awaited result of, as in `return await loop(...)`, `return await self.loop(...)`, or `return state |> loop |> await`, so a function that handles messages forever can be written that way. Awaiting a call of any other `async` function (including for mutual recursion or [`addpattern`](#addpattern)) does use up the stack, since the function that awaits it has to wait for it to finish, and `return loop(...)` without an `await` returns a coroutine, as it does in Python.
+
+##### Example
+
+**Coconut:**
+```coconut
+# unlike in Python, this function will never hit a maximum recursion depth error
+def factorial(n, acc=1):
+    match n:
+        case 0:
+            return acc
+        case int() if n > 0:
+            return factorial(n-1, acc*n)
+```
+_Showcases tail recursion elimination._
+
+```coconut
+# unlike in Python, neither of these functions will ever hit a maximum recursion depth error
+case def is_even:
+    case(0) = True
+    case(n `isinstance` int if n > 0) = is_odd(n-1)
+
+case def is_odd:
+    case(0) = False
+    case(n `isinstance` int if n > 0) = is_even(n-1)
+```
+_Showcases tail call optimization._
+
+**Python:**
+_Can't be done without rewriting the function(s)._
+
+#### `--no-tco` flag
+
+Tail call optimization will be turned off if you pass the `--no-tco` command-line option, which is useful if you are having trouble reading your tracebacks and/or need maximum performance.
+
+`--no-tco` does not disable tail recursion elimination.
+This is because tail recursion elimination is usually faster than doing nothing, while other types of tail call optimization are usually slower than doing nothing.
+Tail recursion elimination results in a big performance win because Python has a fairly large function call overhead. By unwinding a recursive function, far fewer function calls need to be made.
+When the `--no-tco` flag is disabled, Coconut will attempt to do all types of tail call optimizations, handling non-recursive tail calls, split pattern-matching functions, mutual recursion, and tail recursion. When the `--no-tco` flag is enabled, Coconut will no longer perform any tail call optimizations other than tail recursion elimination.
+
+To have the compiler check that tail recursion elimination turns _all_ of a function's recursion into a loop, define it with [`recursive def`](#recursive-functions).
+
+##### Code that inspects functions or the stack
+
+A tail call optimized function is called by a loop, which is a function of its own (with the same name, docstring, annotations, defaults, etc., and the original function as its `__wrapped__`). That doesn't change what any of the functions return or raise, but code that looks at functions themselves or at the stack can see it:
+- `__code__` (and so `inspect.getfullargspec`) and `inspect.signature(..., follow_wrapped=False)` are those of the loop, which takes `*args` and `**kwargs` (plain `inspect.signature` gives the original function's signature), and assigning to `__code__`, `__defaults__`, or `__kwdefaults__` doesn't change the original function. Don't call the function in `__wrapped__` (or what `inspect.unwrap` returns), since it returns its tail calls rather than making them.
+- The stack has the frame of the loop in it as well, but not those of functions that have already made their tail calls. So that functions that look at what called them work, functions that call `sys._getframe`, `inspect.currentframe`, `inspect.stack`, or the functions in `traceback` that get the stack, or that pass a `stacklevel` to `warnings.warn` or a logger, aren't tail call optimized, but a function that calls another one that does so to look further up the stack can still be.
+- Recursion that isn't in a tail call uses two frames for each call rather than one if the function also makes a tail call that's optimized, so it reaches Python's recursion limit sooner.
+
+For code that this matters to, use `--no-tco`, which can also be turned on for just one file with a [`# coconut: --no-tco` comment](#file-directives).
+
+#### Tail Recursion Elimination and Python lambdas
+
+Coconut does not perform tail recursion elimination on tail calls that come after a lambda, generator expression, inner function, [type expression](#type-expressions), or `type` statement in the same function (or on the same line as one, or in the statement of a [`where`](#where) block with one in it). Tail calls that come before the first of those are still eliminated, and list, set, and dictionary comprehensions and [`matches`](#matches) tests, which are evaluated right away, don't get in the way unless one of those (e.g. a lambda) is inside of them. This is because of the way that Python handles lambdas, and everything else that's only evaluated later.
+
+Each lambda stores a pointer to the namespace enclosing it, rather than a copy of the namespace. Thus, if the Coconut compiler tries to recycle anything in the namespace that produced the lambda, which needs to be done for TRE, the lambda can be changed retroactively.
+
+A simple example demonstrating this behavior in Python:
+
+```python
+x = 1
+foo = lambda: x
+print(foo())  # 1
+x = 2         # Directly alter the values in the namespace enclosing foo
+print(foo())  # 2 (!)
+```
+
+Because this could have unintended and potentially damaging consequences, Coconut opts to not perform TRE on anything that comes after a lambda, generator expression, inner function, type expression, or `type` statement.
 
 ### Assignment Functions
 
@@ -3825,88 +3907,6 @@ addpattern def factorial(n) = n * factorial(n - 1)
 
 **Python:**
 _Can't be done without a complicated decorator definition and a long series of checks for each pattern-matching. See the compiled code for the Python syntax._
-
-### Tail Call Optimization
-
-Coconut will perform automatic [tail call](https://en.wikipedia.org/wiki/Tail_call) optimization and tail recursion elimination on any function that meets the following criteria:
-
-1. it must directly return (using either `return` or [assignment function notation](#assignment-functions)) a call to itself (tail recursion elimination, the most powerful optimization) or another function (tail call optimization), a conditional expression with such a call as any of its values (as in `def count_down(n) = n if n <= 0 else count_down(n - 1)`), an `and`, `or`, or [`??`](#none-coalescing) with such a call as its last operand (as in `def all_even(xs) = not xs or xs[0] % 2 == 0 and all_even(xs[1:])`), or any combination of these,
-2. it must not be a generator (uses `yield`), and if it's an asynchronous function (uses `async`), only tail recursion elimination is done, on calls of itself that are awaited (see below).
-
-The call can also be written as a [pipe](#pipes) or an [infix call](#infix-functions), as in `return n - 1 |> count_down` or `return n - 1 |> sum_to$(?, acc + n)`, and can have a [`where`](#where) block, as in `return count_down(m) where: m = n - 1`.
-
-Tail call optimization (though not tail recursion elimination) will work even for 1) mutual recursion, 2) pattern-matching functions split across multiple definitions using [`addpattern`](#addpattern), and 3) [partial applications](#partial-application) of and [compositions](#function-composition) that end with a tail call optimized function, so continuations like the `loop$(k)` in `def loop(k, n) = step(loop$(k), n)` don't use up the stack. Since only tail call optimized functions can pass a tail call on, a tail call of anything else, such as a built-in, a class, a function compiled with `--no-tco`, or a lambda (other than a [statement lambda](#statement-lambdas)), is just called, as it would be without tail call optimization.
-
-Tail recursion elimination also works for methods that return a call of themselves on their first argument, as in `return self.method(...)`, in classes that aren't defined inside of a function. When `self.method` is still the method being run (rather than, for example, being overridden in a subclass), the call becomes another iteration of a loop, and otherwise it's just a tail call. For a [pattern-matching](#pattern-matching-functions) or [`case`](#case-functions) method, the first argument is called whatever its patterns name it (as `self` in `match def method(self, n)` or `case(self, n)`), which has to be the same name in every case of a `case def`. Tail recursion elimination isn't done on decorated functions or methods.
-
-In an `async` function or method, tail recursion elimination is done on calls of itself that it returns the awaited result of, as in `return await loop(...)`, `return await self.loop(...)`, or `return state |> loop |> await`, so a function that handles messages forever can be written that way. Awaiting a call of any other `async` function (including for mutual recursion or [`addpattern`](#addpattern)) does use up the stack, since the function that awaits it has to wait for it to finish, and `return loop(...)` without an `await` returns a coroutine, as it does in Python.
-
-##### Example
-
-**Coconut:**
-```coconut
-# unlike in Python, this function will never hit a maximum recursion depth error
-def factorial(n, acc=1):
-    match n:
-        case 0:
-            return acc
-        case int() if n > 0:
-            return factorial(n-1, acc*n)
-```
-_Showcases tail recursion elimination._
-
-```coconut
-# unlike in Python, neither of these functions will ever hit a maximum recursion depth error
-case def is_even:
-    case(0) = True
-    case(n `isinstance` int if n > 0) = is_odd(n-1)
-
-case def is_odd:
-    case(0) = False
-    case(n `isinstance` int if n > 0) = is_even(n-1)
-```
-_Showcases tail call optimization._
-
-**Python:**
-_Can't be done without rewriting the function(s)._
-
-#### `--no-tco` flag
-
-Tail call optimization will be turned off if you pass the `--no-tco` command-line option, which is useful if you are having trouble reading your tracebacks and/or need maximum performance.
-
-`--no-tco` does not disable tail recursion elimination.
-This is because tail recursion elimination is usually faster than doing nothing, while other types of tail call optimization are usually slower than doing nothing.
-Tail recursion elimination results in a big performance win because Python has a fairly large function call overhead. By unwinding a recursive function, far fewer function calls need to be made.
-When the `--no-tco` flag is disabled, Coconut will attempt to do all types of tail call optimizations, handling non-recursive tail calls, split pattern-matching functions, mutual recursion, and tail recursion. When the `--no-tco` flag is enabled, Coconut will no longer perform any tail call optimizations other than tail recursion elimination.
-
-To have the compiler check that tail recursion elimination turns _all_ of a function's recursion into a loop, define it with [`recursive def`](#recursive-functions).
-
-##### Code that inspects functions or the stack
-
-A tail call optimized function is called by a loop, which is a function of its own (with the same name, docstring, annotations, defaults, etc., and the original function as its `__wrapped__`). That doesn't change what any of the functions return or raise, but code that looks at functions themselves or at the stack can see it:
-- `__code__` (and so `inspect.getfullargspec`) and `inspect.signature(..., follow_wrapped=False)` are those of the loop, which takes `*args` and `**kwargs` (plain `inspect.signature` gives the original function's signature), and assigning to `__code__`, `__defaults__`, or `__kwdefaults__` doesn't change the original function. Don't call the function in `__wrapped__` (or what `inspect.unwrap` returns), since it returns its tail calls rather than making them.
-- The stack has the frame of the loop in it as well, but not those of functions that have already made their tail calls. So that functions that look at what called them work, functions that call `sys._getframe`, `inspect.currentframe`, `inspect.stack`, or the functions in `traceback` that get the stack, or that pass a `stacklevel` to `warnings.warn` or a logger, aren't tail call optimized, but a function that calls another one that does so to look further up the stack can still be.
-- Recursion that isn't in a tail call uses two frames for each call rather than one if the function also makes a tail call that's optimized, so it reaches Python's recursion limit sooner.
-
-For code that this matters to, use `--no-tco`, which can also be turned on for just one file with a [`# coconut: --no-tco` comment](#file-directives).
-
-#### Tail Recursion Elimination and Python lambdas
-
-Coconut does not perform tail recursion elimination on tail calls that come after a lambda, generator expression, inner function, [type expression](#type-expressions), or `type` statement in the same function (or on the same line as one, or in the statement of a [`where`](#where) block with one in it). Tail calls that come before the first of those are still eliminated, and list, set, and dictionary comprehensions and [`matches`](#matches) tests, which are evaluated right away, don't get in the way unless one of those (e.g. a lambda) is inside of them. This is because of the way that Python handles lambdas, and everything else that's only evaluated later.
-
-Each lambda stores a pointer to the namespace enclosing it, rather than a copy of the namespace. Thus, if the Coconut compiler tries to recycle anything in the namespace that produced the lambda, which needs to be done for TRE, the lambda can be changed retroactively.
-
-A simple example demonstrating this behavior in Python:
-
-```python
-x = 1
-foo = lambda: x
-print(foo())  # 1
-x = 2         # Directly alter the values in the namespace enclosing foo
-print(foo())  # 2 (!)
-```
-
-Because this could have unintended and potentially damaging consequences, Coconut opts to not perform TRE on anything that comes after a lambda, generator expression, inner function, type expression, or `type` statement.
 
 ### `recursive` Functions
 
@@ -4673,6 +4673,75 @@ depth: 1
 ---
 ```
 
+#### `multiset`
+
+**multiset**(_iterable_=`None`, /, **kwds)
+
+Coconut provides `multiset` as a built-in subclass of [`collections.Counter`](https://docs.python.org/3/library/collections.html#collections.Counter) that additionally implements the full [Set and MutableSet interfaces](https://docs.python.org/3/library/collections.abc.html).
+
+For easily constructing multisets, Coconut also provides [multiset literals](#set-literals).
+
+The new methods provided by `multiset` on top of `collections.Counter` are:
+- multiset.**add**(_item_): Add an element to a multiset.
+- multiset.**discard**(_item_): Remove an element from a multiset if it is a member.
+- multiset.**remove**(_item_): Remove an element from a multiset; it must be a member.
+- multiset.**isdisjoint**(_other_): Return True if two multisets have a null intersection.
+- multiset.**\_\_xor\_\_**(_other_): Return the symmetric difference of two multisets as a new multiset. Specifically: `a ^ b = (a - b) | (b - a)`
+- multiset.**count**(_item_): Return the number of times an element occurs in a multiset. Equivalent to `multiset[item]`, but additionally verifies the count is non-negative.
+- multiset.**\_\_fmap\_\_**(_func_): Apply a function to the contents of the multiset, preserving counts; magic method for [`fmap`](#fmap).
+
+Coconut also ensures that `multiset` supports [rich comparisons and `Counter.total()`](https://docs.python.org/3/library/collections.html#collections.Counter) on all Python versions.
+
+##### Example
+
+**Coconut:**
+```coconut
+my_multiset = m{1, 1, 2}
+my_multiset.add(3)
+my_multiset.remove(2)
+print(my_multiset)
+```
+
+**Python:**
+```coconut_python
+from collections import Counter
+my_counter = Counter((1, 1, 2))
+my_counter[3] += 1
+my_counter[2] -= 1
+if my_counter[2] <= 0:
+    del my_counter[2]
+print(my_counter)
+```
+
+#### `frozendict`
+
+**frozendict**(_mapping_=`()`, /, **kwargs)
+
+Coconut provides Python 3.15's built-in [`frozendict`](https://docs.python.org/3.15/library/stdtypes.html#frozendict) ([PEP 814](https://peps.python.org/pep-0814/)) on all Python versions. On Python 3.15+, `frozendict` is Python's built-in, and on earlier versions, Coconut provides a backport that behaves the same way: a `frozendict` is an immutable mapping that's hashable (if its values are), and that keeps insertion order, but whose equality and hash don't depend on that order. Like `frozenset` for `set`, `frozendict` isn't a subclass of `dict` (though it equals a `dict` with the same items), and it doesn't support any of `dict`'s methods that would change it. `frozendict | mapping` makes a new `frozendict` (while `dict | frozendict` makes a new `dict`), and `fd |= mapping` rebinds `fd` to a new `frozendict`. [`fmap`](#fmap) of a `frozendict` is also a `frozendict`.
+
+For easily constructing frozendicts, Coconut also provides [frozendict literals](#dict-literals).
+
+Since immutable values can be shared between threads without any synchronization, `frozendict` is especially useful for passing data between threads (e.g. with [`thread_map`](#process_map-and-thread_map)), particularly on [free-threaded Python](#thread-safety-and-free-threaded-python).
+
+##### Example
+
+**Coconut:**
+```coconut
+defaults = fd{"color": "red", "size": 1}
+settings = defaults | {"size": 2}
+assert settings == {"color": "red", "size": 2} and defaults["size"] == 1
+cache = {settings: "cached"}  # frozendicts can be dict keys
+```
+
+**Python:**
+```coconut_python
+from types import MappingProxyType
+defaults = MappingProxyType({"color": "red", "size": 1})
+settings = MappingProxyType({**defaults, "size": 2})
+assert settings == {"color": "red", "size": 2} and defaults["size"] == 1
+cache = {tuple(settings.items()): "cached"}  # MappingProxyType isn't hashable
+```
+
 #### `Expected`
 
 **Expected**(_result_=`None`, _error_=`None`)
@@ -4803,75 +4872,6 @@ try_divide(1, 0) |> fmap$(.+1) |> print
 
 **Python:**
 _Can't be done without a complex `Expected` definition. See the compiled code for the Python syntax._
-
-#### `multiset`
-
-**multiset**(_iterable_=`None`, /, **kwds)
-
-Coconut provides `multiset` as a built-in subclass of [`collections.Counter`](https://docs.python.org/3/library/collections.html#collections.Counter) that additionally implements the full [Set and MutableSet interfaces](https://docs.python.org/3/library/collections.abc.html).
-
-For easily constructing multisets, Coconut also provides [multiset literals](#set-literals).
-
-The new methods provided by `multiset` on top of `collections.Counter` are:
-- multiset.**add**(_item_): Add an element to a multiset.
-- multiset.**discard**(_item_): Remove an element from a multiset if it is a member.
-- multiset.**remove**(_item_): Remove an element from a multiset; it must be a member.
-- multiset.**isdisjoint**(_other_): Return True if two multisets have a null intersection.
-- multiset.**\_\_xor\_\_**(_other_): Return the symmetric difference of two multisets as a new multiset. Specifically: `a ^ b = (a - b) | (b - a)`
-- multiset.**count**(_item_): Return the number of times an element occurs in a multiset. Equivalent to `multiset[item]`, but additionally verifies the count is non-negative.
-- multiset.**\_\_fmap\_\_**(_func_): Apply a function to the contents of the multiset, preserving counts; magic method for [`fmap`](#fmap).
-
-Coconut also ensures that `multiset` supports [rich comparisons and `Counter.total()`](https://docs.python.org/3/library/collections.html#collections.Counter) on all Python versions.
-
-##### Example
-
-**Coconut:**
-```coconut
-my_multiset = m{1, 1, 2}
-my_multiset.add(3)
-my_multiset.remove(2)
-print(my_multiset)
-```
-
-**Python:**
-```coconut_python
-from collections import Counter
-my_counter = Counter((1, 1, 2))
-my_counter[3] += 1
-my_counter[2] -= 1
-if my_counter[2] <= 0:
-    del my_counter[2]
-print(my_counter)
-```
-
-#### `frozendict`
-
-**frozendict**(_mapping_=`()`, /, **kwargs)
-
-Coconut provides Python 3.15's built-in [`frozendict`](https://docs.python.org/3.15/library/stdtypes.html#frozendict) ([PEP 814](https://peps.python.org/pep-0814/)) on all Python versions. On Python 3.15+, `frozendict` is Python's built-in, and on earlier versions, Coconut provides a backport that behaves the same way: a `frozendict` is an immutable mapping that's hashable (if its values are), and that keeps insertion order, but whose equality and hash don't depend on that order. Like `frozenset` for `set`, `frozendict` isn't a subclass of `dict` (though it equals a `dict` with the same items), and it doesn't support any of `dict`'s methods that would change it. `frozendict | mapping` makes a new `frozendict` (while `dict | frozendict` makes a new `dict`), and `fd |= mapping` rebinds `fd` to a new `frozendict`. [`fmap`](#fmap) of a `frozendict` is also a `frozendict`.
-
-For easily constructing frozendicts, Coconut also provides [frozendict literals](#dict-literals).
-
-Since immutable values can be shared between threads without any synchronization, `frozendict` is especially useful for passing data between threads (e.g. with [`thread_map`](#process_map-and-thread_map)), particularly on [free-threaded Python](#thread-safety-and-free-threaded-python).
-
-##### Example
-
-**Coconut:**
-```coconut
-defaults = fd{"color": "red", "size": 1}
-settings = defaults | {"size": 2}
-assert settings == {"color": "red", "size": 2} and defaults["size"] == 1
-cache = {settings: "cached"}  # frozendicts can be dict keys
-```
-
-**Python:**
-```coconut_python
-from types import MappingProxyType
-defaults = MappingProxyType({"color": "red", "size": 1})
-settings = MappingProxyType({**defaults, "size": 2})
-assert settings == {"color": "red", "size": 2} and defaults["size"] == 1
-cache = {tuple(settings.items()): "cached"}  # MappingProxyType isn't hashable
-```
 
 #### `sentinel`
 
