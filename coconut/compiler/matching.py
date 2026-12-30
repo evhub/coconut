@@ -4461,15 +4461,16 @@ except _coconut.Exception as _coconut_view_func_exc:
             return ""
         return "if TYPE_CHECKING:\n" + openindent + match_stmts + closeindent
 
-    def type_checking_shadow_stmts(self, after_checks=False):
+    def type_checking_shadow_stmts(self, after_checks=False, old_names=(), suppress=()):
         """Get (the match statements for type_checking_shadow, the names they bind), where after_checks is whether type
-        checkers see them after this matcher's checks.
+        checkers see them after this matcher's checks, old_names are names that are already bound to something else before
+        them, and suppress has names that they shouldn't bind.
         (Also sets type_checking_shadow_info and type_checking_shadow_names, for type_checking_declarations.)"""
         self.type_checking_shadow_info = []
         self.type_checking_shadow_names = []
         if self.comp.target_info < (3, 10):
             return "", []
-        bound = []
+        bound = list(old_names)
         match_stmts = []
         for tokens, item in self.top_level_matches:
             if not shadow_subject_regex.match(item):
@@ -4477,7 +4478,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             num_bound = len(bound)
             class_vars = {}
             try:
-                cases = self.python_cases(tokens, bound, class_vars)
+                cases = self.python_cases(tokens, bound, class_vars, suppress)
             except CoconutDeferredSyntaxError:
                 del bound[num_bound:]
                 continue
@@ -4554,8 +4555,8 @@ except _coconut.Exception as _coconut_view_func_exc:
             match_stmts.append(match_stmt)
 
             self.type_checking_shadow_info.append((tokens, bound[:num_bound], list(class_vars), item, subject != item, lost_names))
-        self.type_checking_shadow_names = bound
-        return "".join(match_stmts), bound
+        self.type_checking_shadow_names = bound[len(old_names):]
+        return "".join(match_stmts), self.type_checking_shadow_names
 
     def raising_checks(self, get_raise_stmt):
         """Get the code of this matcher's own checks and defs if get_raise_stmt() is what to do if any of the checks fails."""

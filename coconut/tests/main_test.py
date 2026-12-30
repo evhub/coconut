@@ -4038,6 +4038,27 @@ case def for_all_err:
     type(x: int) -> int
     type(x: str) -> str
     case(x) = x.missing  # ERR
+
+# (whether instances of one of these classes could be ones of the other isn't known, which could mean that an earlier case handles
+#  some of what a later one checks for, but not all of the only thing that it checks for)
+class PaidEvent:
+    amount: int = 1
+class NamedEvent:
+    name: str = "a"
+union Ticket:
+    data Waiting(place: int)
+    data Served(clerk: str)
+case def next_ticket:
+    type(ticket: Ticket, event: object) -> Ticket
+    case(class Waiting() as ticket, class PaidEvent(amount=n)) = ticket |> (.place += n)
+    case(class Waiting() as ticket, class NamedEvent(name=_)) = ticket |> (.place += "a")  # ERR
+    case(class Served() as ticket, class PaidEvent()) = ticket |> (.clerk = 2)  # ERR
+    case(class Served() as ticket, class NamedEvent()) = ticket |> (.clrk = "b")  # ERR
+case def ticket_text:
+    type(ticket: Ticket, event: object) -> str
+    case(Waiting(_), class PaidEvent()) = "paid"
+    case(class Waiting() | class Served() as ticket, class NamedEvent()) = ticket.clerk
+    case(ticket, _) = ticket.clerk
 '''
 
 # (these need a specific target)

@@ -1182,7 +1182,7 @@ def enhanced_builtins_typing_test() -> bool:
         assert_type(mixed |> takewhile$(. matches also_vec(_, _)) |> list, List[Vec2])
     # (including where the type of what's returned or assigned to is known)
     also_vecs: List[Vec2] = mixed |> filter$(. matches class also_vec()) |> list
-    vecs_iter: Iterable[Vec2] = mixed |> filter$(. matches also_vec(_, _))
+    vecs_iter: Vec2$[] = mixed |> filter$(. matches also_vec(_, _))
     assert also_vecs == [Vec2(1, 2)] == list(vecs_iter)
     # (but a function that tests something other than what it's given doesn't narrow that)
     segments = [(name="a", end=mixed[0]), (name="b", end=mixed[1])]
@@ -2770,6 +2770,15 @@ case def scaled_size:
             assert_type(fig, Dot)
             assert_type(k, int)
         return -k
+# (each alternative of a pattern gives its names types, even when another pattern in the same case binds one)
+case def link_or_size:
+    type(link: Link?, fig: Circ | Rect | Dot) -> int
+    case(Link(_, _) as link, Circ(size) | Rect(size, _)):
+        if TYPE_CHECKING and sys.version_info >= (3, 10):
+            assert_type(link, Link)
+            assert_type(size, int)
+        return link.head + size
+    case(_, _) = 0
 case def call_all[T]:
     type(func: (...) -> T, *args: int, **kwargs: T) -> List[T]
     case(func) = [func()]
@@ -2882,6 +2891,7 @@ def case_def_typing_test() -> bool:
     links = Link(1, Link(2, Link(3, None)))
     assert link_sum(links) == 6 == link_sum(Link(1, None), 5)
     assert link_sum(None, 2) == 2
+    assert [link_or_size(links, fig) for fig in (Circ(4), Rect(5, 6), Dot())] == [5, 6, 0] == [link_or_size(Link(1, None), fig) for fig in (Circ(4), Rect(5, 6), Dot())]
     assert [scaled_size(fig, scale=2, name="ab") for fig in (None, Circ(4), Dot())] == [0, 10, -2]
     assert scaled_size(Circ(4), scale=2, name=None) == 8
     assert call_all((*args) => sum(args), 1, 2, a=3) == [1, 2, 0, 3]
