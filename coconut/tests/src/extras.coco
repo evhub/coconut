@@ -12810,9 +12810,9 @@ def test_f_strings() -> bool:
         ("""f"{x["a"]} it\\'s\"""", """f'{x["a"]} it\\'s'""", None),
         ("""f"{x["a"]}{y['a']} \\"\"""", '''f"""{x["a"]}{y['a']} \\\""""''', None),
         ("""f'{f'{x}'}'""", """f"{f'{x}'}\"""", None),
-        ('''f"{f"{f"{f"{f"{x}"}"}"}"}"''', "\"{_coconut_format_0}\".format(_coconut_format_0=(f'''{f\"\"\"{f'{f\"{x}\"}'}\"\"\"}'''))", None),
+        ('''f"{f"{f"{f"{f"{x}"}"}"}"}"''', "\"{0}\".format((f'''{f\"\"\"{f'{f\"{x}\"}'}\"\"\"}'''))", None),
         # (or backslashes or comments, and what would end it has to be in parentheses)
-        (r"f'{'\n'.join(x)}{y:{z}}'", r"'{_coconut_format_0}{_coconut_format_1:{_coconut_format_2}}'.format(_coconut_format_0=('\n'.join(x)), _coconut_format_1=(y), _coconut_format_2=(z))", None),
+        (r"f'{'\n'.join(x)}{y:{z}}'", r"'{0}{1:{2}}'.format(('\n'.join(x)), (y), (z))", None),
         (r"f'\n{x}'", None, None),
         ("""f'{x}{"#"}{x["#:!="]}'""", None, None),
         ("f'{x != y}{x == y}{(x != y)}{x[y != z]}{x <= y}'", "f'{(x != y)}{(x == y)}{(x != y)}{x[y != z]}{(x <= y)}'", None),
@@ -12821,8 +12821,8 @@ def test_f_strings() -> bool:
         # (or format specs that are nested more than twice, or that have an escaped brace)
         ("f'{x:{y:>5}}'", None, None),
         # (where what's nested twice is formatted first, since str.format doesn't support format specs nested more than once)
-        ("f'{x:>{y:{z}}}'", "'{_coconut_format_0:>{_coconut_format_1}}'.format(_coconut_format_0=(x), _coconut_format_1=('{_coconut_format_0:{_coconut_format_1}}'.format(_coconut_format_0=(y), _coconut_format_1=(z))))", None),
-        (r"f'{x:{y!r:a{z}\N{BULLET}{z:b}c}d}{y}'", r"'{_coconut_format_0:{_coconut_format_1}d}{_coconut_format_2}'.format(_coconut_format_0=(x), _coconut_format_1=('{_coconut_format_0!r:a{_coconut_format_1}\N{BULLET}{_coconut_format_2:b}c}'.format(_coconut_format_0=(y), _coconut_format_1=(z), _coconut_format_2=(z))), _coconut_format_2=(y))", None),
+        ("f'{x:>{y:{z}}}'", "'{0:>{1}}'.format((x), ('{0:{1}}'.format((y), (z))))", None),
+        (r"f'{x:{y!r:a{z}\N{BULLET}{z:b}c}d}{y}'", r"'{0:{1}d}{2}'.format((x), ('{0!r:a{1}\N{BULLET}{2:b}c}'.format((y), (z), (z))), (y))", None),
         # (and there aren't any escaped braces in format specs, so this has a set in it)
         ("f'{x:{{1}}}'", "f'{x:{ {1}}}'", "f'{x:{ {1}}}'"),
         # (but line breaks outside of strings can be left out)
@@ -12835,7 +12835,7 @@ def test_f_strings() -> bool:
         (r"rf'\d{x['a']=}'", """f"\\\\dx[\\'a\\']={x['a']!r}\"""", """f'\\\\dx[\\'a\\']={x['a']!r}'"""),
         # (and an f-string can be next to one that isn't, and has to be added to it below 3.9; see test_expression_lines)
         ("f'{x}' rf'{y}' 'z'", "(f'{x}' + fr'{y}' + 'z')", "f'{x}' fr'{y}' 'z'"),
-        (r"f'{x}' f'{'\n'}'", r"(f'{x}' + '{_coconut_format_0}'.format(_coconut_format_0=('\n')))", None),
+        (r"f'{x}' f'{'\n'}'", r"(f'{x}' + '{0}'.format(('\n')))", None),
     ):
         for f_str_target, compiled in (("3.7", old_compiled), ("3.12", new_compiled)):
             setup(line_numbers=False, target=f_str_target)
@@ -12846,13 +12846,13 @@ def test_f_strings() -> bool:
     for source, py2_compiled, py35_compiled in (
         (
             "f'{x!r}{y!s}{z=}{x !a:>{y!r}}'",
-            "'{_coconut_format_0}{_coconut_format_1!s}z={_coconut_format_2}{_coconut_format_3:>{_coconut_format_4}}'.format(_coconut_format_0=_coconut.repr((x)), _coconut_format_1=(y), _coconut_format_2=_coconut.repr((z)), _coconut_format_3=_coconut.ascii((x)), _coconut_format_4=_coconut.repr((y)))",
-            "'{_coconut_format_0!r}{_coconut_format_1!s}z={_coconut_format_2!r}{_coconut_format_3!a:>{_coconut_format_4!r}}'.format(_coconut_format_0=(x), _coconut_format_1=(y), _coconut_format_2=(z), _coconut_format_3=(x), _coconut_format_4=(y))",
+            "'{0}{1!s}z={2}{3:>{4}}'.format(_coconut.repr((x)), (y), _coconut.repr((z)), _coconut.ascii((x)), _coconut.repr((y)))",
+            "'{0!r}{1!s}z={2!r}{3!a:>{4!r}}'.format((x), (y), (z), (x), (y))",
         ),
         (
             "f'{x:{y:>{z!a}}}{{!r}}'",
-            "'{_coconut_format_0:{_coconut_format_1}}{{!r}}'.format(_coconut_format_0=(x), _coconut_format_1=('{_coconut_format_0:>{_coconut_format_1}}'.format(_coconut_format_0=(y), _coconut_format_1=_coconut.ascii((z)))))",
-            "'{_coconut_format_0:{_coconut_format_1}}{{!r}}'.format(_coconut_format_0=(x), _coconut_format_1=('{_coconut_format_0:>{_coconut_format_1!a}}'.format(_coconut_format_0=(y), _coconut_format_1=(z))))",
+            "'{0:{1}}{{!r}}'.format((x), ('{0:>{1}}'.format((y), _coconut.ascii((z)))))",
+            "'{0:{1}}{{!r}}'.format((x), ('{0:>{1!a}}'.format((y), (z))))",
         ),
     ):
         for f_str_target, compiled in ((None, py2_compiled), ("2", py2_compiled), ("2.7", py2_compiled), ("3", py35_compiled), ("3.5", py35_compiled)):
@@ -12860,7 +12860,7 @@ def test_f_strings() -> bool:
             out = parse(source, "eval")
             assert out == compiled, (f_str_target, source, out)
     # (await is only a keyword inside of f-strings on 3.7+)
-    for f_str_target, compiled in (("3.6", "'{_coconut_format_0}'.format(_coconut_format_0=(await x))"), ("3.7", "f'{await x}'")):
+    for f_str_target, compiled in (("3.6", "'{0}'.format((await x))"), ("3.7", "f'{await x}'")):
         setup(line_numbers=False, target=f_str_target)
         out = parse("async def f(x) = f'{await x}'", "block")
         assert "return " + compiled + "\n" in out, out
@@ -12945,8 +12945,8 @@ def _coconut_lambda_0(a):
     return a
 
 """ + (
-            "'{_coconut_format_0!r:>5}'.format(_coconut_format_0=((_coconut_lambda_0)(x))) + f'{x}'\n" if f_str_target
-            else "'{_coconut_format_0:>5}'.format(_coconut_format_0=_coconut.repr(((_coconut_lambda_0)(x)))) + '{_coconut_format_0}'.format(_coconut_format_0=(x))\n"
+            "'{0!r:>5}'.format(((_coconut_lambda_0)(x))) + f'{x}'\n" if f_str_target
+            else "'{0:>5}'.format(_coconut.repr(((_coconut_lambda_0)(x)))) + '{0}'.format((x))\n"
         ), f_str_target
 
     # (each on the line that the f-string is on)
@@ -12964,7 +12964,7 @@ def _coconut_lambda_0(a):  #4
 
 x = [  #2
     y,  #3
-    "{_coconut_format_0}{_coconut_format_1:{_coconut_format_2}}".format(_coconut_format_0=((_coconut_lambda_0)(x)), _coconut_format_1=(x), _coconut_format_2=(1)),  #4
+    "{0}{1:{2}}".format(((_coconut_lambda_0)(x)), (x), (1)),  #4
     y]  #5
 """
 
@@ -13002,7 +13002,7 @@ x = [  #2
     assert parse(strings_in_f_str + "  # NOQA\n}'''\n", "block").endswith("  # NOQA\n")
     setup(line_numbers=False, target="sys")
     # (which other tools need on the line that the compiled f-string is on)
-    for f_str_target, f_str_end in (("2.7", "_coconut_format_1=(y))"), ("3.8", "{y}'")):
+    for f_str_target, f_str_end in (("2.7", "(y))"), ("3.8", "{y}'")):
         setup(line_numbers=False, target=f_str_target)
         assert f_str_end + "  # type: ignore[arg-type]  # pyright: ignore, for now\n" in parse("""f = y = 1
 x = f'{

@@ -96,7 +96,6 @@ from coconut.constants import (
     anon_namedtuple_type_prefix,
     function_match_error_var,
     legal_indent_chars,
-    format_var,
     none_coalesce_var,
     is_data_var,
     starred_data_var,
@@ -1265,6 +1264,8 @@ class Compiler(Grammar, CompilerSettings):
         #  (and to the strings in any other annotations)
         self.f_str_parts = {}
         self.passthrough_exprs = {}
+        # the references to passthroughs that are the expressions of f-strings
+        self.f_str_passthroughs = set()
         self.exec_str_code = {}
         self.annotation_strs = set()
         self.strs_in_annotations = set()
@@ -2610,7 +2611,6 @@ class Compiler(Grammar, CompilerSettings):
         return wrapped
 
     hidden_code_regex = lazy_compile_regex("(" + re.escape(strwrapper) + "|" + re.escape(early_passthrough_wrapper) + r"|\\\\?)([0-9]+)" + re.escape(unwrapper))
-    format_arg_regex = lazy_compile_regex(r"\b" + format_var + r"_[0-9]+=\($")
 
     def unhide_code(self, code, only_f_strs=False):
         """Put back the code that the given compiled code only refers to, which the compiler doesn't look into: where
@@ -2642,7 +2642,7 @@ class Compiler(Grammar, CompilerSettings):
                 kept = ""
                 text = "await"
             elif reftype == "passthrough":
-                kind = "f-string" if self.format_arg_regex.search(code[:marker.start()]) else "passthrough"
+                kind = "f-string" if index in self.f_str_passthroughs else "passthrough"
                 if only_f_strs and kind != "f-string":
                     continue
                 kept = ""
@@ -20385,9 +20385,13 @@ if not TYPE_CHECKING:
                 if wrapped is not None:
                     return "f" + ("r" if raw else "") + wrapped
 
+            args = parsed_exprs
+            if not uses_code_before:
+                args = [self.wrap_passthrough_expr(expr) for expr in parsed_exprs]
+                self.f_str_passthroughs.update(arg[1:-1] for arg in args)
             return self.format_call(
                 string_parts,
-                [expr if uses_code_before else self.wrap_passthrough_expr(expr) for expr in parsed_exprs],
+                args,
                 depths,
                 strchar,
                 raw,
@@ -20442,10 +20446,8 @@ if not TYPE_CHECKING:
                     if string_parts[i + 1].startswith(conversion):
                         string_parts[i + 1] = string_parts[i + 1][len(conversion):]
                         args[i] = func + "(" + args[i] + ")"
-        names = [format_var + "_" + str(i) for i in range(len(args))]
-        return self.wrap_f_str_text(interleaved_join(string_parts, names), strchar, raw, origin) + ".format(" + ", ".join(
-            name + "=" + arg for name, arg in zip(names, args)
-        ) + ")"
+        # (keyword arguments would make this take twice as long)
+        return self.wrap_f_str_text(interleaved_join(string_parts, [str(i) for i in range(len(args))]), strchar, raw, origin) + ".format(" + ", ".join(args) + ")"
 
     def backport_t_string(self, string_parts, shown_exprs, compiled_exprs, depths, strchar, raw):
         """Compile a t-string to a call of the tstr backport's Template.
