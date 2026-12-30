@@ -338,7 +338,7 @@ class DC:
 
 
 # decorators see the annotations of what they decorate as Python 3.14 has them
-seen_annotations: list[tuple[str, dict[str, typing.Any]]] = []
+seen_annotations: typing.List[typing.Any] = []
 
 def sees_annotations(func: typing.Any) -> typing.Any:
     seen_annotations.append((func.__name__, dict(func.__annotations__)))
@@ -430,12 +430,14 @@ def decorators_test() -> bool:
         @sees_annotations
         def prop(self) -> Local = Local()
         assert seen_annotations.pop() == ("prop", {"return": Local})
-        @functools.singledispatchmethod
-        def kind(self, x: object) -> str = "object"
-        @kind.register
-        def _kind_local(self, x: Local) -> str = "local"
     assert Methods().prop `isinstance` Local
-    assert [Methods().kind(1), Methods().kind(Local())] == ["object", "local"]
+    if sys.version_info >= (3, 8):
+        class Dispatches:
+            @functools.singledispatchmethod
+            def kind(self, x: object) -> str = "object"
+            @kind.register
+            def _kind_local(self, x: Local) -> str = "local"
+        assert [Dispatches().kind(1), Dispatches().kind(Local())] == ["object", "local"]
 
     # (Python 3.14 raises a NameError for these instead)
     if sys.version_info < (3, 14):
