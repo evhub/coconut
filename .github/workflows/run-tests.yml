@@ -123,3 +123,71 @@ jobs:
           mkdir -p "$RUNNER_TEMP/graalpy_site"
           printf '%s\n' 'import sys' 'if sys.implementation.name == "graalpy":' '    import faulthandler' '    faulthandler.dump_traceback_later(600, exit=True)' > "$RUNNER_TEMP/graalpy_site/sitecustomize.py"
           PYTHONPATH="$RUNNER_TEMP/graalpy_site" make test-graalpy
+  other-platforms:
+    # runs what the build job runs on Linux on Windows and macOS (without publishing anything)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os:
+          - windows-latest
+          - macos-latest
+      fail-fast: false
+    name: Python 3.13 (${{ matrix.os }})
+    timeout-minutes: 330
+    defaults:
+      run:
+        # (which is Git Bash on Windows, where make isn't always there, so this doesn't use the Makefile)
+        shell: bash
+    env:
+      PYTHONUNBUFFERED: "1"
+      # (without -s, so that only the output of what fails is shown, and with where everything is if a test takes over 40 minutes)
+      PYTEST_ADDOPTS: "--strict-markers --verbose --tb=short --durations=15 -o faulthandler_timeout=2400"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+      - name: Install Coconut
+        id: install
+        run: |
+          python -m pip install --upgrade setuptools wheel pip cython
+          python -m pip install -e .[tests]
+      # (once it's installed, every step runs even if one before it failed, so that a single run shows everything that's wrong)
+      - name: Try out the command line
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          coconut --version
+          coconut -c "range(10) |> map\$(.**2) |> list |> print"
+          coconut-run ./coconut/tests/src/runnable.coco --arg
+      - name: Compile the test suite
+        id: compile
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: python ./coconut/tests --strict --keep-lines --force --no-cache --target sys
+      - name: Run the compiled test suite
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: python ./coconut/tests/dest/runner.py
+      - name: Run the compiled tests of the compiler
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: python ./coconut/tests/dest/extras.py
+      - name: Test everything that's in no other step
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: >-
+          pytest ./coconut/tests --ignore=./coconut/tests/dest --ignore=./coconut/tests/lsp_test.py --ignore=./coconut/tests/debugger_test.py
+          -k "not TestShell and not TestCompilation and not TestExternal"
+      - name: Test the language server
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pytest ./coconut/tests/lsp_test.py
+      - name: Test the debugger
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pytest ./coconut/tests/debugger_test.py
+      - name: Test the command line and integrations
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pytest ./coconut/tests/main_test.py -k TestShell
+      - name: Test compiling other projects
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pytest ./coconut/tests/main_test.py -k TestExternal
+      - name: Test each way of compiling the test suite
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pytest ./coconut/tests/main_test.py -k TestCompilation
