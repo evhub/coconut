@@ -48,6 +48,7 @@ from coconut.lsp.scopes import (
     VARIABLE,
     FileScopes,
     Token,
+    find_assignments,
     find_name,
     find_op,
     flatten,
@@ -335,6 +336,8 @@ class ExpressionParser(object):
                 if node is not None:
                     return node
             else:
+                if name == "compare" and any(item.is_name("matches") and is_matches_section(items, i) for i, item in enumerate(items)):
+                    return opaque(items)  # (everything after it is a pattern)
                 node = self.operator(items, level, name)
                 if node is not None:
                     return node
@@ -520,8 +523,6 @@ class ExpressionParser(object):
                 return Node("literal", strings, level), end
             return Node("string", strings, level, eager(node for string in strings if string.kind == GROUP for node in self.fields(string))), end
         if item.is_op(".") and len(items) > 1:
-            if items[1].is_name("matches") and is_matches_section(items, 1):
-                return opaque(items), len(items)
             return self.implicit_partial(items)
         if item.kind != GROUP:
             return None, 0
@@ -1112,8 +1113,8 @@ class Refactorer(object):
             limit = len(items)
         elif find_op(items[limit:], ("=",)) is not None and find_name(items[limit:], ("def",)) is None:
             return []  # (<function> -> <pattern> = <value>)
-        equals = [i for i in range(limit) if items[i].is_op("=")]
-        augmented = next((i for i in range(limit) if items[i].kind == OP and items[i].text in _AUGMENTED), None)
+        equals = find_assignments(items, limit)
+        augmented = next(iter(find_assignments(items, limit, _AUGMENTED)), None)
         if augmented is not None:
             if equals or not items[augmented + 1:]:
                 return []
@@ -1404,7 +1405,8 @@ class Refactorer(object):
         self.check_contents(node.items, ("yield",), (":=",))
         self.check_variables_not_seen(path)
         self.check_no_directives(node.start, node.end)
-        check(not self.is_callee(node, above))
+        # (what's awaited has to stay for recursion to be turned into a loop too)
+        check(not self.is_callee(node, above) and not (above and above[-1][0].kind == "await"))
         self.check_evaluated_first(node, region, above)
         is_whole = all(parent.kind == "paren" for parent, _ in above)
         siblings, i = path[-1]
@@ -2086,7 +2088,8 @@ class Refactorer(object):
                     check(scope.kind == "comprehension")
                     scope = scope.parent
             elif not start <= (use.line, use.col) < end:
-                check(not any(loop_start <= binding.position() < end for binding in self.scopes.definitions(use)))
+                # (what's before the loop can run again after it)
+                check(not self.in_loop(path) and not any(loop_start <= binding.position() < end for binding in self.scopes.definitions(use)))
         new = name + " = [" + self.one_line(nodes[1], LEVEL["lambda"]) + " for " + self.source(targets) + " in " + self.one_line(nodes[0])
         if condition is not None:
             new += " if " + self.one_line(condition)

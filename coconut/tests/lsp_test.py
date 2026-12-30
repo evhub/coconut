@@ -731,6 +731,7 @@ def main(xs):
     ("def main(xs) = f((y := 1), «(y, 2)»)", "Extract variable", None),
     ("def main(xs) = xs |> f |> (. + «xs[0]»)", "Extract variable", None),
     ("def main(xs) = f(1 if xs else «g(2)»)", "Extract variable", None),
+    ("def main(xs):\n    async def g(x) = await «f(x)»\n    return 1", "Extract variable", None),
     ("def main(xs):\n    match xs:\n        case «list(y)»:\n            match y:\n                case [z]: return f(z)", "Extract variable", None),
     ("def main(xs) = xs and «g(2)»", "Extract variable", None),
     ("def main(xs):\n    while f(«g(xs)») > 100: pass", "Extract variable", None),
@@ -752,6 +753,15 @@ def main(xs):
     ("def main(xs) = f(sum(x + i for i, x in «enumerate(xs)»), 2)", "Extract function", "def new_function(xs) = enumerate(xs)\n\n\ndef main(xs) = f(sum(x + i for i, x in new_function(xs)), 2)"),
     ("def main(xs) = f(sum(x + i for i, «x in enumerate(xs)»), 2)", "Extract function", None),
     ("def main(xs):\n    y = f(z) where:\n        «z = g(xs)»\n    return y", "Extract function", None),
+    ("def main(xs):\n    data P(x)\n    p = P(xs)\n    assert xs is xs and «p `.x = 2` == P(2)»", "Extract function", """\
+def new_function(p, P) = p `.x = 2` == P(2)
+
+
+def main(xs):
+    data P(x)
+    p = P(xs)
+    assert xs is xs and new_function(p, P)"""),
+    ('def main(xs) = xs |> map$(str) |> filter$(. not matches "1" | «"2" + _») |> list', "Extract function", None),
     ('__all__ = «["main"]»\ndef main(xs) = 1', "Extract function", None),
     # (or from statements)
     ("def main(xs):\n    total = 0\n    «for x in xs:\n        total += f(x)\n        # the last one\n        last = g(x)\n    total *= 2»\n    return total", "Extract function", """\
@@ -804,6 +814,7 @@ def main(xs):
     # comprehensions
     ("def main(xs):\n    ys = []\n    |for x in xs:\n        if f(x) > 1:\n            ys.append(g(x))\n    return ys", "Rewrite as a comprehension", "def main(xs):\n    ys = [g(x) for x in xs if f(x) > 1]\n    return ys"),
     ("def main(xs):\n    ys = []\n    |for x in xs:\n        ys.append(g(x))\n    return ys, x", "Rewrite as a comprehension", None),
+    ("def main(xs):\n    x = 1\n    for _ in range(2):\n        f(x)\n        ys = []\n        |for x in xs:\n            ys.append(g(x))\n    return ys", "Rewrite as a comprehension", None),
     ("def main(xs):\n    ys = []\n    |for x in xs:\n        ys.append(len(ys))\n    return ys", "Rewrite as a comprehension", None),
     # assignment functions
     ("def |main(xs):\n    return f(1), g(2)", "Rewrite as an assignment function", "def main(xs) = (f(1), g(2))"),

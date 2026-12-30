@@ -599,6 +599,18 @@ def find_op(items, texts, start=0):
     return None
 
 
+def find_assignments(items, limit, texts=("=",)):
+    """Find the operators before limit that assign something (unlike the one in x `.y = 1`)."""
+    found = []
+    in_backticks = False
+    for i in range(limit):
+        if items[i].is_op("`"):
+            in_backticks = not in_backticks
+        elif not in_backticks and items[i].is_op(*texts):
+            found.append(i)
+    return found
+
+
 def find_name(items, texts, start=0):
     """Find a keyword (which can't be after a dot)."""
     for i in range(start, len(items)):
@@ -1193,7 +1205,7 @@ class FileScopes(object):
             if item.kind == OP and item.text in LAMBDA_ARROWS or i and item.is_name("def", "lambda", "\u03bb"):
                 limit = i
                 break
-        equals = [i for i in range(limit) if items[i].kind == OP and items[i].text == "="]
+        equals = find_assignments(items, limit)
         value_start = equals[-1] + 1 if equals else 0
         value = items[value_start:]
         # a match expression
