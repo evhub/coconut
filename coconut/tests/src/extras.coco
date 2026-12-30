@@ -9794,23 +9794,24 @@ def f[T](x):
             parse(code, mode)
         [
             (
-                "nothing" if "this statement does nothing" in warn.bare_message else "dropped",
+                "nothing" if "this statement does nothing" in warn.bare_message else "unreachable" if "unreachable" in warn.bare_message else "dropped",
                 "prev" if "' that it starts with" in warn.bare_message else "' that the next line starts with" in warn.bare_message,
             )
-            for warn in collected if "thrown away" in warn.bare_message
+            for warn in collected if "thrown away" in warn.bare_message or "unreachable" in warn.bare_message
         ]
     in_expr_stmt_func = "def f(x, y, g):\n    {}\n    return y\n".format
     with collect_warnings() as expr_stmt_collected:
-        parse("def g(x) = x\ndef f(x) =\n    [x]\n    + g(x)\ndef h(x) =\n    g(x)\n    - g(x)\ndef i(x):\n    y = x\n    + g(x)\n    return y\n    - 1\n", "package")
+        parse("def g(x) = x\ndef f(x) =\n    [x]\n    + g(x)\ndef h(x) =\n    g(x)\n    - g(x)\n    x\ndef i(x):\n    y = x\n    + g(x)\n    return y\n    - 1\n", "package")
     assert [warn.bare_message for warn in expr_stmt_collected] == [
+        # (just the one warning about a line that's never reached)
+        "found unreachable code after a return, raise, break, or continue statement (the '-' that it starts with doesn't continue the line"
+        + " before it; put parentheses around the whole expression if it's supposed to) (add '# NOQA' to suppress)",
         "this statement does nothing, since it's just an expression whose value is thrown away (the '+' that the next line starts with doesn't"
         + " continue it; put parentheses around the whole expression if it's supposed to) (add '# NOQA' to suppress)",
-        "the value of this expression is thrown away, since the '-' that the next line starts with doesn't continue it (put parentheses around"
-        + " the whole expression if it's supposed to) (add '# NOQA' to suppress)",
+        "the value of this expression is thrown away, since the '-' that it starts with doesn't continue the line before it (put parentheses"
+        + " around the whole expression if it's supposed to) (add '# NOQA' to suppress)",
         "the value of this expression is thrown away, since the '+' that it starts with doesn't continue the line before it (put parentheses"
         + " around the whole expression if it's supposed to) (add '# NOQA' to suppress)",
-        "this statement does nothing, since it's just an expression whose value is thrown away (the '-' that it starts with doesn't"
-        + " continue the line before it; put parentheses around the whole expression if it's supposed to) (add '# NOQA' to suppress)",
     ]
     setup(line_numbers=False, target="sys", strict=True)
     assert_raises(=> parse("def f(x) =\n    [x]\n    + x\n", "package"), CoconutStyleError, err_has="\n  [x]")
@@ -9826,24 +9827,27 @@ def f[T](x):
             "[x]\n    + y", "[x]\n    -y", "x  # c\n\n    # d\n    + g(x)", "x\n    .foo(1)", "x\n    + x\n    + g(x)", "x\n    .foo(g(1))\n    .bar",
         ):
             assert expr_stmt_warnings(in_expr_stmt_func(inert_stmt)) == [("nothing", True)], inert_stmt
-        for dropped_stmt in ("g(x)\n    + g(y)", "x.y\n    - 1", "x[0]\n    + x[1]\n    + x[2]", "x |> g\n    + 1", "x + y\n    + 1", "x == y\n    + 1"):
-            assert expr_stmt_warnings(in_expr_stmt_func(dropped_stmt)) == [("dropped", True)], dropped_stmt
-        # (a .name(...) on a line of its own, which only makes a function, is the only line that's wrong)
+        for dropped_stmt in ("g(x)\n    + g(y)", "x.y\n    - y", "x[0]\n    + x[1]\n    + x[2]", "x |> g\n    + y", "x + y\n    + g(x)\n    - 1"):
+            assert expr_stmt_warnings(in_expr_stmt_func(dropped_stmt)) == [("dropped", "prev")], dropped_stmt
+        # (a .name(...) on a line of its own, which only makes a function, or a constant)
         for partial_stmt in (
-            "g(x)\n    .foo()", "x.y  # c\n\n    # d\n    .foo('a', [1])  # e\n    .bar.baz(g(x))[0]", "x |> g\n    .foo", "g(\n        x,\n    )\n    .foo(\n        y,\n    )",
-            "print(x)\n    .foo()", "[g(x)]\n    .foo()", "not x\n    .foo()",
+            "g(x)\n    .foo()", "x.y  # c\n\n    # d\n    .foo('a', 1)  # e\n    .bar.baz(g(x))[0]", "x |> g\n    .foo", "g(\n        x,\n    )\n    .foo(\n        y,\n    )",
+            "print(x)\n    .foo()", "g(x)\n    - 1", "x == y\n    + 1", "[g(x)]\n    .foo()", "not x\n    .foo()",
         ):
             assert expr_stmt_warnings(in_expr_stmt_func(partial_stmt)) == [("nothing", "prev")], partial_stmt
         assert expr_stmt_warnings(in_expr_stmt_func("g(x)\n    .foo(g(y))")) == [("dropped", "prev")]
         # (after a statement that isn't just an expression, but ends with one)
         for assigned in (
-            "x = y", "x: int = y", "x.y = x[0] = [y]", "x += y", "x |>= g", "x ::= y", "return x", "raise x", "assert x, y", "yield x", "g(x); x = y",
+            "x = y", "x: int = y", "x.y = x[0] = [y]", "x += y", "x |>= g", "x ::= y", "assert x, y", "yield x", "g(x); x = y",
             "if x: x = y", "x = [\n        x,\n\n        y,\n    ]", "x = \\\n        y", "x = y  # c\n\n    # + d", "def h(x) = x",
         ):
             assert expr_stmt_warnings(in_expr_stmt_func(assigned + "\n    + g(y)")) == [("dropped", "prev")], assigned
             assert expr_stmt_warnings(in_expr_stmt_func(assigned + "\n    .foo(1, 'a')\n    .bar")) == [("nothing", "prev")], assigned
             assert expr_stmt_warnings(in_expr_stmt_func(assigned + "\n    .foo(g(y))")) == [("dropped", "prev")], assigned
         assert expr_stmt_warnings(in_expr_stmt_func("x = y\n    - y * 2  # c\n    + y\n    - 1")) == [("dropped", "prev")]
+        for left_stmt in ("return x", "raise x"):
+            for unreached in ("- g(y)", "- 1", ".foo(1)", "g(y)", "-1"):
+                assert expr_stmt_warnings(in_expr_stmt_func(left_stmt + "\n    " + unreached)) == [("unreachable", "prev" if " " in unreached or "." in unreached else False)], unreached
         assert expr_stmt_warnings(in_expr_stmt_func("x = y\n    -1")) == [("nothing", "prev")]
         assert expr_stmt_warnings(in_expr_stmt_func("pass\n    .foo(1)")) == [("nothing", False)]
         assert expr_stmt_warnings(in_expr_stmt_func("if y: g(x)\n    .foo()")) == [("nothing", False)]
@@ -9854,7 +9858,7 @@ def f[T](x):
             '"a"', '"""a"""', '"a" + "b" |> g', "...", "None", "pass",
             # (what could do anything else)
             "g(x)", "x |> g", "[g(x)]", "[g(y) for y in x]", "x.y", "x[0]", "x >> y", "x == y", "x + y", "-x", "not x", "x and y", "x if y else x",
-            "1 / 0", "[*x]", "{**x}", "x, g(x)", "x = y", "[x, y] = x", "x: int", "del x", "return x", "raise x",
+            "1 / 0", "[*x]", "{**x}", "x, g(x)", "x = y", "[x, y] = x", "x: int", "del x",
             "x.y = [x]", "x = [y]\n    x = + y", "x = y\n    -y\n    +g(x)", "x = y\n    + y |> g", "x = y\n    (+ g(y))", "g(x)\n    -y", "g(x)\n    +y |> g", "x = y; [x] |> g",
             "g(x)\n    .foo() |> g", "g(x)\n    (.foo())", "x = y\n    .foo() |> g", "g(x)\n    .5 |> g", "print(x)\n    .foo() |> g",
             # (what the line before can't have been meant to go on with)
@@ -9868,6 +9872,7 @@ def f[T](x):
         #  that are used)
         for used_code in (
             "def f(x) =\n    y = x\n    .foo(y)\n", "def f(x, g) =\n    g(x)\n    .foo('a')\n",
+            "def f(x, y, g) =\n    g(x)\n    - y\n", "def f(x, y, g) =\n    g(x)\n    + y\n", "def f(x, y, g) =\n    x.y\n    - 1\n",
             "case def f:\n    case(x) =\n        str(x)\n        .foo()\n    case(x, y) = y\n", "def f(x) =\n    print(x)\n    .foo(x)\n", 'def f(x) =\n    """Docs."""\n    .foo(x)\n',
             "def f(x) =\n    None\n    .foo(x)\n", "def f(x, g) =\n    g(x)\n    (.foo(x))\n",
             "def f(x) = x\n", "def f(x) =\n    x\n", "def f(x) =\n    print(x)\n    -x\n", "def f(x) =\n    y = [x]\n    [y]\n", "def f(x) =\n    y = x\n    + y\n",

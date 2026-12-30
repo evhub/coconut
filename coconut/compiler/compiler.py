@@ -1233,6 +1233,8 @@ class Compiler(Grammar, CompilerSettings):
         self.backport_type_params = False
         # the locations of the lines that check_expr_stmt has found that look like they were meant to go on with the ones before them
         self.continued_line_locs = set()
+        # the lines that check_unreachable has already reported
+        self.unreachable_lns = set()
         self.outer_ln = None
         # (what's known about texts parsed before isn't needed anymore)
         BracketRegions.by_text.clear()
@@ -5720,6 +5722,9 @@ class Compiler(Grammar, CompilerSettings):
             self.continued_lines[continued_lines[0][0]] = continued_lines
             continued_lines.append((ln, line))
 
+    # what a line that looks like it was meant to go on with the one before it starts with
+    continuing_op_regex = lazy_compile_regex(r"[-+][ \t]|\.[^\W\d]", re.U)
+
     def check_unreachable(self, line, indent, ln, terminal_indents):
         """Warn about a statement that comes after a return, raise, break, or continue
         statement at the same indentation level, which can never run. Returns the new terminal_indents.
@@ -5736,8 +5741,14 @@ class Compiler(Grammar, CompilerSettings):
             terminal_indents.discard(indent)
             comment = self.reformat(" ".join(self.comment_marker_regex.findall(line)), ignore_errors=True)
             if not self.noqa_regex.search(comment):
+                self.unreachable_lns.add(self.adjust(ln))
+                op_match = self.continuing_op_regex.match(line, len(indent))
                 self.strict_err_or_warn(
-                    "found unreachable code after a return, raise, break, or continue statement (add '# NOQA' to suppress)",
+                    "found unreachable code after a return, raise, break, or continue statement"
+                    + (
+                        "" if op_match is None else
+                        " (the '" + op_match.group(0)[0] + "' that it starts with doesn't continue the line before it; put parentheses around the whole expression if it's supposed to)"
+                    ) + " (add '# NOQA' to suppress)",
                     line,
                     len(indent),
                     ln=self.adjust(ln),
@@ -10408,9 +10419,9 @@ if TYPE_CHECKING:
         later_stmts = split_top_level(original[loc:line_end], ";")[1:] + [original[line_end:]]
         return not in_block and not self.comment_ref_regex.sub("", "".join(later_stmts)).strip("\n" + default_whitespace_chars + openindent + closeindent)
 
-    def follows_assign_or_return(self, original, loc, or_expr=False):
-        """Determine whether the statement at loc starts right below one in the same block that ends with an expression but
-        isn't just an expression, such as an assignment or a return, or, if or_expr, one that is just an expression."""
+    def follows_expr_end(self, original, loc):
+        """Determine whether the statement at loc starts right below one in the same block that ends with an expression, such as
+        an assignment, a return, or just an expression."""
         line_start = line_bounds(original, loc)[0]
         if strip_line(original[line_start:loc]):
             return False
@@ -10422,7 +10433,7 @@ if TYPE_CHECKING:
             find_top_level_assign(prev_stmt) != -1
             or self.ends_with_expr_regex.match(prev_stmt) is not None
             or self.coconut_augassign_regex.search(prev_stmt) is not None
-            or or_expr and self.not_expr_regex.match(prev_stmt) is None
+            or prev_stmt and self.not_expr_regex.match(prev_stmt) is None
         )
 
     def is_attr_partial(self, source):
@@ -10431,8 +10442,7 @@ if TYPE_CHECKING:
 
     def check_expr_stmt(self, original, loc, stmt):
         """Check for a statement at loc that's just an expression, with the given compiled code, whose value is thrown away even
-        though it can't do anything else, or even though the next line looks like it was meant to be part of the expression or
-        it looks like it was meant to be part of the statement before it. Returns an error to return if there is one, otherwise
+        though it can't do anything else, or even though it looks like it was meant to be part of the statement before it. Returns an error to return if there is one, otherwise
         None."""
         # (xonsh runs some of these as commands)
         if self.parsing_xonsh:
@@ -10463,32 +10473,28 @@ if TYPE_CHECKING:
             if kind is not None and self.expr_stmt_is_wanted(original, loc, kind):
                 return None
 
-        # (with a space after it, a + or - can't have been meant as a sign, as the one in 'print(x)' and then '-x' could be, while
-        #  a .name(...) after 'print(x)' could be a function that's returned)
+        # (only the lines that are thrown away are wrong, so 'g(x)' with '- y' below it is fine if that's what the function returns;
+        #  with a space after it, a + or - can't have been meant as a sign, as the one in 'print(x)' and then '-x' could be, and if
+        #  what it compiles to doesn't start with the + or - too, it passes the result to something, as in '+ x |> print')
+        continues_prev = (is_partial or source.startswith(("+", "-")) and not source.startswith("->")) and (
+            kind is not None
+            or (is_partial or source[1:2].isspace() and stmt.startswith(source[0])) and not self.expr_stmt_is_wanted(original, loc, "expression")
+        ) and self.follows_expr_end(original, loc)
+        # (the lines that go on after the first one don't need another warning)
         already_found = loc in self.continued_line_locs
-        if continued and (
-            len(stmts) > 1
-            or kind is None and (not (already_found or continued.group("space")) or find_top_level_assign(source) != -1)
-        ):
+        if len(stmts) > 1 or kind is None and (not (already_found or continues_prev) or find_top_level_assign(source) != -1):
             continued = None
         if continued:
             self.continued_line_locs.add(continued.start("op"))
-        # (the lines that go on after the first one don't need another warning)
-        if already_found:
+        if already_found or self.unreachable_lns and self.adjust(lineno(loc, original)) in self.unreachable_lns:
             return None
-        # (if what it compiles to doesn't start with the + or - too, it passes the result to something, as in '+ x |> print')
-        continues_prev = (is_partial or source.startswith(("+", "-")) and not source.startswith("->")) and (
-            kind is not None
-            or is_partial and not self.expr_stmt_is_wanted(original, loc, "expression")
-            or source[1:2].isspace() and stmt.startswith(source[0]) and not self.expr_stmt_is_wanted(original, loc, "expression")
-        ) and self.follows_assign_or_return(original, loc, or_expr=is_partial)
 
         if kind is not None:
             msg = "this statement does nothing, since it's just an expression whose value is thrown away"
             if is_type_expr:
                 msg += " (to define a type alias, use 'type <name> = <type>')"
             hint = " (the '{op}' that {line} starts with doesn't continue {continues}; put parentheses around the whole expression if it's supposed to)"
-        elif continued or continues_prev:
+        elif continues_prev:
             msg = "the value of this expression is thrown away"
             hint = ", since the '{op}' that {line} starts with doesn't continue {continues} (put parentheses around the whole expression if it's supposed to)"
         else:
