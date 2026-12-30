@@ -15476,7 +15476,7 @@ def test_formatter() -> bool:
         ("def f((|x,*xs|), y=(|)) = (| *xs |)$[0]\n", "def f((| x, *xs |), y=(|)) = (| *xs |)$[0]\n"),
         # (pipelines with two or more pipes get each step on its own line)
         ("xs|>map$(.+1)|>list\n", "(\n    xs\n    |> map$(.+1)\n    |> list\n)\n"),
-        ("def f(xs) = xs|>map$(x=>x+1)|>list  # comment\n", "def f(xs) = (\n    xs\n    |> map$(.+1)\n    |> list\n)  # comment\n"),
+        ("def f(xs) = xs|>map$(x=>x*x)|>list  # comment\n", "def f(xs) = (\n    xs\n    |> map$(x => x * x)\n    |> list\n)  # comment\n"),
         ("class A:\n    def f(self, xs):\n        return (xs |> g |> h)\n", "class A:\n    def f(self, xs):\n        return (\n            xs\n            |> g\n            |> h\n        )\n"),
         ("print(xs |> g |> h)\n", "print(\n    xs\n    |> g\n    |> h\n)\n"),
         ("y = a \u21a6 b \u21a6 c\n", "y = (\n    a\n    \u21a6 b\n    \u21a6 c\n)\n"),
@@ -15731,6 +15731,7 @@ def test_formatter() -> bool:
             # (lambdas given to built-ins become operator sections, implicit partials, or what they call)
             ("def f(xs) = map(x => x + 1, xs)\n", "def f(xs) = map((.+1), xs)\n"),
             ("def f(xs) = xs |> map$(x => 2 * x)\n", "def f(xs) = xs |> map$(2*.)\n"),
+            ("def f(xs) = xs|>map$(x=>x+1)|>list  # comment\n", "def f(xs) = (\n    xs\n    |> map$(.+1)\n    |> list\n)  # comment\n"),
             ("def f(xs, n) = xs |> filter$(x => x not in n)\n", "def f(xs, n) = xs |> filter$(. not in n)\n"),
             ("def f(xs) = sorted(xs, key=x => x.name)\n", "def f(xs) = sorted(xs, key=.name)\n"),
             ("def f(xs, n) = xs |> (x => x.f(n)[1:])\n", "def f(xs, n) = xs |> .f(n)[1:]\n"),
