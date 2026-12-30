@@ -3526,6 +3526,8 @@ def test_folding_ranges(project):
 SELECTIONS = [
     ("total = scale * area(sh|ape, by=2) + 1", ["shape", "shape, by=2", "(shape, by=2)", "area(shape, by=2)", "scale * area(shape, by=2)", "scale * area(shape, by=2) + 1"]),
     ("xs |> map$(f|n) |> list", ["fn", "(fn)", "map$(fn)"]),
+    # (pipes bind more tightly than comparisons and and)
+    ("x and y| |> f == 1", ["y", "y |> f", "y |> f == 1", "x and y |> f == 1"]),
     ("return [x.na|me for x in xs if x]", ["name", "x.name", "x.name for x in xs if x", "[x.name for x in xs if x]"]),
     ("print('it is | big', y)", ["it is  big", "'it is  big'", "'it is  big', y", "('it is  big', y)"]),
     ("x = 1  # so|me words", ["some", "some words", "# some words"]),
@@ -3542,7 +3544,7 @@ def test_selection_ranges(project):
     try:
         assert client.init_result["capabilities"]["selectionRangeProvider"]
         for i, (text, expected) in enumerate(SELECTIONS):
-            before, after = text.split("|", 1) if "xs |>" not in text else ("xs |> map$(f", "n) |> list")
+            before, after = re.split(r"\|(?!>)", text, maxsplit=1)
             text = before + after
             uri = client.open(os.path.join(project, "selected{i}.coco".format(i=i)), text)
             lines = before.split("\n")

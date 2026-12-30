@@ -20,6 +20,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import re
+from collections import OrderedDict
 
 from coconut.lsp.scopes import CUSTOM_OP, GROUP, KEYWORDS, NAME, NUMBER, OP, STRING, is_import_statement, last_line
 from coconut.lsp.semantic import changed_lines
@@ -141,6 +142,27 @@ def merged_folds(old_text, old_folds, new_text, new_folds):
 # SELECTION:
 # -----------------------------------------------------------------------------------------------------------------------
 
+# the operators at each precedence, from the ones that bind the most loosely up (other than infix calls and custom operators)
+OPERATOR_LEVELS = OrderedDict((
+    ("or", ("or",)),
+    ("and", ("and",)),
+    ("not", ("not",)),
+    ("compare", ("==", "!=", "<", ">", "<=", ">=", "\u2260", "\u2264", "\u2265", "\u2261", "is", "in", "matches")),
+    ("pipe", ("|>", "|*>", "|**>", "|?>", "|?*>", "|?**>", "<|", "<*|", "<**|", "<?|", "<*?|", "<**?|")),
+    ("compose", ("..>", "<..", "..*>", "<*..", "..**>", "<**..", "..?>", "<?..", "..?*>", "<*?..", "..?**>", "<**?..", "\u2218>", "<\u2218")),
+    ("coalesce", ("??",)),
+    ("infix", ("`",)),
+    ("dots", ("..", "\u2218")),
+    ("chain", ("::",)),
+    ("|", ("|",)),
+    ("^", ("^",)),
+    ("&", ("&",)),
+    ("shift", ("<<", ">>")),
+    ("sum", ("+", "-")),
+    ("product", ("*", "/", "//", "%", "@", "\u00d7")),
+    ("power", ("**",)),
+))
+
 # the keywords and operators that expressions are split at to find what's selected next, from what's split at first to what's split at last
 _SEPARATORS = (
     ("return", "yield", "raise", "assert", "del", "while", "with", "elif", "except", "global", "nonlocal"),
@@ -149,23 +171,7 @@ _SEPARATORS = (
     ("=>", "\u21d2", "->", "\u2192"),
     ("for", "async"),
     ("if", "else", "in", "as", "from", "import"),
-    ("|>", "|*>", "|**>", "|?>", "|?*>", "|?**>", "<|", "<*|", "<**|", "<?|", "<*?|", "<**?|"),
-    ("..>", "<..", "..", "..*>", "<*..", "..**>", "<**..", "..?>", "<?..", "\u2218", "\u2218>", "<\u2218"),
-    ("??",),
-    ("`",),
-    ("or",),
-    ("and",),
-    ("not", "is", "matches"),
-    ("==", "!=", "<", ">", "<=", ">=", "\u2260", "\u2264", "\u2265", "\u2261"),
-    (),  # (custom operators)
-    ("::",),
-    ("|",),
-    ("^",),
-    ("&",),
-    ("<<", ">>"),
-    ("+", "-"),
-    ("*", "/", "//", "%", "@", "\u00d7"),
-    ("**",),
+) + sum(((texts, ()) if name == "infix" else (texts,) for name, texts in OPERATOR_LEVELS.items()), ()) + (  # (with () for custom operators)
     ("await",),
 )
 # (outside of any brackets, assignments are split before commas)
