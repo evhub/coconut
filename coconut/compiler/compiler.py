@@ -534,6 +534,7 @@ from coconut.compiler.scoping import (
     names_in_target,
     separate_case_names,
 )
+from coconut.compiler.eager_calls import convert_eager_calls
 from coconut.compiler.expression_lines import (
     SourceStatement,
     get_indent_width,
@@ -1142,6 +1143,7 @@ class Compiler(Grammar, CompilerSettings):
     postprocs = reformatprocs[:2] + [
         lambda self: self.class_temp_vars_proc,
         lambda self: self.narrowing_assert_proc,
+        lambda self: self.eager_calls_proc,
         lambda self: self.nested_calls_proc,
     ] + reformatprocs[2:-2] + [
         lambda self: self.exc_group_proc,
@@ -8775,6 +8777,27 @@ if TYPE_CHECKING:
 
     leading_indent_regex = lazy_compile_regex("[" + openindent + closeindent + r"\s]*")
     comments_at_end_regex = lazy_compile_regex(r"(?:\s*#\d+" + unwrapper + r")+\s*\Z")
+
+    def is_never_rebound_builtin(self, name):
+        """Whether, once everything has been parsed, nothing in this code or the interpreter's earlier input could have defined the
+        given name of a built-in as something else."""
+        return not (
+            self.is_shadowed_builtin(name)
+            or name in self.global_names
+            or name in self.passthrough_names
+            or name in self.earlier_names["assigned"]
+            or self.earlier_names["unknown"] and self.interpreter_names is None
+            or self.shadowing_star_import_locs
+            or self.globals_modified
+        )
+
+    def eager_calls_proc(self, inputstring, **kwargs):
+        """Turn calls that use up a map, filter, or generator expression right away into comprehensions (see
+        coconut/compiler/eager_calls.py)."""
+        # (inner code, like the expressions of f-strings, is processed before everything has been parsed)
+        if self.outer_ln is not None:
+            return inputstring
+        return convert_eager_calls(self, inputstring)
 
     def nested_calls_proc(self, inputstring, **kwargs):
         """Show type checkers what they can check in a reasonable amount of time where there are nested calls (see

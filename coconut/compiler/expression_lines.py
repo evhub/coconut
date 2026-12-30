@@ -40,6 +40,7 @@ from coconut.constants import (
     unwrapper,
     early_passthrough_wrapper,
     reserved_prefix,
+    comp_var_prefix,
 )
 from coconut.compiler.util import lazy_compile_regex
 
@@ -67,6 +68,8 @@ token_regex = lazy_compile_regex(
     ),
     re.VERBOSE | re.U,
 )
+
+comp_var_regex = lazy_compile_regex(re.escape(comp_var_prefix) + r"(?:\d+_)?(\w+)\Z", re.U)
 
 # keywords that start an expression
 prefix_keywords = frozenset(("lambda", "not", "await", "yield"))
@@ -169,7 +172,12 @@ class Tokens(object):
         elif group == "number":
             kind = weak_kind
         else:
-            kind = generated_kind
+            comp_var = comp_var_regex.match(text)
+            if comp_var is None:
+                kind = generated_kind
+            else:
+                text, = comp_var.groups()
+                kind = weak_kind if text in weak_names else name_kind
         self.texts.append(text)
         self.kinds.append(kind)
         self.starts.append(match.start())
