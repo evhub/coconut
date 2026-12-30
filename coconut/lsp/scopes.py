@@ -28,6 +28,7 @@ from coconut.root import *  # NOQA
 
 import re
 import sys
+from collections import OrderedDict
 
 # -----------------------------------------------------------------------------------------------------------------------
 # TOKENS:
@@ -120,6 +121,30 @@ _new_statement_regex = re.compile(
 )
 
 _CLOSERS = {"(": ")", "[": "]", "{": "}"}
+
+# the operators at each precedence, from the ones that bind the most loosely up (other than infix calls and custom operators)
+OPERATOR_LEVELS = OrderedDict((
+    ("or", ("or",)),
+    ("and", ("and",)),
+    ("not", ("not",)),
+    ("compare", ("==", "!=", "<", ">", "<=", ">=", "\u2260", "\u2264", "\u2265", "\u2261", "is", "in", "matches")),
+    ("pipe", ("|>", "|*>", "|**>", "|?>", "|?*>", "|?**>", "<|", "<*|", "<**|", "<?|", "<*?|", "<**?|")),
+    ("compose", ("..>", "<..", "..*>", "<*..", "..**>", "<**..", "..?>", "<?..", "..?*>", "<*?..", "..?**>", "<**?..", "\u2218>", "<\u2218")),
+    ("coalesce", ("??",)),
+    ("infix", ("`",)),
+    ("dots", ("..", "\u2218")),
+    ("chain", ("::",)),
+    ("|", ("|",)),
+    ("^", ("^",)),
+    ("&", ("&",)),
+    ("shift", ("<<", ">>")),
+    ("sum", ("+", "-")),
+    ("product", ("*", "/", "//", "%", "@", "\u00d7")),
+    ("power", ("**",)),
+))
+
+# the keywords that start statements that go on with the one before them
+CONTINUATIONS = ("elif", "else", "except", "finally")
 
 
 class Token(object):
@@ -653,6 +678,20 @@ def flatten(items):
         if item.items:
             found += flatten(item.items)
     return found
+
+
+def start_of(items):
+    return items[0].line, items[0].col
+
+
+def end_of(items):
+    return max(item.end_position() for item in items)
+
+
+def end_of_statement(statement):
+    while statement.children:
+        statement = statement.children[-1]
+    return end_of(statement.items)
 
 
 def header_end(items, start, texts=(":",)):

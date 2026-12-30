@@ -28,10 +28,10 @@ import re
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 
-from coconut.lsp.folding import _CONTINUATIONS, OPERATOR_LEVELS, end_of, end_of_statement, start_of
 from coconut.lsp.scopes import (
     ARROWS,
     BIND,
+    CONTINUATIONS,
     CUSTOM_OP,
     DEF,
     GROUP,
@@ -40,6 +40,7 @@ from coconut.lsp.scopes import (
     NAME,
     NUMBER,
     OP,
+    OPERATOR_LEVELS,
     PARAM,
     REF,
     STRING,
@@ -48,6 +49,8 @@ from coconut.lsp.scopes import (
     VARIABLE,
     FileScopes,
     Token,
+    end_of,
+    end_of_statement,
     find_assignments,
     find_name,
     find_op,
@@ -56,6 +59,7 @@ from coconut.lsp.scopes import (
     is_matches_section,
     is_update_section,
     is_value_end,
+    start_of,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -1473,7 +1477,7 @@ class Refactorer(object):
     def function_edit(self, path, code):
         """An edit that adds a function to the module, before the statement that a path leads to is run."""
         siblings, i = path[0]
-        while i and (siblings[i].items[0].is_name(*_CONTINUATIONS) or siblings[i - 1].items[0].is_op("@") or FileScopes.is_where(siblings[i])):
+        while i and (siblings[i].items[0].is_name(*CONTINUATIONS) or siblings[i - 1].items[0].is_op("@") or FileScopes.is_where(siblings[i])):
             i -= 1
         line, col = self.span(siblings[i].items)[0]
         check(not self.lines[line][:col].strip())
@@ -1585,9 +1589,9 @@ class Refactorer(object):
         # (what a where block assigns is used by the statement above it)
         check(not self.is_in_where(path))
         # (what's in a match block or a case def are its cases)
-        check(not selected[0].items[0].is_name(*_CONTINUATIONS) and not FileScopes.has_cases(siblings) and not self.is_old_case(path) and (len(path) < 2 or not self.is_case_def(path[-2])))
+        check(not selected[0].items[0].is_name(*CONTINUATIONS) and not FileScopes.has_cases(siblings) and not self.is_old_case(path) and (len(path) < 2 or not self.is_case_def(path[-2])))
         following = siblings[last + 1] if last + 1 < len(siblings) else None
-        check(following is None or not following.items[0].is_name(*_CONTINUATIONS) and not FileScopes.is_where(following))
+        check(following is None or not following.items[0].is_name(*CONTINUATIONS) and not FileScopes.is_where(following))
         returns = self.check_can_move(selected)
         # (the last statement of an assignment function is what it returns)
         is_value = self.is_value_of_function(path[:-1] + [(siblings, last)])

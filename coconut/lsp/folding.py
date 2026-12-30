@@ -20,9 +20,23 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import re
-from collections import OrderedDict
 
-from coconut.lsp.scopes import CUSTOM_OP, GROUP, KEYWORDS, NAME, NUMBER, OP, STRING, is_import_statement, last_line
+from coconut.lsp.scopes import (
+    CONTINUATIONS,
+    CUSTOM_OP,
+    GROUP,
+    KEYWORDS,
+    NAME,
+    NUMBER,
+    OP,
+    OPERATOR_LEVELS,
+    STRING,
+    end_of,
+    end_of_statement,
+    is_import_statement,
+    last_line,
+    start_of,
+)
 from coconut.lsp.semantic import changed_lines
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -142,27 +156,6 @@ def merged_folds(old_text, old_folds, new_text, new_folds):
 # SELECTION:
 # -----------------------------------------------------------------------------------------------------------------------
 
-# the operators at each precedence, from the ones that bind the most loosely up (other than infix calls and custom operators)
-OPERATOR_LEVELS = OrderedDict((
-    ("or", ("or",)),
-    ("and", ("and",)),
-    ("not", ("not",)),
-    ("compare", ("==", "!=", "<", ">", "<=", ">=", "\u2260", "\u2264", "\u2265", "\u2261", "is", "in", "matches")),
-    ("pipe", ("|>", "|*>", "|**>", "|?>", "|?*>", "|?**>", "<|", "<*|", "<**|", "<?|", "<*?|", "<**?|")),
-    ("compose", ("..>", "<..", "..*>", "<*..", "..**>", "<**..", "..?>", "<?..", "..?*>", "<*?..", "..?**>", "<**?..", "\u2218>", "<\u2218")),
-    ("coalesce", ("??",)),
-    ("infix", ("`",)),
-    ("dots", ("..", "\u2218")),
-    ("chain", ("::",)),
-    ("|", ("|",)),
-    ("^", ("^",)),
-    ("&", ("&",)),
-    ("shift", ("<<", ">>")),
-    ("sum", ("+", "-")),
-    ("product", ("*", "/", "//", "%", "@", "\u00d7")),
-    ("power", ("**",)),
-))
-
 # the keywords and operators that expressions are split at to find what's selected next, from what's split at first to what's split at last
 _SEPARATORS = (
     ("return", "yield", "raise", "assert", "del", "while", "with", "elif", "except", "global", "nonlocal"),
@@ -177,7 +170,6 @@ _SEPARATORS = (
 # (outside of any brackets, assignments are split before commas)
 _STATEMENT_SEPARATORS = _SEPARATORS[:1] + (_SEPARATORS[2], _SEPARATORS[1]) + _SEPARATORS[3:]
 _SOFT_STATEMENTS = ("match", "case", "data", "type", "union", "addpattern", "lazy", "print")
-_CONTINUATIONS = ("elif", "else", "except", "finally")
 
 
 def is_separator(item, texts):
@@ -204,20 +196,6 @@ def is_value(item):
     return item.kind in (GROUP, STRING, NUMBER) or item.kind == NAME and (item.escaped or item.text not in KEYWORDS) or item.is_op("?")
 
 
-def start_of(items):
-    return items[0].line, items[0].col
-
-
-def end_of(items):
-    return max(item.end_position() for item in items)
-
-
-def end_of_statement(statement):
-    while statement.children:
-        statement = statement.children[-1]
-    return end_of(statement.items)
-
-
 def select_statements(statements, position, add):
     """Add the ranges of the statements around a position."""
     for i, statement in enumerate(statements):
@@ -226,9 +204,9 @@ def select_statements(statements, position, add):
             continue
         # everything in the same if or try statement, and the decorators of a definition
         first = last = i
-        while first and statements[first].items[0].is_name(*_CONTINUATIONS):
+        while first and statements[first].items[0].is_name(*CONTINUATIONS):
             first -= 1
-        while last + 1 < len(statements) and statements[last + 1].items[0].is_name(*_CONTINUATIONS):
+        while last + 1 < len(statements) and statements[last + 1].items[0].is_name(*CONTINUATIONS):
             last += 1
         while first and statements[first - 1].items[0].is_op("@"):
             first -= 1
