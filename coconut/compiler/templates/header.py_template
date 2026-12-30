@@ -628,7 +628,7 @@ class _coconut_baseclass{object}:
             return None
         parts = (reduced[0],) + _coconut.tuple(reduced[1])
         for ind, part in _coconut.enumerate(parts):
-            if _coconut_type(part) is {_coconut_}reiterable and (part is _coconut.getattr(self, "iter", None) or _coconut.any(part is it for it in _coconut.getattr(self, "iters", ()))):{COMMENT.which_copying_this_puts_in_place_of_what_it_was_given}
+            if part.__class__ is {_coconut_}reiterable and (part is _coconut.getattr(self, "iter", None) or _coconut.any(part is it for it in _coconut.getattr(self, "iters", ()))):{COMMENT.which_copying_this_puts_in_place_of_what_it_was_given}
                 parts = parts[:ind] + (part.iter,) + parts[ind + 1:]
         if _coconut.len(reduced) > 2:
             state = reduced[2]
@@ -2213,10 +2213,11 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
             if levels == 0:
                 return iterable
         if cls is {_coconut_}flatten:{COMMENT.faster_which_matters_since_this_runs_for_every_chain}
-            try:
-                _coconut_type(iterable).__iter__
-            except _coconut.AttributeError:
-                _coconut_check_iterable(cls, iterable)
+            if iterable.__class__ is not {_coconut_}reiterable:
+                try:
+                    _coconut_type(iterable).__iter__
+                except _coconut.AttributeError:
+                    _coconut_check_iterable(cls, iterable)
             self = _coconut.object.__new__(cls)
             self.iter = iterable
         else:
@@ -2317,7 +2318,9 @@ class cartesian_product(_coconut_baseclass):
                 grids = xp.meshgrid(*[xp.astype(a, dtype) for a in iterables], indexing="ij")
                 return xp.reshape(xp.stack(grids, axis=-1), (-1, _coconut.len(iterables)))
             for it in iterables:
-                if not _coconut.hasattr(_coconut_type(it), "__iter__"):
+                try:
+                    _coconut_type(it).__iter__
+                except _coconut.AttributeError:
                     _coconut_check_iterable(cls, it)
         self = _coconut.super({_coconut_}cartesian_product, cls).__new__(cls)
         self.iters = iterables
