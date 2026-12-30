@@ -573,11 +573,17 @@ def format_list(extracted_list):
     return add_coconut_source_lines(original_functions["format_list"](extracted_list))
 
 
-def format_exception_only(self, *args, **kwargs):
+def format_traceback_exception_only(self, *args, **kwargs):
     """TracebackException.format_exception_only that calls statement lambdas what Python calls lambdas, as in the TypeError for calling
     one with the wrong arguments."""
-    for line in original_functions["format_exception_only"](self, *args, **kwargs):
+    for line in original_functions["format_traceback_exception_only"](self, *args, **kwargs):
         yield lambda_name_regex.sub("<lambda>", line)
+
+
+def format_exception_only(*args, **kwargs):
+    """The same for traceback.format_exception_only on Python 2, which doesn't have TracebackException."""
+    lines = original_functions["format_exception_only"](*args, **kwargs)
+    return [to_native(lambda_name_regex.sub("<lambda>", to_text(line))) if lambda_name_regex.search(to_text(line)) else line for line in lines]
 
 
 def print_tb(tb, limit=None, file=None):
@@ -673,10 +679,12 @@ def use_coconut_tracebacks(on=True):
             traceback.format_list = format_list
             original_functions["print_tb"] = traceback.print_tb
             traceback.print_tb = print_tb
+            original_functions["format_exception_only"] = traceback.format_exception_only
+            traceback.format_exception_only = format_exception_only
         TracebackException = getattr(traceback, "TracebackException", None)
         if TracebackException is not None:
-            original_functions["format_exception_only"] = TracebackException.format_exception_only
-            TracebackException.format_exception_only = format_exception_only
+            original_functions["format_traceback_exception_only"] = TracebackException.format_exception_only
+            TracebackException.format_exception_only = format_traceback_exception_only
         # (Python's own sys.excepthook and threading.excepthook only use the traceback module on Python 3.13+,
         #  so we replace them below that, unless something else has replaced them already)
         if sys.version_info < (3, 13) and sys.excepthook is sys.__excepthook__:
@@ -715,8 +723,8 @@ def use_coconut_tracebacks(on=True):
                     warnings.formatwarning = func
             elif name in ("format_frame_summary", "format"):
                 setattr(StackSummary, name, func)
-            elif name == "format_exception_only":
-                if traceback.TracebackException.format_exception_only is format_exception_only:
+            elif name == "format_traceback_exception_only":
+                if traceback.TracebackException.format_exception_only is format_traceback_exception_only:
                     traceback.TracebackException.format_exception_only = func
             else:
                 setattr(traceback, name, func)

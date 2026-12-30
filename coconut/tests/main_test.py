@@ -6548,7 +6548,7 @@ for i in range(20):
                 assert retcode == 1, hidden_traceback
                 for not_shown in ("in __call__", "in tail_call_optimized_func", "in __iter__", "_coconut_lambda_"):
                     assert not_shown not in hidden_traceback, hidden_traceback
-                assert "TypeError: <lambda>() " in hidden_traceback or PY2, hidden_traceback
+                assert "TypeError: <lambda>() " in hidden_traceback, hidden_traceback
                 assert hidden_traceback.count("  [Functions that had already made a tail call aren't shown here; compile with --no-tco to show them]\n") == 1, hidden_traceback
                 if not args:
                     assert "raise _coconut_FunctionMatchError" not in hidden_traceback, hidden_traceback

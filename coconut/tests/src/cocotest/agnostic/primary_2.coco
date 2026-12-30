@@ -1773,7 +1773,13 @@ def error_messages_test() -> bool:
     class FailsToIterate:
         def __iter__(self):
             raise TypeError("failed to iterate")
-    assert_raises(=> fmap(abs, FailsToIterate()), TypeError, err_has="failed to iterate")  # type: ignore
+    try:
+        fmap(abs, FailsToIterate()) |> list  # type: ignore
+    except TypeError as err:
+        # (Python 2's and PyPy's own map replaces the error, so we can't check what it says)
+        assert "fmap doesn't support" not in str(err)
+    else:
+        assert False
 
     # reversed's error doesn't come from another one
     try:
