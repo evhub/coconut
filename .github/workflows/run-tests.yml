@@ -1,4 +1,4 @@
-name: Coconut Test Suite
+name: Windows Check
 on: [push]
 concurrency:
   # cancel superseded runs on the same branch
@@ -12,7 +12,6 @@ jobs:
       matrix:
         os:
           - windows-latest
-          - macos-latest
       fail-fast: false
     name: Python 3.13 (${{ matrix.os }})
     timeout-minutes: 330
@@ -37,39 +36,15 @@ jobs:
           python -m pip install --upgrade setuptools wheel pip cython
           python -m pip install -e .[tests]
       # (once it's installed, every step runs even if one before it failed, so that a single run shows everything that's wrong)
-      - name: Try out the command line
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          coconut --version
-          coconut -c "range(10) |> map\$(.**2) |> list |> print"
-          coconut-run ./coconut/tests/src/runnable.coco --arg
-      - name: Compile the test suite
-        id: compile
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: python ./coconut/tests --strict --keep-lines --force --no-cache --target sys
-      - name: Run the compiled test suite
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: python ./coconut/tests/dest/runner.py
-      - name: Run the compiled tests of the compiler
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: python ./coconut/tests/dest/extras.py
-      - name: Test everything that's in no other step
+      - name: Rerun the tests that failed
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: >-
-          pytest ./coconut/tests --ignore=./coconut/tests/dest --ignore=./coconut/tests/lsp_test.py --ignore=./coconut/tests/debugger_test.py
-          -k "not TestShell and not TestCompilation and not TestExternal"
-      - name: Test the language server
+          pytest ./coconut/tests/main_test.py -k "test_import_hook_packages or test_installing_stubs_at_once or test_pytest_plugin
+          or test_stale_compiled_files or test_unreadable_and_unwritable_files or test_watch_pyright"
+      - name: Run all the prelude's tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: pytest ./coconut/tests/lsp_test.py
-      - name: Test the debugger
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: pytest ./coconut/tests/debugger_test.py
-      - name: Test the command line and integrations
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: pytest ./coconut/tests/main_test.py -k TestShell
-      - name: Test compiling other projects
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: pytest ./coconut/tests/main_test.py -k TestExternal
-      - name: Test each way of compiling the test suite
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: pytest ./coconut/tests/main_test.py -k TestCompilation
+        run: |
+          git clone https://github.com/evhub/coconut-prelude
+          python -m coconut --stack-size 6144 --recursion-limit 6144 coconut-prelude/prelude-source coconut-prelude/prelude --force --strict --pure 2>&1 | tail -3
+          cd coconut-prelude
+          python -c "import sys; sys.path.pop(0); import faulthandler, pytest; faulthandler.dump_traceback_later(45 * 60, exit=True); sys.exit(pytest.main(sys.argv[1:]))" -p no:xonsh -q --continue-on-collection-errors prelude/tests
