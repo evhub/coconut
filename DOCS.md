@@ -349,7 +349,7 @@ As with `python`, the directory of the file being run (or the directory being ru
 
 On Python 3.4+, `coconut-run` will use a `__coconut_cache__` directory to cache the compiled Python (or [your own cache directory](#automatic-compilation) if it can't write there). Note that `__coconut_cache__` will always be removed from `__file__`. On Python 3.7+, `coconut-run` and `coconut --run` also cache the bytecode of the compiled Python they run (in a `__pycache__` directory, as Python does for the modules it imports, unless writing bytecode is disabled, e.g. with `PYTHONDONTWRITEBYTECODE`), so that a file that hasn't changed since it was last run doesn't need to be compiled again at all.
 
-Tracebacks from code that Coconut runs without writing it to a file still show each line of the compiled Python that raised, as they would if the compiled Python had been written to a file. That includes a source file run with `--run --no-write`, code passed with `-c` or piped in, and code entered at the interpreter, whose lines are shown under the filenames `<compiled from <source>>`, `<coconut -c>`, `<stdin>`, and `<coconut-input-N>`, respectively. Unless `--no-line-numbers` is passed, each of those lines ends in a `#N (line in Coconut source)` comment giving the line in the Coconut source that it came from, and, as for all [compiled Coconut code](#tracebacks), that line of the Coconut source is shown under it. For code passed with `-c`, piped in, or entered at the interpreter, if the two lines are the same (other than spaces), or the compiled one only raises a `MatchError`, only the line and its number in the Coconut source are shown, as Python would. As with `python -c`, an uncaught exception in code passed with `-c` or piped in also makes Coconut's exit status 1 (after running the interpreter, if `--interact` is passed).
+Tracebacks from code that Coconut runs without writing it to a file still show each line of the compiled Python that raised, as they would if the compiled Python had been written to a file. That includes a source file run with `--run --no-write`, code passed with `-c` or piped in, and code entered at the interpreter, whose lines are shown under the filenames `<compiled from <source>>`, `<coconut -c>`, `<stdin>`, and `<coconut-input-N>`, respectively. As for all [compiled Coconut code](#tracebacks), unless `--no-line-numbers` is passed, the line of the Coconut source that each of those lines came from is shown under it. For code passed with `-c`, piped in, or entered at the interpreter, if the two lines are the same (other than spaces), or the compiled one only raises a `MatchError`, only the line and its number in the Coconut source are shown, as Python would. As with `python -c`, an uncaught exception in code passed with `-c` or piped in also makes Coconut's exit status 1 (after running the interpreter, if `--interact` is passed).
 
 #### Syntax Errors
 
@@ -374,11 +374,11 @@ Whenever [`coconut.api`](#coconut-api) has been imported, which includes running
 ```
 Traceback (most recent call last):
   File "/path/to/demo.py", line 4488, in <module>
-    (print)((list)((starmap)(safe_div, pairs)))  #5 (line in Coconut source)
+    (print)((list)((starmap)(safe_div, pairs)))
     compiled from "/path/to/demo.coco", line 5:
       pairs |> starmap$(safe_div) |> list |> print
   File "/path/to/demo.py", line 4483, in safe_div
-    return a / b  #1 (line in Coconut source)
+    return a / b
     compiled from "/path/to/demo.coco", line 1:
       def safe_div(a, b) = a / b
 ZeroDivisionError: division by zero
@@ -396,7 +396,7 @@ When a statement spans multiple lines of Coconut code, its compiled code is spli
 then the first frame would be the `|> list`, since going through the `starmap` is what called `safe_div`:
 ```
   File "/path/to/demo.py", line 4490, in <module>
-    (list)(  #8 (line in Coconut source)
+    (list)(
     compiled from "/path/to/demo.coco", line 8:
       |> list
 ```
@@ -412,12 +412,12 @@ As with Python's own built-ins, the functions that Coconut's built-ins and opera
 Warnings issued by compiled Coconut code show where in the Coconut source they came from the same way, e.g.:
 ```
 /path/to/demo.py:4920: UserWarning: careful
-  warnings.warn("careful")  #3 (line in Coconut source)
+  warnings.warn("careful")
     compiled from "/path/to/demo.coco", line 3:
       warnings.warn("careful")
 ```
 
-To find where each line came from, Coconut uses the `#N (line in Coconut source)` comments that it adds to compiled code unless `--no-line-numbers` is passed, along with the path to the Coconut source that the header of each compiled file gives. That path is relative to the compiled file, so it still works if the Coconut source and the compiled code are moved together. If the Coconut source can't be found, the line from the comment that `--keep-lines` adds is shown instead, if there is one.
+To find where each line came from, Coconut uses the `#N (line in Coconut source)` comments that it adds to compiled code unless `--no-line-numbers` is passed, along with the path to the Coconut source that the header of each compiled file gives. That path is relative to the compiled file, so it still works if the Coconut source and the compiled code are moved together. If the Coconut source can't be found, the line from the comment that `--keep-lines` adds is shown instead, if there is one. Those comments aren't shown in the traceback themselves, since they'd only repeat what's under them, except for one that `--keep-lines` added with a line that isn't what's there in the Coconut source now (e.g. since the source was changed after compiling it).
 
 Below Python 3.13, where Python's own `sys.excepthook` and `threading.excepthook` don't use the `traceback` module, importing `coconut.api` also replaces them, unless something else already has. To turn all of this off, call [`coconut.api.use_coconut_tracebacks(False)`](#use_coconut_tracebacks).
 

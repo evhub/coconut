@@ -71,6 +71,7 @@ from coconut.tracebacks import (
     has_code_without_line_numbers,
     compile_coconut_source,
     coconut_source_lines_for,
+    without_repeated_comment,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -1181,7 +1182,8 @@ class CoconutPdb(pdb.Pdb, object):
         """Format an entry of the stack, showing the Coconut source for compiled code that wasn't run by us."""
         frame, ln = args[0]
         entry = generated_lambda_regex.sub(py_str("<lambda>"), super(CoconutPdb, self).format_stack_entry(*args, **kwargs))
-        return entry + (to_native("\n") + coconut_source_lines_for(frame.f_code.co_filename, ln)).rstrip()
+        filename = frame.f_code.co_filename
+        return to_native(without_repeated_comment(to_text(entry), filename, ln)) + (to_native("\n") + coconut_source_lines_for(filename, ln)).rstrip()
 
     # STEPPING:
 

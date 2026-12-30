@@ -6513,7 +6513,7 @@ for i in range(20):
                     opened.write("results = (\n    ['1', 'x']\n    |> map$(int)\n    |> list\n)\n")
                 call_coconut([expr_file, dest_dir, "--force"])
                 run_expr_file = "import coconut.api, runpy; runpy.run_path(" + repr(os.path.join(dest_dir, "expr_test.py")) + ", run_name='__main__')"
-                for expected in ("#4 (line in Coconut source)", 'compiled from "' + expr_file + '", line 4:', "      |> list"):
+                for expected in ("(list)(\n", 'compiled from "' + expr_file + '", line 4:', "      |> list"):
                     call_python(
                         ["-c", run_expr_file],
                         check_errors=False,
@@ -6534,12 +6534,17 @@ for i in range(20):
                     assert_output_only_at_end=False,
                 )
             # (without any functions in the header, the code that raises a MatchError, or the names that statement lambdas are compiled to,
-            #  but with a note where functions that made tail calls are missing)
+            #  but with a note where functions that made tail calls are missing, and without the comments giving the line of the Coconut
+            #  source, unless they have a different line than the source does now)
             hidden_file = os.path.join(temp_dir, "hidden_test.coco")
             with univ_open(hidden_file, "w") as opened:
                 opened.write(traceback_hidden_snip)
-            for args in ([], ["--minify"]):
-                call_coconut([hidden_file, dest_dir, "--force"] + args)
+            for args in ([], ["--minify"], ["--keep-lines"], ["--keep-lines", "changed"]):
+                if "changed" in args:
+                    with univ_open(hidden_file, "w") as opened:
+                        opened.write(traceback_hidden_snip.replace("def two(x)", "def two(y)"))
+                else:
+                    call_coconut([hidden_file, dest_dir, "--force"] + args)
                 stdout, stderr, retcode = call_output(
                     [sys.executable, "-c", "import coconut.api, runpy; runpy.run_path(" + repr(os.path.join(dest_dir, "hidden_test.py")) + ", run_name='__main__')"],
                     color=False,
@@ -6550,7 +6555,11 @@ for i in range(20):
                     assert not_shown not in hidden_traceback, hidden_traceback
                 assert "TypeError: <lambda>() " in hidden_traceback, hidden_traceback
                 assert hidden_traceback.count("  [Functions that had already made a tail call aren't shown here; compile with --no-tco to show them]\n") == 1, hidden_traceback
-                if not args:
+                if "changed" in args:
+                    assert "return _coconut_tail_call_of(three)(x)  #5: def two(x) = three(x)\n" in hidden_traceback, hidden_traceback
+                    hidden_traceback = hidden_traceback.replace("  #5: def two(x) = three(x)", "")
+                assert not re.search(r"#\d", hidden_traceback), hidden_traceback
+                if "--minify" not in args:
                     assert "raise _coconut_FunctionMatchError" not in hidden_traceback, hidden_traceback
                     assert re.search(
                         r", in <lambda>\n" + re.escape(compiled_from_prefix + hidden_file + '", line 2:\n      only_ints = def (int() as x) => x + 1\n'),
@@ -6562,7 +6571,7 @@ for i in range(20):
                 opened.write("import warnings\nwarnings.warn('careful') |> ident\n")
             call_coconut([warning_file, dest_dir, "--force"])
             run_warning_file = "import coconut.api, runpy; runpy.run_path(" + repr(os.path.join(dest_dir, "warning_test.py")) + ", run_name='__main__')"
-            for expected in ("UserWarning: careful", 'compiled from "' + warning_file + '", line 2:', "      warnings.warn('careful') |> ident"):
+            for expected in ("UserWarning: careful", "(warnings.warn('careful'))\n", 'compiled from "' + warning_file + '", line 2:', "      warnings.warn('careful') |> ident"):
                 call_python(
                     ["-c", run_warning_file],
                     check_errors=False,

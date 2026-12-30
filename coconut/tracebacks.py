@@ -13,10 +13,10 @@ Description: Show the Coconut source code that compiled code came from in traceb
 Each line of compiled Coconut code ends in a comment giving the line of the Coconut source that it came from
 (e.g. #5 (line in Coconut source)), and the header of a compiled file gives the path to its source (relative
 to the compiled file), so under each frame of compiled Coconut code, tracebacks show where in the Coconut source
-it came from, and that line of the Coconut source, e.g.:
+it came from, and that line of the Coconut source, instead of the comment, e.g.:
 
   File "/path/to/demo.py", line 4487, in main
-    (print)((list)((starmap)(safe_div, pairs)))  #5 (line in Coconut source)
+    (print)((list)((starmap)(safe_div, pairs)))
     compiled from "/path/to/demo.coco", line 5:
       pairs |> starmap$(safe_div) |> list |> print
 
@@ -299,6 +299,26 @@ def coconut_source_lines_for(filename, lineno):
         return ""
 
 
+def without_repeated_comment(shown, filename, lineno):
+    """Get the given text (as text), which shows the given line of code and then has its coconut_source_lines_for, without the comment at
+    the end of the line of code that says where in the Coconut source it came from, unless it has a different line than they do."""
+    try:
+        compiled_line = getline(to_text(filename), lineno).rstrip()
+        source_info = get_coconut_source_line(to_text(filename), lineno)
+        match = line_number_comment_regex.search(compiled_line)
+        if match is None:
+            match = keep_lines_comment_regex.search(compiled_line)
+            if match is not None and (source_info is None or "".join((source_info[2] or "").split()) != "".join(match.group(2).split())):
+                return shown
+        if match is None or source_info is None:
+            return shown
+        comment = match.group(0).strip()
+        return "\n".join(line.rstrip()[:-len(comment)].rstrip() if line.rstrip().endswith(comment) else line for line in shown.split("\n"))
+    except Exception:
+        # (showing a traceback should never fail because of this)
+        return shown
+
+
 # -----------------------------------------------------------------------------------------------------------------------
 # COMPILED FILES:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -527,7 +547,7 @@ def show_coconut_source(frame_str, filename, lineno, name, only_code=False):
                 # (the rest of the compiled statement would come between the line that the error is on and the Coconut line it came from)
                 code_lines[code_len:] = [""]
             code = "\n".join(code_lines)
-        return to_native(location + sep + code + source_lines)
+        return to_native(location + sep + without_repeated_comment(code, filename, lineno) + source_lines)
     except Exception:
         # (showing a traceback should never fail because of this)
         return frame_str
@@ -628,7 +648,7 @@ def make_coconut_formatwarnmsg_impl(formatwarnmsg_impl):
     in the Coconut source the warning came from."""
     def coconut_formatwarnmsg_impl(msg):
         """Format a warning the standard way, then show where in the Coconut source it came from."""
-        return formatwarnmsg_impl(msg) + coconut_source_lines_for(msg.filename, msg.lineno)
+        return without_repeated_comment(formatwarnmsg_impl(msg), msg.filename, msg.lineno) + coconut_source_lines_for(msg.filename, msg.lineno)
     coconut_formatwarnmsg_impl.coconut_wraps = formatwarnmsg_impl
     return coconut_formatwarnmsg_impl
 
@@ -640,7 +660,10 @@ def make_coconut_formatwarning(formatwarning):
         """warnings.formatwarning that also shows where in the Coconut source the warning came from."""
         out = formatwarning(message, category, filename, lineno, line)
         source_lines = coconut_source_lines_for(filename, lineno)
-        if not isinstance(out, py_bytes):  # (on Python 2, a warning with a unicode message is formatted as unicode)
+        if isinstance(out, py_bytes):
+            out = to_native(without_repeated_comment(to_text(out), filename, lineno))
+        else:  # (on Python 2, a warning with a unicode message is formatted as unicode)
+            out = without_repeated_comment(out, filename, lineno)
             source_lines = to_text(source_lines)
         return out + source_lines
     coconut_formatwarning.coconut_wraps = formatwarning
