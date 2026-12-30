@@ -1337,6 +1337,7 @@ def iterator_builtins_typing_test() -> bool:
         assert_type(flatten([[1], [2]], 0), List[List[int]])
         assert_type(flatten([[[1]], [[2]]], 2), flatten[int])
         assert_type(flatten([[1], 2], None), flatten[Any])
+        assert_type(flatten([["ab"], "c"], None, flatten_strings=True), flatten[Any])
         assert_type(fmap(show, fl), Union[flatten[str], map[str]])
         len(fl)  # type: ignore[arg-type]
         fl[0]  # type: ignore[index]

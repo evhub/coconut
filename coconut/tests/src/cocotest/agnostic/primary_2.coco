@@ -1893,6 +1893,18 @@ def consistent_iterators_test() -> bool:
     # flattening all levels doesn't look for more levels in strings
     assert flatten(untyped(["ab", [b"cd", ["", [1]]]]), None) |> list == ["ab", b"cd", "", 1]
     assert flatten("ab", None) |> list == ["a", "b"] == flatten("ab", None) |> reversed |> list |> .[::-1]
+    # (unless it's asked to, though a str's characters are strs too, so it doesn't look for any in those)
+    nested_strs: list = ["ab", ["cd", ["", [1, "e"]]]]
+    flat_strs = flatten(nested_strs, None, flatten_strings=True)
+    for flat in (flat_strs, copy_module.copy(flat_strs), pickle_round_trip(flat_strs), flatten$(levels=None, flatten_strings=True)(nested_strs)):
+        assert flat |> list == ["a", "b", "c", "d", 1, "e"] == flat |> reversed |> list |> .[::-1]
+        assert "c" in flat and "cd" not in flat and flat.count("e") == 1 and flat.index("d") == 3
+        assert flat |> fmap$((.*2)) |> list == ["aa", "bb", "cc", "dd", 2, "ee"]
+        assert repr(flat).endswith(", None, flatten_strings=True)"), repr(flat)
+    assert flat_strs == flatten(nested_strs, None, flatten_strings=True) != flatten(nested_strs, None)
+    assert flatten(nested_strs, None, flatten_strings=False) == flatten(nested_strs, None)
+    assert flatten(untyped([b"ab", [b"c"]]), None, flatten_strings=True) |> list == list(b"abc")
+    assert_raises(=> flatten([[1]], None, strings=True), TypeError)  # type: ignore
 
     # reprs say everything that they need to
     assert repr(flatten([[[1]]], None)) == "flatten([[[1]]], None)"

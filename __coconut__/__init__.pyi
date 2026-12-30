@@ -1107,10 +1107,12 @@ class flatten(_coconut_has_iter[_Tco]):
     """Flatten an iterable of iterables into a single iterable.
     Only flattens the top level of the iterable unless levels is passed
     (levels=0 returns the iterable unchanged and levels=None flattens all levels,
-    except that strings and bytes are treated as single items).
+    except that strings and bytes are treated as single items unless
+    flatten_strings=True is passed, which flattens them into their characters or ints).
 
     Note that flatten does not support len or indexing (use iterator slicing instead)."""
     levels: _t.Optional[int]
+    flatten_strings: bool
     @_t.overload
     def __new__(
         cls,
@@ -1134,6 +1136,8 @@ class flatten(_coconut_has_iter[_Tco]):
         cls,
         iterable: _t.Iterable[_t.Any],
         levels: _t.Optional[_SupportsIndex],
+        *,
+        flatten_strings: bool = ...,
     ) -> flatten[_t.Any]: ...
     def __reversed__(self) -> _t.Iterable[_Tco]: ...
     def __hash__(self) -> int: ...

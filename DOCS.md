@@ -6637,11 +6637,11 @@ positives = itertools.dropwhile(lambda x: x < 0, numiter)
 
 #### `flatten`
 
-**flatten**(_iterable_, _levels_=`1`)
+**flatten**(_iterable_, _levels_=`1`, *, _flatten\_strings_=`False`)
 
 Coconut provides an enhanced version of `itertools.chain.from_iterable` as a built-in under the name `flatten` with added support for `reversed`, `repr`, `in`, `.count()`, `.index()`, and `fmap`.
 
-By default, `flatten` only flattens the top level of the given iterable/array. If _levels_ is passed, however, it can be used to control the number of levels flattened, with `0` meaning no flattening and `None` flattening as many iterables as are found (except that strings and bytes are treated as single items). Note that if _levels_ is set to any non-`None` value, the first _levels_ levels must be iterables, or else an error will be raised.
+By default, `flatten` only flattens the top level of the given iterable/array. If _levels_ is passed, however, it can be used to control the number of levels flattened, with `0` meaning no flattening and `None` flattening as many iterables as are found (except that strings and bytes are treated as single items, unless _flatten\_strings_ is `True`, in which case strings are flattened into their characters and bytes into `int`s). Note that if _levels_ is set to any non-`None` value, the first _levels_ levels must be iterables, or else an error will be raised, and strings in them are always flattened, whatever _flatten\_strings_ is.
 
 ##### Python Docs
 

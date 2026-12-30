@@ -2245,13 +2245,18 @@ class reversed(_coconut_has_iter):
 class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_become_very_innefficient}
     """Flatten an iterable of iterables into a single iterable.
     Only flattens the top level of the iterable."""
-    __slots__ = ("levels", "_given")
+    __slots__ = ("levels", "flatten_strings", "_given")
     def _coconut_sources(self, might_be):{COMMENT.including_what_it_flattens__or_for_a_chain__whichever_parts_of_it_have_been_evaluated}
         parts, more = self.iter, None
         if _coconut.isinstance(parts, {_coconut_}reiterable):
             parts, more = parts.cache, parts.source
         return (self.iter,) + (_coconut.tuple(parts) if _coconut.isinstance(parts, (_coconut.list, _coconut.tuple)) else ()) + ((more,) if might_be and more is not None else ())
-    def __new__(cls, iterable, levels=1):
+    def __new__(cls, iterable, levels=1, **kwargs):
+        flatten_strings = False
+        if kwargs:
+            flatten_strings = _coconut.bool(kwargs.pop("flatten_strings", False))
+            if kwargs:
+                raise _coconut.TypeError(cls.__name__ + "() got unexpected keyword arguments " + _coconut.repr(kwargs))
         if levels is not None:
             levels = _coconut.operator.index(levels)
             if levels < 0:
@@ -2269,6 +2274,7 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
         else:
             self = _coconut.super({_coconut_}flatten, cls).__new__(cls, iterable)
         self.levels = levels
+        self.flatten_strings = flatten_strings
         self._given = _coconut_sentinel{COMMENT.or_once_get_new_iter_has_replaced_iter_what_it_was}
         return self
     def get_new_iter(self):
@@ -2292,9 +2298,14 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
     def _iter_all_levels(self, new=False):
         """Iterate over all levels of the iterable."""
         for item in (self.get_new_iter() if new else self.iter):
-            if _coconut.isinstance(item, _coconut.abc.Iterable) and not _coconut.isinstance(item, _coconut.str_like_types):{COMMENT.a_str_only_has_more_strs_in_it}
-                for subitem in self.__class__(item, None):
+            if not _coconut.isinstance(item, _coconut.abc.Iterable):
+                yield item
+            elif not _coconut.isinstance(item, _coconut.str_like_types):
+                for subitem in (self.__class__(item, None, flatten_strings=True) if self.flatten_strings else self.__class__(item, None)):
                     yield subitem
+            elif self.flatten_strings:
+                for char in item:{COMMENT.which_are_never_flattened_any_further_since_a_str_only_ever_has_more_strs_in_it}
+                    yield char
             else:
                 yield item
     def __reversed__(self):
@@ -2308,15 +2319,16 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
             reversed_iter = reverser(reversed_iter)
         return self.__class__(reversed_iter, self.levels)
     def __repr__(self):
-        return "flatten(" + _coconut.repr(self.iter) + ", " + _coconut.repr(self.levels) + ")"
+        return "flatten(" + _coconut.repr(self.iter) + ", " + _coconut.repr(self.levels) + (", flatten_strings=True" if self.flatten_strings else "") + ")"
     def __reduce__(self):
-        return (self.__class__, (self.iter, self.levels))
+        return (self.__class__, (self.iter, self.levels)) + (({lbrace}"flatten_strings": True{rbrace},) if self.flatten_strings else ())
     def __copy__(self):
         copy = self.__class__(self.get_new_iter(), self.levels)
+        copy.flatten_strings = self.flatten_strings
         copy._given = self._given{COMMENT.also_so_that_copies_of_copies_dont_each_add_another_layer}
         return copy
     def _coconut_parts(self):
-        return (self.__class__, self.iter if self._given is _coconut_sentinel else self._given, self.levels)
+        return (self.__class__, self.iter if self._given is _coconut_sentinel else self._given, self.levels, self.flatten_strings)
     def __contains__(self, elem):
         if self.levels == 1:
             return _coconut.any(elem in it if _coconut_type(it) in _coconut_plain_sequences else _coconut_is_in(it, elem) for it in self.get_new_iter())
