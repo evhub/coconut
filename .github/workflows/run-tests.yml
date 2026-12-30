@@ -8,10 +8,10 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        python-version: ['3.8', '3.9']
+        python-version: ['3.7', '3.8']
       fail-fast: false
     name: Debug ${{ matrix.python-version }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Setup python
@@ -20,4 +20,4 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - run: python -m pip install -e .
-      - run: python ci_debug/t.py
+      - run: python -m coconut coconut/tests/src/extras.coco out --force --no-cache --target sys --quiet && cd out && python -c "import extras; assert extras.test_match_explanations() is True; print('EXPLAINED')"
