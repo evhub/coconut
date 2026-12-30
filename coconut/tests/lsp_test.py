@@ -793,6 +793,7 @@ def main(xs):
     ("def main(xs) = sorted(xs, key=x => |x.real)", "Rewrite as an operator section or partial", "def main(xs) = sorted(xs, key=.real)"),
     ("def main(xs) = xs |> map$(|x => x + f(1)) |> list", "Rewrite as an operator section or partial", None),
     ("def main(xs) = xs |> map$(|x => x + x) |> list", "Rewrite as an operator section or partial", None),
+    ("def main(xs) = xs |> filter$(|x => not x) |> list", "Rewrite as an operator section or partial", None),
     ("def main(xs) = xs |> map$((|1 - .)) |> list", "Rewrite as a lambda", "def main(xs) = xs |> map$(x => 1 - x) |> list"),
     # comprehensions
     ("def main(xs):\n    ys = []\n    |for x in xs:\n        if f(x) > 1:\n            ys.append(g(x))\n    return ys", "Rewrite as a comprehension", "def main(xs):\n    ys = [g(x) for x in xs if f(x) > 1]\n    return ys"),

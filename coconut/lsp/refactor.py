@@ -1946,7 +1946,7 @@ class Refactorer(object):
             return part.kind == "name" and part.items[0].text == name
 
         if body.kind in OPERATOR_LEVELS or body.kind == "power":
-            check(len(body.operands) == 2 and body.ops[0] in _SECTION_OPS + ("in", "not in", "is", "is not"))
+            check(body.operands is not None and len(body.operands) == 2 and body.ops[0] in _SECTION_OPS + ("in", "not in", "is", "is not"))
             left, right = body.operands
             if is_param(left):
                 self.check_constant_names(right, path, now)
