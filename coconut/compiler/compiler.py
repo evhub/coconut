@@ -1916,6 +1916,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.comp_pipe_item <<= attach(cls.comp_pipe_item_ref, cls.method("comp_pipe_item_handle"))
         cls.compose_expr <<= attach(cls.compose_expr_ref, cls.method("compose_handle"), ignore_one_token=True)
         cls.chain_expr <<= attach(cls.chain_expr_ref, cls.method("chain_handle"), ignore_one_token=True)
+        cls.infix_item <<= attach(cls.infix_item_ref, cls.method("infix_handle"))
         cls.none_coalesce_expr <<= attach(cls.none_coalesce_expr_ref, cls.method("none_coalesce_handle"))
         # (these just join their tokens, after checking them for unparenthesized ?? operands)
         cls.comparison <<= attach(cls.comparison_ref, cls.method("comparison_handle"), ignore_no_tokens=True, ignore_one_token=True)
@@ -9949,6 +9950,153 @@ if TYPE_CHECKING:
             or not any(self.runs_code(code) for code in [expr] + later_exprs)
         )
 
+    # what makes a function that can be left out when it's called right away
+    partial_start_regex = lazy_compile_regex(r"_coconut_(?P<kind>(?:lambda_|builtin_)?partial|left_section|complex_partial|forward_compose|base_compose)\(")
+    obj_lambda_regex = lazy_compile_regex(r"\(lambda _coconut_obj: ")
+    itemgetter_start_regex = lazy_compile_regex(r"_coconut\.operator\.itemgetter\(\(")
+    # (what makes a function out of what it's given without running anything else)
+    made_func_regex = lazy_compile_regex(
+        r"_coconut_(?:(?:lambda_|builtin_)?partial|left_section|complex_partial|forward_compose|base_compose|attritemgetter)\("
+        r"|_coconut\.operator\.(?:attrgetter|itemgetter|methodcaller)\(",
+    )
+    kwd_arg_regex = lazy_compile_regex(r"\s*(\*{0,2})(?:([^\W\d]\w*)\s*=(?!=)\s*)?", re.U)
+    composed_func_regex = lazy_compile_regex(r"\((.*), ([012]), False\)\Z", re.S)
+
+    def split_call_args(self, args):
+        """Split the given (compiled) arguments of a call into (positional and * arguments, (name, value) for each keyword argument, where
+        the name is "**" for ** arguments), or return None if any of the former come after any of the latter."""
+        pos_args, kwd_args = [], []
+        for arg in split_display(args) if args.strip() else ():
+            stars, name = self.kwd_arg_regex.match(arg).groups()
+            if not arg.strip():
+                continue
+            elif stars == "**":
+                kwd_args.append((stars, arg.strip()[2:]))
+            elif name is not None and not stars:
+                kwd_args.append((name, arg.split("=", 1)[1].strip()))
+            elif kwd_args:
+                return None
+            else:
+                pos_args.append(arg.strip())
+        return pos_args, kwd_args
+
+    def direct_call(self, original, func, args):
+        """Get the code that does the same thing as calling the given compiled function with the given compiled arguments but without
+        making the function first, if that's a partial, section, or composition that would only get made to be called right there, or
+        else None."""
+        func = strip_enclosing_parens(func)
+        # (most functions aren't)
+        if not func.startswith(("_coconut", "(lambda _coconut_obj: ")):
+            return None
+        split_args = self.split_call_args(args)
+        if split_args is None:
+            return None
+        pos_args, kwd_args = split_args
+        only_arg = pos_args[0] if len(pos_args) == 1 and not kwd_args and not pos_args[0].startswith("*") else None
+
+        # (attribute access and indexing, where what type checkers see has it all, since only literals can be in it)
+        obj_lambda_match = self.obj_lambda_regex.match(func)
+        if obj_lambda_match is not None:
+            _, end = split_at_top_level(func, "", start=1, stop_at=close_chars)
+            body = func[obj_lambda_match.end():end]
+            if only_arg is None or not func.startswith(" if TYPE_CHECKING else ", end + 1) or not body.startswith(("_coconut_obj.", "_coconut_obj[", "_coconut_iter_getitem(_coconut_obj, ")):
+                return None
+            return body.replace("_coconut_obj", "(" + only_arg + ")", 1)
+        itemgetter_match = self.itemgetter_start_regex.match(func)
+        if itemgetter_match is not None:
+            _, end = split_at_top_level(func, "", start=itemgetter_match.end(), stop_at=close_chars)
+            index = func[itemgetter_match.end():end]
+            # (Python warns about indexing into literals that can't be)
+            if only_arg is None or self.is_literal_methodcaller_args(only_arg) or end != len(func) - 2 or not self.can_swap_evaluation(original, index, [only_arg]):
+                return None
+            return "(" + only_arg + ")[" + index + "]"
+
+        match = self.partial_start_regex.match(func)
+        if match is None or split_at_top_level(func, "", start=match.end(), stop_at=close_chars)[1] != len(func) - 1:
+            return None
+        kind = match.group("kind")
+        inside = func[match.end():-1]
+        if kind.endswith("compose"):
+            return self.direct_composition_call(original, split_display(inside), args, is_base=kind == "base_compose")
+        parts = self.split_call_args(inside)
+        if parts is None or parts[0][0].startswith("*"):
+            return None
+        (inner_func, func_args), func_kwd_args = (parts[0][0], parts[0][1:]), parts[1]
+
+        if kind == "complex_partial":
+            if func_kwd_args or len(func_args) != 3 or kwd_args or any(arg.startswith("*") for arg in pos_args):
+                return None
+            arg_items, num_args, kwd_names = split_display(func_args[0][1:-1]), int(func_args[1]), split_display(func_args[2][1:-1])
+            given_args = {int(arg_items[i]): arg_items[i + 1].strip() for i in range(0, len(arg_items) - 1, 2)}
+            kwd_names = [name.strip()[1:-1] for name in kwd_names if name.strip()]
+            if len(pos_args) != num_args - len(given_args) + len(kwd_names):
+                return None
+            filled_args = []
+            for i in range(num_args):
+                if i not in given_args:
+                    filled_args.append(pos_args.pop(0))
+                # (the ones that the partial is given are evaluated when it's made)
+                elif self.can_swap_evaluation(original, given_args[i], [arg for j, arg in enumerate(filled_args) if j not in given_args]):
+                    filled_args.append(given_args[i])
+                else:
+                    return None
+            return self.operator_or_call(inner_func, filled_args, [name + "=" + arg for name, arg in zip(kwd_names, pos_args)])
+
+        # (a partial's keyword arguments can be overridden by the ones that it's called with)
+        kwd_names = [name for name, _ in func_kwd_args + kwd_args]
+        if (
+            func_kwd_args and kwd_args and ("**" in kwd_names or len(set(kwd_names)) != len(kwd_names))
+            or not all(self.can_swap_evaluation(original, value, pos_args) for _, value in func_kwd_args if pos_args)
+            or self.target_info < (3, 5) and pos_args and any(arg.startswith("*") for arg in func_args)
+            or self.target_info < (3, 7) and len(func_args + pos_args + kwd_names) > 255
+        ):
+            return None
+        return self.operator_or_call(
+            inner_func,
+            self.unpack_natively(func_args + pos_args),
+            ["**" + value if name == "**" else name + "=" + value for name, value in func_kwd_args + kwd_args],
+        ) if kind == "left_section" else self.call_code(
+            original,
+            inner_func,
+            join_args(self.unpack_natively(func_args + pos_args), ["**" + value if name == "**" else name + "=" + value for name, value in func_kwd_args + kwd_args]),
+        )
+
+    def operator_or_call(self, func, pos_args, kwd_args):
+        """Get the code that calls the given compiled function, which can be that of an operator, with the given arguments."""
+        if func in infix_ops_for_funcs and len(pos_args) == 2 and not kwd_args and not any(arg.startswith("*") for arg in pos_args):
+            return "(({x}) {op} ({y}))".format(x=pos_args[0], op=infix_ops_for_funcs[func], y=pos_args[1])
+        return func + "(" + join_args(pos_args, kwd_args) + ")"
+
+    def direct_composition_call(self, original, funcs, args, is_base):
+        """Get the code that does what direct_call does for a composition of the given compiled functions, each with how it's called if
+        is_base, as in comp_pipe_handle."""
+        all_stars = [0] * (1 if is_base else len(funcs))
+        if is_base:
+            matches = [self.composed_func_regex.match(func.strip()) for func in funcs[1:]]
+            if None in matches:
+                return None
+            funcs = [funcs[0]] + [match.group(1) for match in matches]
+            all_stars += [int(match.group(2)) for match in matches]
+        funcs = [strip_enclosing_parens(func) for func in funcs]
+        # (they're all evaluated before any of them is called either way, but in the opposite order)
+        if ":=" in args or any(self.runs_code(self.made_func_regex.sub("[", func)) for func in funcs):
+            return None
+        code = args
+        for func, stars in zip(funcs, all_stars):
+            code = self.call_code(original, "(" + func + ")" if is_lambda_expr(func) or " " in func else func, "*" * stars + code)
+        return code
+
+    def call_code(self, original, func, args):
+        """Get the code that calls the given compiled function (which needs to have any parentheses that it needs) with the given
+        compiled arguments."""
+        call = self.direct_call(original, func, args)
+        return func + "(" + args + ")" if call is None else call
+
+    def infix_handle(self, original, loc, tokens):
+        """Process infix calls."""
+        func, args = get_infix_items(tokens, callback=lambda tokens: self.infix_handle(original, loc, tokens))
+        return self.call_code(original, "(" + func + ")", ", ".join(args))
+
     def pipe_expr_handle(self, original, loc, tokens):
         """Process pipes, checking their operands for ?? expressions."""
         self.check_none_coalesce_operands(original, tokens)
@@ -10087,7 +10235,7 @@ if TYPE_CHECKING:
                             x=subexpr,
                             f=func,
                         )
-                    return "({f})({stars}{x})".format(f=func, stars=star_str, x=subexpr)
+                    return self.call_code(original, "(" + func + ")", star_str + subexpr)
                 elif name == "partial":
                     func, pos_args, star_args, kwd_args, dubstar_args = split_item
                     # (a left operator section, as in 3 |> (2 ** .), whose operator can go in directly)
@@ -10906,6 +11054,8 @@ if TYPE_CHECKING:
                     self.check_type_union_call(original, loc, out, trailer, tokens[:i])
                 if trailer == ".exec":
                     out = self.get_attr_code(out, "exec")
+                elif trailer.startswith("("):
+                    out = self.call_code(original, out, trailer[1:-1])
                 else:
                     out += trailer
             elif len(trailer) == 1:
@@ -11180,11 +11330,11 @@ for {item} in {delegator}:
             pipe_tokens = [ParseResults([name], name="expr"), op, ParseResults([item], name="expr")]
             return name + " = " + self.pipe_handle(original, loc, pipe_tokens, value_used=True)
         elif op == "|>=":
-            return name + " = (" + item + ")(" + name + ")"
+            return name + " = " + self.call_code(original, "(" + item + ")", name)
         elif op == "|*>=":
-            return name + " = (" + item + ")(*" + name + ")"
+            return name + " = " + self.call_code(original, "(" + item + ")", "*" + name)
         elif op == "|**>=":
-            return name + " = (" + item + ")(**" + name + ")"
+            return name + " = " + self.call_code(original, "(" + item + ")", "**" + name)
         elif op == "<|=":
             return name + " = " + name + "((" + item + "))"
         elif op == "<*|=":

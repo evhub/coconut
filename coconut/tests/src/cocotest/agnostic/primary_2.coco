@@ -1550,6 +1550,40 @@ def eager_calls_test() -> bool:
     return True
 
 
+def direct_calls_test() -> bool:
+    """Test that partials, sections, and compositions do the same thing when they're called where they're written."""
+    calls: list = []
+    def noted(x):
+        calls.append(x)
+        return x
+    def got(*args, **kwargs) = args, sorted(kwargs.items())
+    assert got$(1)(2) == ((1, 2), []) == got$(?, 2)(1)
+    assert got$(1, a=2)(3, b=4) == ((1, 3), [("a", 2), ("b", 4)])
+    assert got$(1, a=2)(a=3) == ((1,), [("a", 3)])
+    assert got$(1, a=2)(**{"a": 3}) == ((1,), [("a", 3)])
+    assert got$(1, a=?)(2) == ((1,), [("a", 2)])
+    assert got$(*[1, 2])(3, *[4]) == ((1, 2, 3, 4), [])
+    assert got$(1)$(2)(3) == ((1, 2, 3), []) == 3 |> got$(1)$(2)
+    assert 2 `got$(1)` 3 == ((1, 2, 3), [])
+    # everything's still evaluated in the order that it's written in
+    assert got$(noted(1), ?, noted(2))(noted(3)) == ((1, 3, 2), [])
+    assert calls == [1, 2, 3]
+    del calls[:]
+    assert got$(noted(1), a=noted(2))(noted(3), b=noted(4)) == ((1, 3), [("a", 2), ("b", 4)])
+    assert calls == [1, 2, 3, 4]
+    del calls[:]
+    assert (noted ..> (. + 1) ..> noted ..> got$(5))(1) == ((5, 2), [])
+    assert calls == [1, 2]
+    assert (. - 1)(3) == 2 == (3 - .)(1)
+    assert -(. + 1)(2) == -3 and (. + 1)(2) ** 2 == 9
+    assert (.real)(3) == 3 and (.split(","))("a,b") == ["a", "b"] and (.[1])("abc") == "b"
+    assert (.$[1])(iter("abc")) == "b"
+    assert (got .. noted)(1) == ((1,), [])
+    assert (got ..*> got)(1) == (((1,), []), [])
+    assert_raises(=> got$(1, ?, 2)(), TypeError)
+    return True
+
+
 def mapped_sections_test() -> bool:
     """Test the built-ins that call the functions inside of right sections and compositions directly."""
     calls: list = []
@@ -6474,6 +6508,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert one_arg_partials_test()
     assert mapped_sections_test()
     assert eager_calls_test()
+    assert direct_calls_test()
     assert fmap_types_test()
     assert iter_getitem_fast_paths_test()
     assert pipe_into_starred_partial_test()

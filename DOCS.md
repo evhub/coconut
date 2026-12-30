@@ -768,7 +768,7 @@ That includes partials with one positional `?`, such that `obj |> func$(?, arg)`
 
 The same is true of [update sections](#update-sections), and consecutive update sections in a pipe are additionally merged into a single update, such that `obj |> (.a.x = 1) |> (.b += 1)` copies `obj` only once. (Consecutive update sections in a [function composition](#function-composition), as in `(.a.x = 1) ..> (.b += 1)`, are merged the same way.)
 
-This applies even to in-place pipes such as `|>=`.
+This applies even to in-place pipes such as `|>=`, and to partials, operator sections, implicit partials, and [function compositions](#function-composition) that are called where they're written in any other way, such that `func$(arg)(obj)` is just `func(arg, obj)`, `(. + 1)(x)` is just `x + 1`, and `x |> (f ..> g)` is just `g(f(x))`.
 
 Pipelines that end by using up a `map` or `filter`, as in
 ```coconut

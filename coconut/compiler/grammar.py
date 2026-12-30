@@ -751,12 +751,6 @@ def make_lazy_comp(loc, comp, show_code):
     )
 
 
-def infix_handle(tokens):
-    """Process infix calls."""
-    func, args = get_infix_items(tokens, callback=infix_handle)
-    return "(" + func + ")(" + ", ".join(args) + ")"
-
-
 def op_funcdef_handle(tokens):
     """Process infix defs."""
     func, base_args = get_infix_items(tokens)
@@ -2563,15 +2557,15 @@ class Grammar(object):
             ) + backtick.suppress()
         )
         infix_expr = Forward()
-        infix_item = attach(
+        infix_item = Forward()
+        infix_item_ref = (
             Group(Optional(compose_expr))
             + OneOrMore(
                 infix_op + Group(Optional(
                     # lambdef must come first
                     lambdef | compose_expr
                 ))
-            ),
-            infix_handle,
+            )
         )
         infix_expr <<= (
             compose_expr + ~backtick
