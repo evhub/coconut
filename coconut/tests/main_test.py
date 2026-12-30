@@ -9289,6 +9289,42 @@ assert not imported, imported
                     # (where a Python test file that imports Coconut code gets an error from is shown in terms of the source too)
                     assert "\nmixed_pkg/a.coco:1: in <module>\n    from .sub.b import id_\n" in output, output
 
+        def test_pytest_plugin_fixtures(self):
+            # conftest.py (which can use Coconut modules, compiled in-place like any others) and fixtures that can't be found
+            with using_temp_files({
+                "conftest.py": "import pytest\nfrom fix_mod import double\n@pytest.fixture\ndef four():\n    return double(2)\n",
+                "fix_mod.coco": "def double(x) = x * 2\n",
+                "test_fix.coco": (
+                    "import pytest\n@pytest.fixture\ndef lost(nope) = 1\n\ndef test_four(four) =\n    (assert)(four == 4)\n\n"
+                    + "@pytest.mark.parametrize('x', [\n    1 |> (.+1),\n])\ndef test_lost(x, lost):\n    assert x == lost\n"
+                ),
+            }) as temp_dir:
+                stdout, _, retcode = call_output(
+                    [sys.executable, "-m", "pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider"],
+                    color=False,
+                    cwd=temp_dir,
+                    env=dict(os.environ, PYTHONPATH=os.pathsep.join([temp_dir] + os.environ.get("PYTHONPATH", "").split(os.pathsep))),
+                )
+                assert retcode == 1 and "1 passed, 1 error" in stdout, stdout
+                assert "__coconut_cache__" not in os.listdir(temp_dir), os.listdir(temp_dir)
+                assert os.path.exists(os.path.join(temp_dir, "fix_mod.py")), os.listdir(temp_dir)
+                lines = stdout.replace("\r\n", "\n").splitlines()
+                start = [i for i, line in enumerate(lines) if line.startswith("file ")][0]
+                expected = [
+                    "file {path}, line 8",
+                    "  @pytest.mark.parametrize('x', [",
+                    "      1 |> (.+1),",
+                    "  ])",
+                    "  def test_lost(x, lost):",
+                    "file {path}, line 2",
+                    "  @pytest.fixture",
+                    "  def lost(nope) = 1",
+                    "E       fixture 'nope' not found",
+                ]
+                test_path = os.path.join(os.path.realpath(temp_dir), "test_fix.coco")
+                assert lines[start:start + len(expected)] == [line.format(path=test_path) for line in expected], stdout
+                assert test_path + ":2" in lines, stdout
+
     if LSP:
         def test_lsp(self):
             import json

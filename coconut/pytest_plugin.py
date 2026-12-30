@@ -188,10 +188,22 @@ in_place_importer = InPlaceCoconutImporter()
 # -----------------------------------------------------------------------------------------------------------------------
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_load_initial_conftests(early_config):
+    """Compile Coconut modules imported by a conftest.py that's loaded before pytest_configure in-place too (this only gets called if
+    it isn't a conftest.py that loads this plugin)."""
+    use_in_place_importer(early_config)
+
+
 def pytest_configure(config):
     """Compile Coconut modules imported during the test session in-place."""
-    # the in-place importer takes over for the normal Coconut import hook during the test session
-    config._coconut_auto_compilation_was_on = coconut_importer in sys.meta_path
+    use_in_place_importer(config)
+
+
+def use_in_place_importer(config):
+    """Have the in-place importer take over for the normal Coconut import hook during the test session."""
+    if not hasattr(config, "_coconut_auto_compilation_was_on"):
+        config._coconut_auto_compilation_was_on = coconut_importer in sys.meta_path
     auto_compilation(False)
     if in_place_importer not in sys.meta_path:
         # go after pytest's assertion rewriting import hook (so that it can still
@@ -341,6 +353,8 @@ def pytest_make_collect_report(collector):
 
 # matches an entry of an already formatted pytest traceback in the short style (along with what marks where in its line the error is)
 text_frame_regex = re.compile(r"^(?P<path>.+):(?P<lineno>\d+): in (?P<name>.+)\n    .+$(?:\n +\^+$)?", re.M)
+# matches the line that says where a function is in pytest's error for a fixture that it couldn't find
+fixture_error_loc_regex = re.compile(r"file (.+), line (\d+)$")
 # matches a line of the local variables that pytest's --showlocals shows that starts a new variable
 local_var_regex = re.compile(r"(\w+) +=")
 # matches a line with nothing but closing brackets
@@ -351,8 +365,13 @@ def show_coconut_source(report, config):
     """Change the traceback of the given report to show the Coconut source, rather than what it was compiled to, and to leave
     out Coconut's own functions (unless there's nothing else in it), except with --full-trace."""
     # (each is (its traceback, where it was raised, how it's connected to the next one) for an exception)
+    if config.getoption("fulltrace", False):
+        return
+    if hasattr(report.longrepr, "tblines"):
+        show_source_in_fixture_error(report.longrepr)
+        return
     chain = getattr(report.longrepr, "chain", None)
-    if not chain or config.getoption("fulltrace", False):
+    if not chain:
         return
     for traceback, crash, _ in chain:
         entries = []
@@ -378,6 +397,30 @@ def show_coconut_source(report, config):
                 crash.path, crash.lineno = source[:2]
             elif loc is not None:
                 crash.path, crash.lineno = os.path.abspath(loc.path), loc.lineno
+
+
+def show_source_in_fixture_error(longrepr):
+    """Change what pytest shows for a fixture that it couldn't find, which has the start of each function that led to it, to show the
+    Coconut source, for those that are in compiled Coconut code."""
+    # (the first line for each function says where it is, and then the lines of its code are indented)
+    groups = []
+    for line in longrepr.tblines:
+        if fixture_error_loc_regex.match(line) or not groups:
+            groups.append([])
+        groups[-1].append(line)
+    for group in groups:
+        loc_match = fixture_error_loc_regex.match(group[0])
+        source = None if loc_match is None else get_coconut_source_line(os.path.abspath(loc_match.group(1)), int(loc_match.group(2)))
+        if source is None or not source[0]:
+            continue
+        source_path, source_ln, _ = source
+        last_ln = max([source_ln] + [ln for ln in map(get_line_number_comment, group[1:]) if ln is not None])
+        shown_lines = "".join(getline(source_path, ln) for ln in range(source_ln, last_ln + 1)).splitlines()
+        group[:] = ["file " + source_path + ", line " + str(source_ln)] + ["  " + line for line in shown_lines]
+    longrepr.tblines = [line for group in groups for line in group]
+    source = get_coconut_source_line(os.path.abspath(str(longrepr.filename)), longrepr.firstlineno + 1)
+    if source is not None and source[0]:
+        longrepr.filename, longrepr.firstlineno = source[0], source[1] - 1
 
 
 def set_error_lines(entry, error_lines):
