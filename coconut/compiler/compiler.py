@@ -317,6 +317,7 @@ from coconut.compiler.parse_errors import (
     why_no_colon_in_op,
     line_bounds,
     enclosing_header,
+    enclosing_where,
     indentation_of,
     strip_line,
     strip_comment,
@@ -1334,6 +1335,8 @@ class Compiler(Grammar, CompilerSettings):
         self.missing_defs = defaultdict(list)
         self.explained_mistakes = set()
         self.undefined_name_locs = set()
+        # the names that where blocks bind (see other_where_with)
+        self.where_names = set()
         # the names of the imports that got a warning about being shadowed
         self.shadowed_import_names = set()
         # pipes into (or compositions of) calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed,
@@ -10440,12 +10443,17 @@ if TYPE_CHECKING:
         """Determine whether the given processed source of a statement is nothing but .name and .name(...) calls."""
         return source.startswith(".") and self.attr_partial_regex.match(top_level_text(source)) is not None
 
+    case_equals_regex = lazy_compile_regex(r"case\b[^\n]*[^=!<>:]=[ \t]*\Z")
+
     def check_expr_stmt(self, original, loc, stmt):
         """Check for a statement at loc that's just an expression, with the given compiled code, whose value is thrown away even
         though it can't do anything else, or even though it looks like it was meant to be part of the statement before it. Returns an error to return if there is one, otherwise
         None."""
         # (xonsh runs some of these as commands)
         if self.parsing_xonsh:
+            return None
+        # (the result of a case written as a match expression's, which gets an error of its own if it isn't in one)
+        if self.case_equals_regex.match(strip_line(original[line_bounds(original, loc)[0]:loc])):
             return None
         end = original.find("\n", loc)
         continued = self.continued_line_regex.match(original, end) if end != -1 else None
@@ -18482,10 +18490,13 @@ def {name}({params}):{type_comment}
             #  worked out by type checkers from what it is; negated, all that's known is that something doesn't match)
             if in_class_body:
                 return func_name
-            for_type_checkers = None if negate or return_type != "_coconut.bool" else self.get_matches_data_section(pattern)
-            if for_type_checkers is None:
-                section_func = {"TypeIs": "exact_matches_section", "TypeGuard": "matches_section"}.get(return_type.split("[")[0].split(".")[-1], "matches_test_section")
-                for_type_checkers = "_coconut." + section_func + "(" + func_name + ")"
+            data_section = None if negate or return_type != "_coconut.bool" else self.get_matches_data_section(pattern)
+            if data_section is not None:
+                # (MyPy sees the value of a conditional expression as possibly being either one, even if the condition is TYPE_CHECKING,
+                #  and a function that just returns a bool, unlike what the others below are given, would then keep it from narrowing)
+                return "(not TYPE_CHECKING and (" + func_name + ",) or (" + data_section + ",))[0]"
+            section_func = {"TypeIs": "exact_matches_section", "TypeGuard": "matches_section"}.get(return_type.split("[")[0].split(".")[-1], "matches_test_section")
+            for_type_checkers = "_coconut." + section_func + "(" + func_name + ")"
             return "(" + for_type_checkers + " if TYPE_CHECKING else " + func_name + ")"
         test = func_name + "(" + ", ".join([item] + early_names) + ")"
         if implied is not None:
@@ -19215,13 +19226,14 @@ if not TYPE_CHECKING:
         """Get an ellipsis cast to Any type."""
         return "_coconut.typing.cast(_coconut.typing.Any, {ellipsis})".format(ellipsis=self.ellipsis_handle())
 
-    def type_checking_declarations_placeholder(self, matchers, check_var):
+    def type_checking_declarations_placeholder(self, matchers, check_var, default_names=()):
         """If MyPy should see declarations of the names that the given matchers, the cases of one match (or case def) whose
         check_var is check_var, bind (see type_checking_declarations), which go where the first of them would declare its
         own, have that one put a placeholder for them there instead (and the others declare none of their own), which
         fill_type_checking_declarations replaces with them once the code of all of the cases has been made (when all of
-        their type checking shadows have been, which the declarations are made from), and get it (otherwise None)."""
-        if len(matchers) < 2 or not self.use_mypy_types or self.target_info < (3, 10) or not any(matcher.all_names() for matcher in matchers):
+        their type checking shadows have been, which the declarations are made from), and get it (otherwise None).
+        default_names are any of those names that a last case that always matches also binds."""
+        if len(matchers) < 2 and not default_names or not self.use_mypy_types or self.target_info < (3, 10) or not any(matcher.all_names() for matcher in matchers):
             return None
         placeholder = reserved_prefix + "_names_declaration_for" + check_var
         matchers[0].names_declaration = placeholder + "\n"
@@ -19229,17 +19241,20 @@ if not TYPE_CHECKING:
             matching.names_declaration = ""
         return placeholder
 
-    def fill_type_checking_declarations(self, code, placeholder, matchers, lns, same_subject, rename_in_case=None):
+    def fill_type_checking_declarations(self, code, placeholder, matchers, lns, same_subject, rename_in_case=None, default_names=(), default_item=None):
         """Replace the line of the given placeholder (from type_checking_declarations_placeholder, or None for no placeholder)
         in the given code with the declarations of the names that the given matchers, which all match the same thing if
         same_subject (the cases of a match, rather than those of a case def), bind, giving the code for each of them the
-        corresponding line number in lns, and, if given, renaming the names in it with rename_in_case(code, index)."""
+        corresponding line number in lns, and, if given, renaming the names in it with rename_in_case(code, index). See
+        type_checking_declarations for default_names and default_item (whose line number is the last one in lns)."""
         if placeholder is None:
             return code
         declarations = type_checking_declarations(
             matchers,
             lambda case_code, i: self.mark_lines_with_ln(case_code if rename_in_case is None else rename_in_case(case_code, i), lns[i]),
             same_subject=same_subject,
+            default_names=default_names,
+            default_item=default_item,
         )
         ln_markers = "(?:" + ln_marker_pattern + ")*"
         placeholder_line = re.escape(placeholder) + ln_markers + "\n"
@@ -19763,7 +19778,8 @@ if not TYPE_CHECKING:
                 matching.type_checking_setup.append(reset_match_var)
             matching.type_checking_setup += narrowing_lines(narrowing.before[i]) + narrowing.bound[i]
         prefilters = case_prefilters(matchers, lambda: self.get_temp_var("case_fact"))
-        declarations_placeholder = self.type_checking_declarations_placeholder(matchers, check_var)
+        default_names = [name for name in bound_names if any(name in matching.all_names() for matching in matchers)]
+        declarations_placeholder = self.type_checking_declarations_placeholder(matchers, check_var, default_names)
         match_outs = [matching.out() for matching in matchers]
         out = ""
         if shared_iterators is not None:
@@ -19796,8 +19812,10 @@ if not TYPE_CHECKING:
             out,
             declarations_placeholder,
             matchers,
-            [lineno(int(case[0]), original) for case in cases],
+            [lineno(int(case[0]), original) for case in list(cases) + ([] if irrefutable_case is None else [irrefutable_case])],
             same_subject=True,
+            default_names=default_names,
+            default_item=match_var,
         )
 
         # what goes where none of the cases matched
@@ -23066,6 +23084,7 @@ else:
             for where_context in self.parsing_context["where"]:
                 if where_context["assigns"] is not None:
                     where_context["assigns"].add(name)
+                    self.where_names.add(name)
 
         cls_context = self.current_parsing_context("class")
         expr_setnames_context = self.current_parsing_context("expr_setnames")
@@ -23907,7 +23926,7 @@ else:
             current_context = current_context["parent"]
         current_scope = scope
         while current_scope is not None:
-            if current_scope["all_vars"] is None or name in current_scope["all_vars"]:
+            if current_scope["all_vars"] is None or name in current_scope["all_vars"] and self.other_where_with(original, loc, name, current_scope) is None:
                 return False
             # (Python itself defines these in the body of a class, and this in the methods of one)
             if current_scope.get("is_class") and name in (("__module__", "__qualname__") if current_scope is scope else ("__class__",)):
@@ -23951,6 +23970,39 @@ else:
         if in_try_for_name_error(*outer_text(original, loc)):
             return False
         return True
+
+    def other_where_with(self, original, loc, name, scope):
+        """If all that binds the given name in the given scope is in where blocks that aren't for the statement that loc is in, so that
+        name isn't defined at loc, get where the line with the 'where:' of the last one before loc (or else the first one after it)
+        starts, otherwise None."""
+        if name not in self.where_names:
+            return None
+        bind_locs = scope["bindings"].get(name)
+        if not bind_locs:
+            return None
+        outer_original, outer_loc = outer_text(original, loc)
+        # (the names are all bound by now, so this only has to be done once for each of them)
+        where_spans = scope.setdefault("where_spans", {})
+        cache_key = (outer_original, name, len(bind_locs))
+        if cache_key not in where_spans:
+            spans = set()
+            for bind_loc in bind_locs:
+                # (what's bound somewhere else, such as in an f-string, isn't something that this can tell anything about)
+                is_outer = outer_original.startswith(name, bind_loc) and not outer_original.startswith("\\", bind_loc - 1)
+                span = enclosing_where(outer_original, bind_loc) if is_outer else None
+                if span is None or self.declares_nonlocal(outer_original[span[2]:span[1]], name):
+                    spans = None
+                    break
+                spans.add(span)
+            where_spans[cache_key] = spans
+        spans = where_spans[cache_key]
+        if spans is None or any(stmt_start <= outer_loc < block_end for stmt_start, block_end, _ in spans):
+            return None
+        return max((where_start for _, _, where_start in spans), key=lambda where_start: (where_start <= outer_loc, -abs(where_start - outer_loc)))
+
+    def declares_nonlocal(self, code, name):
+        """Determine whether the given processed source might declare name global or nonlocal."""
+        return any(name in name_regex.findall(names) for names in re.findall(r"(?<![\w.])(?:global|nonlocal)[ \t]+([^\n;#]*)", code))
 
     def is_matches_var(self, name, scope):
         """Determine whether a not pattern or the pattern of a matches test in the scope chain binds the given name."""
@@ -24443,6 +24495,18 @@ else:
                 )
             ).format(name=name)
             suggestion = None
+        # a name that only the where blocks of other statements bind
+        where_scope = scope
+        while where_scope is not None:
+            where_start = self.other_where_with(original, loc, name, where_scope)
+            if where_start is not None:
+                message = (
+                    "found undefined name '{name}' (what the 'where' block on line {ln} defines can only be used in the statement that it's"
+                    + " for, so to use '{name}' in others too, define it before them instead)"
+                ).format(name=name, ln=self.adjust(lineno(where_start, outer_text(original, loc)[0])))
+                suggestion = None
+                break
+            where_scope = where_scope["parent"]
         # (the interpreter shows a NameError for an undefined name when it runs the code anyway, so it only warns when
         #  there's more to say about it, as in 'square(n) = n * n')
         if self.interpreter_names is not None and message == generic_message and name not in self.interpreter_names:

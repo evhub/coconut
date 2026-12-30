@@ -1497,7 +1497,7 @@ class _coconut_patterns:
 
 
 @_t.overload
-def safe_call(_func: _t.Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> Expected[_T]:
+def safe_call(_func: _t.Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> Expected[_T, Exception]:
     """safe_call is a version of call that catches any Exceptions and
     returns an Expected containing either the result or the error.
 
@@ -1513,21 +1513,21 @@ def safe_call(_func: _t.Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs
 # (their ... goes on its own line since jedi before 0.18, which the language server uses below Python 3.9, reads a one-line
 #  def f(x, /) -> Name[T]: ... as the annotated assignment Name[T]: ..., which breaks its completions)
 @_t.overload
-def safe_call(_func: _t.Callable[[_T1], _T], _x: _T1, /) -> Expected[_T]:
+def safe_call(_func: _t.Callable[[_T1], _T], _x: _T1, /) -> Expected[_T, Exception]:
     ...
 @_t.overload
-def safe_call(_func: _t.Callable[[_T1, _T2], _T], _x: _T1, _y: _T2, /) -> Expected[_T]:
+def safe_call(_func: _t.Callable[[_T1, _T2], _T], _x: _T1, _y: _T2, /) -> Expected[_T, Exception]:
     ...
 @_t.overload
-def safe_call(_func: _t.Callable[[_T1, _T2, _T3], _T], _x: _T1, _y: _T2, _z: _T3, /) -> Expected[_T]:
+def safe_call(_func: _t.Callable[[_T1, _T2, _T3], _T], _x: _T1, _y: _T2, _z: _T3, /) -> Expected[_T, Exception]:
     ...
 @_t.overload
-def safe_call(_func: _t.Callable[[], _T], /) -> Expected[_T]:
+def safe_call(_func: _t.Callable[[], _T], /) -> Expected[_T, Exception]:
     ...
 # (and Pyright can't use any of those when _func is an operator section, which is overloaded)
 if not MYPY:
     @_t.overload
-    def safe_call(_func: _t.Union[__coconut.operator._coconut_right_section[_t.Any], __coconut.operator._coconut_left_section[_t.Any]], _x: _t.Any, /) -> Expected[_t.Any]:
+    def safe_call(_func: _t.Union[__coconut.operator._coconut_right_section[_t.Any], __coconut.operator._coconut_left_section[_t.Any]], _x: _t.Any, /) -> Expected[_t.Any, Exception]:
         ...
 
 
@@ -2113,7 +2113,8 @@ def _coconut_implicit_lambda(func: _t.Callable[..., _T], /) -> _t.Callable[..., 
 
 
 class _coconut_update_target_t(_t.Generic[_V]):
-    def __call__(self, new: _V, /) -> None: ...
+    # (typecheck_messages.py uses the name of this parameter to recognize what Pyright says about it)
+    def __call__(self, _coconut_new_value: _V, /) -> None: ...
 def _coconut_update_target(old: _V, /) -> _coconut_update_target_t[_V]:
     """Get a function that only type checkers see, which takes a value of the type of what an update replaces."""
     ...

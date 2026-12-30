@@ -4040,6 +4040,27 @@ case def for_all_err:
     type(x: int) -> int
     type(x: str) -> str
     case(x) = x.missing  # ERR
+
+# (whether instances of one of these classes could be ones of the other isn't known, which could mean that an earlier case handles
+#  some of what a later one checks for, but not all of the only thing that it checks for)
+class PaidEvent:
+    amount: int = 1
+class NamedEvent:
+    name: str = "a"
+union Ticket:
+    data Waiting(place: int)
+    data Served(clerk: str)
+case def next_ticket:
+    type(ticket: Ticket, event: object) -> Ticket
+    case(class Waiting() as ticket, class PaidEvent(amount=n)) = ticket |> (.place += n)
+    case(class Waiting() as ticket, class NamedEvent(name=_)) = ticket |> (.place += "a")  # ERR
+    case(class Served() as ticket, class PaidEvent()) = ticket |> (.clerk = 2)  # ERR
+    case(class Served() as ticket, class NamedEvent()) = ticket |> (.clrk = "b")  # ERR
+case def ticket_text:
+    type(ticket: Ticket, event: object) -> str
+    case(Waiting(_), class PaidEvent()) = "paid"
+    case(class Waiting() | class Served() as ticket, class NamedEvent()) = ticket.clerk
+    case(ticket, _) = ticket.clerk
 '''
 
 # (these need a specific target)
@@ -9321,6 +9342,42 @@ assert not imported, imported
                     assert "SyntaxError: found undefined name 'missing'" in output, output
                     # (where a Python test file that imports Coconut code gets an error from is shown in terms of the source too)
                     assert "\nmixed_pkg/a.coco:1: in <module>\n    from .sub.b import id_\n" in output, output
+
+        def test_pytest_plugin_fixtures(self):
+            # conftest.py (which can use Coconut modules, compiled in-place like any others) and fixtures that can't be found
+            with using_temp_files({
+                "conftest.py": "import pytest\nfrom fix_mod import double\n@pytest.fixture\ndef four():\n    return double(2)\n",
+                "fix_mod.coco": "def double(x) = x * 2\n",
+                "test_fix.coco": (
+                    "import pytest\n@pytest.fixture\ndef lost(nope) = 1\n\ndef test_four(four) =\n    (assert)(four == 4)\n\n"
+                    + "@pytest.mark.parametrize('x', [\n    1 |> (.+1),\n])\ndef test_lost(x, lost):\n    assert x == lost\n"
+                ),
+            }) as temp_dir:
+                stdout, _, retcode = call_output(
+                    [sys.executable, "-m", "pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider"],
+                    color=False,
+                    cwd=temp_dir,
+                    env=dict(os.environ, PYTHONPATH=os.pathsep.join([temp_dir] + os.environ.get("PYTHONPATH", "").split(os.pathsep))),
+                )
+                assert retcode == 1 and "1 passed, 1 error" in stdout, stdout
+                assert "__coconut_cache__" not in os.listdir(temp_dir), os.listdir(temp_dir)
+                assert os.path.exists(os.path.join(temp_dir, "fix_mod.py")), os.listdir(temp_dir)
+                lines = stdout.replace("\r\n", "\n").splitlines()
+                start = [i for i, line in enumerate(lines) if line.startswith("file ")][0]
+                expected = [
+                    "file {path}, line 8",
+                    "  @pytest.mark.parametrize('x', [",
+                    "      1 |> (.+1),",
+                    "  ])",
+                    "  def test_lost(x, lost):",
+                    "file {path}, line 2",
+                    "  @pytest.fixture",
+                    "  def lost(nope) = 1",
+                    "E       fixture 'nope' not found",
+                ]
+                test_path = os.path.join(os.path.realpath(temp_dir), "test_fix.coco")
+                assert lines[start:start + len(expected)] == [line.format(path=test_path) for line in expected], stdout
+                assert test_path + ":2" in lines, stdout
 
     if LSP:
         def test_lsp(self):

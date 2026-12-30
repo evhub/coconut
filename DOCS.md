@@ -2328,7 +2328,7 @@ which is equivalent to
 ```
 such that the last statement in the block must be an expression, which is assigned to `<var>`.
 
-The variables defined in `<body>` are the ones that its own statements assign to, import, or define, other than any that it declares `global` or `nonlocal`. As usual in Python, the parameters and local variables of functions defined in `<body>` are separate variables, even if they have the same names. Since the variables of `<body>` are new variables, they never change ones with the same names outside of the `where` statement. If `<stmt>` is an assignment to such a name, it assigns to the variable outside, though it uses the one from `<body>` everywhere else, so `x = x + 1 where:` with `x = 2` as its `<body>` sets `x` to `3`.
+The variables defined in `<body>` are the ones that its own statements assign to, import, or define, other than any that it declares `global` or `nonlocal`. As usual in Python, the parameters and local variables of functions defined in `<body>` are separate variables, even if they have the same names. Since the variables of `<body>` are new variables, they never change ones with the same names outside of the `where` statement. If `<stmt>` is an assignment to such a name, it assigns to the variable outside, though it uses the one from `<body>` everywhere else, so `x = x + 1 where:` with `x = 2` as its `<body>` sets `x` to `3`. As they're only available in the `where` statement itself, Coconut warns about using one anywhere else as an undefined name.
 
 The `where:` for a [`match` expression](#match-expressions) goes on a line of its own after the `match` block instead, at the same indentation as the statement, while one for just one of its cases goes after the case's result:
 ```coconut
@@ -4847,7 +4847,7 @@ def describe(text: str) -> str:
         case Expected(error=ValueError()):
             return "has something that isn't a number"
 ```
-Since it could catch any error, `safe_call` gives an `Expected[T]`, which `.expect_error` then narrows down to the errors that it's given (raising any others). `and_then` and `join` can give either of the two errors, and `or_else` and `map_error` only the new one. An `Expected` that's made with a result can be used as one with any type of error, so for type checkers to check the errors of a variable that starts out as one, annotate it, as in `total: Expected[int, ParseError] = Expected(0)`.
+Since it could catch any `Exception`, `safe_call` gives an `Expected[T, Exception]`, which `.expect_error` then narrows down to the errors that it's given (raising any others). `and_then` and `join` can give either of the two errors, and `or_else` and `map_error` only the new one. An `Expected` that's made with a result can be used as one with any type of error, so for type checkers to check the errors of a variable that starts out as one, annotate it, as in `total: Expected[int, ParseError] = Expected(0)`.
 
 An `Expected`'s error has to be an exception. If the errors in your code are data instead, use a [`union`](#union) of your own:
 ```coconut
@@ -5011,7 +5011,7 @@ _Deprecated: `of` is available as a deprecated alias for `call`. Note that depre
 
 **safe_call**(_func_, /, *_args_, \*\*_kwargs_)
 
-Coconut's `safe_call` is a version of [`call`](#call) that catches any `Exception`s and returns an [`Expected`](#expected) containing either the result or the error.
+Coconut's `safe_call` is a version of [`call`](#call) that catches any `Exception`s and returns an [`Expected`](#expected) (an `Expected[T, Exception]`, for type checkers) containing either the result or the error.
 
 `safe_call` is effectively equivalent to:
 ```coconut

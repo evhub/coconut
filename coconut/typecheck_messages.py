@@ -183,6 +183,16 @@ never_matches_message = (
     " (data patterns match all of the data type's fields; end it with '**_' to ignore the rest, or use 'class {cls}()' or '{cls}(*_)' to only check the type)"
 )
 
+# what type checkers say about an update section that sets something to a value of another type (see _coconut_update_target_t in
+#  Coconut's stubs)
+update_type_regexes = (
+    # Pyright
+    re.compile(r'^Argument of type "(?P<new>.*?)" cannot be assigned to parameter "_coconut_new_value" of type "(?P<old>.*?)" in function "__call__"', re.S),
+    # MyPy
+    re.compile(r'^Argument 1 to "__call__" of\s+"_coconut_update_target_t" has\s+incompatible type\s+"(?P<new>.*?)";\s+expected\s+"(?P<old>.*?)"', re.S),
+)
+update_type_message = 'update gives something of type "{old}" a value of type "{new}"'
+
 # (what never_matches_message starts with, and what type checkers say about too many positional arguments in a class pattern, or
 #  about the fields that those would get, which is what they see instead below Python 3.10)
 never_matches_copy_regex = re.compile(r"data pattern '(?P<cls>\w+)\(\.\.\.\)' never matches")
@@ -1046,6 +1056,9 @@ def clean_message(message):
         and not any(internal in message for internal in ("@base", "match_must_", "must_not_be_text", "._coconut_op_"))
     ):
         return message
+
+    for regex in update_type_regexes:
+        message = regex.sub(lambda match: update_type_message.format(**match.groupdict()), message)
 
     check_message = rewrite_check_message(message)
     if check_message is not None:

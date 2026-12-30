@@ -863,7 +863,7 @@ class CaseChecks(object):
     (None, None), they'd report that x could still be None in a later Cons(x) or (None, x), so x has to be an Any instead.
 
     What's checked is given as (what's matched, the field or index of what in that, ...), and each check of it as (kind, value)."""
-    __slots__ = ("comp", "checks", "names", "alternatives", "guard_aliases", "guard_checked", "guard_narrows", "needs_passed", "shown_any", "tracked", "unseen", "arg_types")
+    __slots__ = ("comp", "checks", "names", "alternative_names", "alternatives", "guard_aliases", "guard_checked", "guard_narrows", "needs_passed", "shown_any", "tracked", "unseen", "arg_types")
 
     # the most alternatives to keep track of for a case, and the most to try when working out whether cases handle everything
     max_alternatives = 64
@@ -879,6 +879,8 @@ class CaseChecks(object):
         self.alternatives = [OrderedDict()]
         # [(name, what it's bound to), ...]
         self.names = []
+        # [a name for each time that it's bound to something else only because another alternative of an or pattern binds it, ...]
+        self.alternative_names = []
         # the names that are bound to the same thing as another one that the guard checks
         self.guard_aliases = set()
         # what the guard checks the type of
@@ -960,7 +962,7 @@ class CaseChecks(object):
         # (a name that's bound more than once has to be bound to the same thing)
         bound_names = [name for name, _ in self.names]
         for name in OrderedDict.fromkeys(bound_names):
-            if bound_names.count(name) > 1:
+            if bound_names.count(name) - self.alternative_names.count(name) > 1:
                 name_pos = [pos for other_name, pos in self.names if other_name == name]
                 self.add_alternatives([lambda pos=pos, name=name: self.add_check(pos, "other", name) for pos in name_pos])
                 for pos in name_pos:
@@ -1056,9 +1058,21 @@ class CaseChecks(object):
             else:
                 parts = self.get_parts(pos, self.known_except(pos))
                 old_names = self.names
-                self.names = []
-                self.add_alternatives([lambda match=match: self.add_match(match, pos) for match in tokens])
-                self.names = old_names + list(OrderedDict.fromkeys(self.names))
+                all_names = []
+
+                def add_alternative(match):
+                    """Add what the given alternative does, and put what it binds in all_names."""
+                    self.names = []
+                    self.add_match(match, pos)
+                    all_names.append(list(OrderedDict.fromkeys(self.names)))
+                self.add_alternatives([lambda match=match: add_alternative(match) for match in tokens])
+                new_names = list(OrderedDict.fromkeys(bound for names in all_names for bound in names))
+                for name in OrderedDict.fromkeys(name for name, _ in new_names):
+                    num_bound, most_bound = len([True for other, _ in new_names if other == name]), max(
+                        len([True for other, _ in names if other == name]) for names in all_names
+                    )
+                    self.alternative_names += [name] * (num_bound - most_bound)
+                self.names = old_names + new_names
                 # (MyPy, and Pyright without a match statement, think that it could be of a new class that inherits from its type and
                 #  one that it's not supposed to be able to be)
                 if self.comp.use_mypy_types or not has_match_statement:
@@ -1631,6 +1645,11 @@ class CaseChecks(object):
                     for part in parts if len(parts) > 1 else ():
                         all_known.append(known.copy())
                         all_known[-1][checked_pos] = list(part.checks) + checks
+        # whether every way that this case can match needs the same of the given thing
+        needs_of_pos = [
+            dict((checked_pos, checks) for checked_pos, checks in known.items() if checked_pos[:len(pos)] == pos) for known in self.alternatives
+        ]
+        checks_are_same = all(needs == needs_of_pos[0] for needs in needs_of_pos)
         for known in all_known[:self.max_alternatives]:
             possible = [
                 (case, alternative) for case in earlier
@@ -1676,6 +1695,10 @@ class CaseChecks(object):
                         for type_checks in all_types:
                             type_known = others.copy()
                             type_known[checked_pos] = known.get(checked_pos, []) + [check for check in type_checks if check not in known.get(checked_pos, ())]
+                            # (if they handled everything that passes just what this case checks for, then it could never match, so
+                            #  that doesn't say that what it does match can't be of some type, unless it could match in another way)
+                            if checks_are_same and all(check in known.get(part_pos, ()) for part_pos, part_checks in type_known.items() for check in part_checks):
+                                continue
                             if self.all_handled(type_known, [other for _, other in possible]):
                                 handled.append(type_checks)
                         if (len(handled) == len(all_types) if needs_all else handled) and not (
@@ -1929,7 +1952,8 @@ def add_python_match(code, matcher, match, item, old_names, new_names, hidden_na
     # (hidden_names has any of these already)
     mypy_hidden_names, matcher.mypy_hidden_names = matcher.mypy_hidden_names, ()
     # (MyPy thinks that the keys and values that those get when it doesn't know what's matched are objects, rather than Anys)
-    cases = matcher.python_cases(match, bound, class_vars, suppress=hidden_names + (dict_rest_names(match) if matcher.comp.use_mypy_types else []))
+    suppress = hidden_names + (dict_rest_names(match) if matcher.comp.use_mypy_types else [])
+    cases = matcher.python_cases(match, bound, class_vars, suppress=suppress)
     if len(cases) == 1:
         (pattern, _, _, _), = cases
         bound = bound[len(old_names):]
@@ -1939,11 +1963,11 @@ def add_python_match(code, matcher, match, item, old_names, new_names, hidden_na
         class_vars = {}
         pattern, _ = matcher.python_pattern(match, old_names[:], class_vars, suppress=new_names)
         bound = []
-        if new_names and not old_names and item != any_item and not hidden_names:
+        if any(name not in suppress for name in new_names) and item != any_item:
             top_level_matches, matcher.top_level_matches = matcher.top_level_matches, [(match, item)]
             shares_subject, matcher.shares_subject = matcher.shares_subject, False
             try:
-                shadow, bound = matcher.type_checking_shadow_stmts()
+                shadow, bound = matcher.type_checking_shadow_stmts(old_names=old_names, suppress=suppress)
             finally:
                 matcher.top_level_matches = top_level_matches
                 matcher.shares_subject = shares_subject
