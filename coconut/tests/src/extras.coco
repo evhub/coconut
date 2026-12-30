@@ -66,8 +66,9 @@ SKIP_API_TESTS = get_bool_env_var("COCONUT_TEST_SKIP_API_EXTRAS", False)
 
 # (what's in the messages of errors depends on what can be shown, which on Windows isn't much if this is run by another program;
 #  test_output_encoding in main_test.py tests that)
-if WINDOWS and hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8")
+reconfigure_stdout = getattr(sys.stdout, "reconfigure", None)
+if WINDOWS and reconfigure_stdout is not None:
+    reconfigure_stdout(encoding="utf-8")
 
 
 def assert_raises(c, Exc, not_Exc=None, err_has=None) -> None:
