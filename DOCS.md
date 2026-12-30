@@ -359,7 +359,9 @@ When Coconut compiles a `.coco` file, it will compile to another file with the s
 
 If an extension other than `.py` is desired for the compiled files, then that extension can be put before `.coco` in the source file name, and it will be used instead of `.py` for the compiled files. For example, `name.coco` will compile to `name.py`, whereas `name.abc.coco` will compile to `name.abc`.
 
-As in Python, source files are in UTF-8 unless one of their first two lines is a comment that [says otherwise](https://peps.python.org/pep-0263/), such as `# -*- coding: latin-1 -*-`. Compiled files are always in UTF-8, and [`--format`](#formatting) keeps files in the encoding that they're in.
+As in Python, source files are in UTF-8 unless one of their first two lines is a comment that [says otherwise](https://peps.python.org/pep-0263/), such as `# -*- coding: latin-1 -*-`, and so is code that's piped into `coconut`. Compiled files are always in UTF-8 and always have `\n` line endings, even on Windows, so that what a file compiles to doesn't depend on where it's compiled, and [`--format`](#formatting) keeps files in the encoding and with the line endings that they have.
+
+On Windows, Python by default gives a program whose output goes to a file or another program an encoding that doesn't have most characters, such as `→`. Coconut then writes `\u2192` instead when it's showing code, but as in Python, your own programs get a `UnicodeEncodeError` for printing one, unless you set the `PYTHONUTF8` environment variable to `1` (which is what Python 3.15 does by default).
 
 #### Compilation Modes
 

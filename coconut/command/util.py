@@ -900,7 +900,7 @@ def set_mypy_path(ensure_stubs=True):
     if original is None:
         new_mypy_path = install_dir
     elif not original.startswith(install_dir):
-        new_mypy_path = install_dir + ":" + original
+        new_mypy_path = install_dir + os.pathsep + original
     else:
         new_mypy_path = None
     if new_mypy_path is not None:
@@ -939,11 +939,21 @@ def is_empty_pipe(pipe, default=None):
     """Determine if the given pipe file object is empty."""
     if pipe.closed:
         return True
-    if not WINDOWS:
-        try:
+    try:
+        if not WINDOWS:
             return not select([pipe], [], [], 0)[0]
-        except Exception:
-            logger.log_exc()
+        # (on Windows, select only works on sockets)
+        elif not PY2:
+            import _winapi
+            import msvcrt
+            try:
+                return not _winapi.PeekNamedPipe(msvcrt.get_osfhandle(pipe.fileno()), 0)[0]
+            except BrokenPipeError:
+                # (everything that was written to it has been read, and nothing has it open to write anything else)
+                return True
+    except Exception:
+        # (such as if it isn't really a pipe)
+        logger.log_exc()
     return default
 
 

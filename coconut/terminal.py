@@ -60,6 +60,7 @@ from coconut.constants import (
 from coconut.util import (
     is_closed_pipe_error,
     get_clock_time,
+    get_encoding,
     get_name,
     displayable,
     first_import_time,
@@ -361,7 +362,13 @@ class Logger(object):
         if full_message:
             with writing_output():
                 # we use end="" to ensure atomic printing (and so we add the end in earlier)
-                print(full_message, file=file, end="", flush=flush, **kwargs)
+                try:
+                    print(full_message, file=file, end="", flush=flush, **kwargs)
+                except UnicodeEncodeError:
+                    # (such as when our output goes to a pipe or a file on Windows, where Python by default uses an encoding that
+                    #  doesn't have most characters; Python shows errors with them this way too)
+                    encoding = get_encoding(file)
+                    print(full_message.encode(encoding, "backslashreplace").decode(encoding), file=file, end="", flush=flush, **kwargs)
 
     def print(self, *messages, **kwargs):
         """Print messages to stdout."""

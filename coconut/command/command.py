@@ -95,7 +95,9 @@ from coconut.constants import (
     error_color_code,
     jupyter_console_commands,
     base_default_jobs,
+    max_windows_jobs,
     WASM,
+    WINDOWS,
     create_package_retries,
     default_use_cache_dir,
     coconut_cache_dir,
@@ -178,7 +180,8 @@ from coconut.command.cli import arguments, cli_version
 from coconut.project_config import find_project_config_file, load_project_config
 
 # matches the location at the start of a MyPy error line (path.py:line: or path.py:line:col:)
-mypy_location_regex = re.compile(r"^(?P<path>[^:\n]+\.pyi?):(?P<ln>\d+)(?::\d+)?(?P<rest>: .*)$")
+#  (where the path can start with a drive on Windows)
+mypy_location_regex = re.compile(r"^(?P<path>(?:[A-Za-z]:)?[^:\n]+\.pyi?):(?P<ln>\d+)(?::\d+)?(?P<rest>: .*)$")
 
 # matches the compiled location that map_mypy_line puts at the end of a MyPy message
 mypy_compiled_location_regex = re.compile(r" \(compiled: [^\n]*?:\d+\)")
@@ -739,7 +742,7 @@ class Command(object):
             #  (e.g. when using the import hook or -m/--module) the stdin belongs to the user's program
             elif interact and args.module is None and stdin_readable():
                 logger.log("Reading piped input from stdin...")
-                read_stdin = sys.stdin.read()
+                read_stdin = self.read_stdin("<stdin>")[0].replace("\r\n", "\n").replace("\r", "\n")
                 if read_stdin:
                     self.set_current_dir_first()
                     self.execute(self.parse_block(read_stdin), filename="<stdin>", register_errors=True, source=read_stdin)
@@ -1090,6 +1093,12 @@ class Command(object):
         for shown_path, source, formatted in changed:
             self.show_formatting_diff(source + "\n", formatted + "\n", shown_path)
 
+    def read_stdin(self, shown_path):
+        """Read the Coconut code on standard input, returning (the code, with its line endings as they are, the encoding that it's in)."""
+        # (reading bytes also means that the code is in UTF-8, as in a file, whatever Python uses for text by default)
+        code = getattr(sys.stdin, "buffer", sys.stdin).read()
+        return self.decode_source(code, shown_path) if isinstance(code, bytes) else (code, default_encoding)
+
     def format_stdin(self, check=False, line_length=None, filename=None):
         """Format the Coconut code on standard input, writing the formatted code to standard output,
         or with check, show what formatting it would change.
@@ -1098,10 +1107,8 @@ class Command(object):
         (else it's the current directory's), and whether it's a notebook."""
         from coconut.formatter import format_code, configured_line_length
         # (reading and writing bytes keeps \r\n line endings, which format_code keeps too)
-        code, encoding = getattr(sys.stdin, "buffer", sys.stdin).read(), default_encoding
         shown_path = showpath(filename) if filename is not None else "<stdin>"
-        if isinstance(code, bytes):
-            code, encoding = self.decode_source(code, shown_path)
+        code, encoding = self.read_stdin(shown_path)
         if filename is not None and is_notebook_path(filename):
             formatted, changed, failed = self.format_notebook(code, filename, line_length)
             for shown_cell_path, err in failed:
@@ -1499,6 +1506,8 @@ class Command(object):
         jobs = self.jobs if self.jobs is not None else base_default_jobs
         if jobs == "sys":
             return None
+        elif WINDOWS:
+            return min(jobs, max_windows_jobs)
         else:
             return jobs
 

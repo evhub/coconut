@@ -8428,6 +8428,102 @@ from .missing import *
                 (["coconut", "-c", "x = = 1"], False, "x = = 1"),
                 (["coconut-run", "bad.coco"], True, ""),
                 # (while a program that we run gets the error that it would from Python)
+    def test_output_encoding(self):
+        # Python writes text to a pipe or a file on Windows in an encoding that doesn't have most characters, which shouldn't be an
+        #  error for anything that Coconut writes itself
+        run_dir = tempfile.mkdtemp()
+        try:
+            env = dict(os.environ, PYTHONIOENCODING="cp1252", PYTHONUTF8="0")
+
+            def run(args, stdin=b""):
+                process = subprocess.Popen([sys.executable, "-m"] + args, cwd=run_dir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                stdout, stderr = process.communicate(stdin)
+                return process.returncode, stdout.decode("cp1252").replace("\r\n", "\n"), stderr.decode("cp1252").replace("\r\n", "\n")
+
+            for name, code in (("a.coco", "x = u'\u2192 \xe9'\n"), ("bad.coco", "x = 1\ny = '\u2192' 1 = 1\n")):
+                with univ_open(os.path.join(run_dir, name), "w") as source_file:
+                    source_file.write(code)
+            retcode, stdout, stderr = run(["coconut", "a.coco", "--display", "--no-write", "--no-cache"])
+            assert retcode == 0 and "\\u2192 \xe9'" in stdout, (retcode, stdout[-1000:], stderr)
+            retcode, stdout, stderr = run(["coconut", "--ai-docs"])
+            assert retcode == 0 and stdout and not stderr, (retcode, stderr)
+            retcode, stdout, stderr = run(["coconut", "bad.coco", "--no-write", "--no-cache"])
+            assert retcode == 1 and "CoconutParseError" in stderr and "y = '?' 1 = 1" in stderr and "report this" not in stderr, (retcode, stdout, stderr)
+            if sys.version_info >= (3, 8):
+                retcode, stdout, stderr = run(["coconut.lsp", "compile", "a.coco"])
+                assert retcode == 0 and "\\u2192 \xe9'" in stdout, (retcode, stdout[-1000:], stderr)
+            # (code on standard input is in UTF-8, or what it says it's in, as it is in a file)
+            code = "x = u'\u2192\xe9'\r\nassert [ord(c) for c in x] == [0x2192, 0xe9]\r\nprint('ran')\r\n"
+            for stdin in (code.encode("utf-8"), b"# coding: latin-1\n" + code.replace("\u2192", "\\u2192").encode("latin-1")):
+                retcode, stdout, stderr = run(["coconut"], stdin)
+                assert retcode == 0 and stdout == "ran\n", (retcode, stdout, stderr)
+        finally:
+            shutil.rmtree(run_dir)
+
+    def test_line_endings(self):
+        # what a file compiles to is the same on every platform, whatever line endings the file has
+        test_dir = tempfile.mkdtemp()
+        try:
+            compiled = []
+            for i, newline in enumerate((b"\n", b"\r\n")):
+                src_dir, dest_dir = os.path.join(test_dir, str(i), "src"), os.path.join(test_dir, str(i), "dest")
+                os.makedirs(src_dir)
+                with open(os.path.join(src_dir, "some_file.coco"), "wb") as opened:
+                    opened.write(newline.join((b"def f(x) = x", b"s = \"\"\"a", b"b\"\"\"", b"")))
+                call_coconut([src_dir, dest_dir, "--package", "--no-cache"])
+                for name in ("some_file.py", "__coconut__.py"):
+                    with open(os.path.join(dest_dir, name), "rb") as opened:
+                        contents = opened.read()
+                    assert b"\r" not in contents, (newline, name)
+                    compiled.append(contents)
+            assert compiled[:2] == compiled[2:]
+        finally:
+            shutil.rmtree(test_dir)
+
+    def test_idle_stdin(self):
+        # (such as when an editor or another program runs us without closing the standard input that it gives us)
+        run_dir = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(run_dir, "a.coco"), "w") as source_file:
+                source_file.write("x = 1\n")
+            process = subprocess.Popen([sys.executable, "-m", "coconut", "a.coco"], cwd=run_dir, stdin=subprocess.PIPE)
+            for _ in range(1200):
+                if process.poll() is not None:
+                    break
+                time.sleep(0.1)
+            exited = process.poll() is not None
+            # (which is what it would be waiting for)
+            process.stdin.close()
+            assert process.wait() == 0
+            assert exited
+        finally:
+            shutil.rmtree(run_dir)
+
+    def test_windows_command_line(self):
+        from coconut.command import command, util
+        # (a drive isn't where the path ends)
+        for path in ("C:\\dir\\a file.py", "D:/dir/a.pyi", "dir/a.py", "/dir/a.py"):
+            for column in ("", ":5"):
+                match = command.mypy_location_regex.match(path + ":3" + column + ": error: bad  [misc]")
+                assert match and match.group("path", "ln", "rest") == (path, "3", ": error: bad  [misc]"), path
+        cmd = command.Command()
+        old_windows, old_pathsep, old_mypy_path = command.WINDOWS, os.pathsep, os.environ.get("MYPYPATH")
+        try:
+            command.WINDOWS = True
+            for jobs, max_workers in (("sys", None), (4, 4), (100, 61)):
+                cmd.jobs = jobs
+                assert cmd.get_max_workers() == max_workers, jobs
+            os.pathsep = ";"
+            os.environ["MYPYPATH"] = "C:\\stubs"
+            stubs_dir = util.set_mypy_path(ensure_stubs=False)
+            assert os.environ["MYPYPATH"] == stubs_dir + ";C:\\stubs"
+        finally:
+            command.WINDOWS, os.pathsep = old_windows, old_pathsep
+            if old_mypy_path is None:
+                os.environ.pop("MYPYPATH", None)
+            else:
+                os.environ["MYPYPATH"] = old_mypy_path
+
                 (["coconut-run", "own.coco"], False, "BrokenPipeError: mine" if sys.version_info >= (3, 3) else "mine"),
                 ([sys.executable, "-m", "coconut.formatter", "--check", "a.coco", "b.coco"], False, ""),
                 ([sys.executable, "-m", "coconut.formatter", "--help"], False, ""),

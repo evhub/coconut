@@ -1571,6 +1571,9 @@ kilobyte = 1024
 min_stack_size_kbs = 160
 
 # (WebAssembly platforms, e.g. Pyodide, have no processes)
+# (the most processes that ProcessPoolExecutor allows on Windows, which can't wait for more of them at once)
+max_windows_jobs = 61
+
 base_default_jobs = "sys" if not PY26 and not WASM else 0
 
 # the formatter splits lines that are this many characters or longer, unless set with --line-length or [tool.coconut]

@@ -744,7 +744,8 @@ def without_cache_dir(path):
 
 def write_atomically(path, contents):
     """Write the given contents to the given text file such that anything else that opens it, such as another process that's
-    importing it, always gets either all of the old contents or all of the new ones."""
+    importing it, always gets either all of the old contents or all of the new ones. Its line endings are always \\n, so that what
+    gets compiled is the same on every platform."""
     import threading
     # (if it's a link, what it links to is what gets written to)
     real_path = os.path.realpath(path)
@@ -754,7 +755,7 @@ def write_atomically(path, contents):
         temp_path = real_path + "." + str(os.getpid()) + "." + str(threading.current_thread().ident) + ".tmp"
         try:
             try:
-                with univ_open(temp_path, "w") as opened:
+                with univ_open(temp_path, "w", newline="\n") as opened:
                     opened.write(contents)
                 if os.path.exists(real_path):
                     shutil.copymode(real_path, temp_path)
@@ -769,7 +770,7 @@ def write_atomically(path, contents):
             pass
         else:
             return
-    with univ_open(path, "w") as opened:
+    with univ_open(path, "w", newline="\n") as opened:
         opened.write(contents)
 
 
