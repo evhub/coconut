@@ -413,7 +413,7 @@ class EqualByIdentity(object):
 
 class Failure(object):
     """What didn't match: what the value at place is, or what else is wrong with it, if actual is given, and what the pattern needs there,
-    or, if must is given, what it needs that value to do. says_type is whether it's the type of the value that didn't match. If message is
+    or, if must is given, what it needs that value, which is Unsure if it's not known how to show it, to do. says_type is whether it's the type of the value that didn't match. If message is
     given, it's what there is to say instead, as the parts of it before and after what to call the pattern."""
 
     def __init__(self, place=None, needs=None, value=None, actual=None, must=None, says_type=False, message=None, is_obvious=False):
@@ -436,7 +436,7 @@ class Failure(object):
         if self.message is not None:
             return self.message
         shown = str(self.place) + " "
-        if self.must is not None and self.place.is_root():
+        if self.must is not None and (self.place.is_root() or self.value is Unsure):
             return shown + "doesn't " + self.must + ", but ", " " + need + " it to"
         if self.actual is not None:
             shown += self.actual
@@ -1075,25 +1075,40 @@ class Explainer(object):
 
     def describe_search(self, stmt):
         """Get what to say if the given loop didn't find anything."""
-        place = None
         for node in ast.walk(stmt.iter):
             if isinstance(node, ast.Name) and node.id in self.env:
-                place = self.env[node.id].place
-                value = self.env[node.id].value
+                look = self.env[node.id]
                 break
         else:
             try:
                 look = self.look([node for node in ast.walk(stmt.iter) if called_name(node) == "len"][0].args[0])
             except Exception:
                 return None
-            place, value = look.place, look.value
-        if not isinstance(place, Place):
+        if not isinstance(look.place, Place):
             return None
-        if type(value) in (list, tuple):
+        if type(look.value) in (list, tuple):
             needs = self.searched_const(stmt)
             if needs is not None:
-                return Failure(place, value=value, must="contain " + needs)
-        return Failure(message=("nothing in " + str(place) + " matches what ", " looks for there"))
+                value = self.get_searched(look)
+                # ('abc' has 'ab' in it, but not as an item)
+                return Failure(look.place, value=value, must="contain " + ("" if isinstance(value, (list, tuple)) else "the item ") + needs)
+        return Failure(message=("nothing in " + str(look.place) + " matches what ", " looks for there"))
+
+    def get_searched(self, look):
+        """Get the value that the given list has the items of, or Unsure if it might have other ones now."""
+        if called_name(look.code) != "list":
+            return Unsure
+        try:
+            value = self.look(look.code.args[0]).value
+        except Exception:
+            return Unsure
+        if type(value) in (type(b""), type("")):
+            return value
+        for cls in (list, tuple):
+            if isinstance(value, cls):
+                items = list(cls.__iter__(value))
+                return value if len(items) == len(look.value) and all(item is old for item, old in zip(items, look.value)) else Unsure
+        return Unsure
 
     def searched_const(self, stmt):
         """Get the code for the constant that the given loop looks for, or None if it looks for anything else."""
@@ -1202,6 +1217,9 @@ class Explainer(object):
             look = self.look(left)
             return Failure(look.place, code_of(right), value=look.value, is_obvious=look.place.is_root())
         elif isinstance(op, ast.IsNot) or is_sentinel(right):
+            if is_constant(right) and called_name(self.look(left).code) not in ("match_fields", "match_data_fields"):
+                look = self.look(left)
+                return None if look.place is None else Failure(look.place, "something other than " + code_of(right), look.value, is_obvious=look.place.is_root())
             return self.describe_missing(left)
         elif isinstance(op, ast.In):
             if names_in(left) and is_match_var(left):

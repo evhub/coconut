@@ -13425,7 +13425,17 @@ changed = 5
         ]),
         ("[a, a]", [("[1, 2]", ["[1] is 2, but the pattern needs the same as a, which is 1"])]),
         ("[a, (b, a)]", [("[object.__new__(Same), (1, object.__new__(Same))]", ["[1][1] is Same(), but the pattern needs the same as a, which isn't equal to it"])]),
-        ("[*_, 'b', *_]", [("[1, 2]", ["the argument doesn't contain 'b', but the pattern needs it to"])]),
+        ("[*_, 'b', *_]", [
+            ("[1, 2]", ["the argument doesn't contain 'b', but the pattern needs it to"]),
+            ("iter('ac')", ["the argument doesn't contain the item 'b', but the pattern needs it to"]),
+        ]),
+        ("(a, [*_, 'bc', *_])", [
+            ("(1, 'abc')", ["[1] is 'abc', but the pattern needs it to contain the item 'bc'"]),
+            ("(1, (2, 3))", ["[1] is (2, 3), but the pattern needs it to contain 'bc'"]),
+        ]),
+        ("[1, (not None)]", [("[1, None]", ["[1] is None, but the pattern needs something other than None"])]),
+        ("{'a': (not None), **_}", [("{'a': None}", ["['a'] is None, but the pattern needs something other than None"])]),
+        ("{'a': (not True), **_}", [("{'a': True}", ["['a'] is True, but the pattern needs something other than True"]), ("{}", ["the argument has no key 'a', which the pattern needs"])]),
         ("[*_, P(_, 1), *_]", [("[1, P(1, 2)]", ["nothing in the argument matches what the pattern looks for there"])]),
         # (without taking anything more from an iterator)
         ("(| 1, 2, *_ |)", [
