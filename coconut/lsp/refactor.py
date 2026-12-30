@@ -873,6 +873,7 @@ class Refactorer(object):
 
     def span(self, items):
         """Where items start and end, including the backslash before a name that's escaped."""
+        check(items)
         (line, col), end = start_of(items), end_of(items[-1:])
         if items[0].escaped:
             check(self.char_at(line, col - 1) == "\\")
@@ -1372,6 +1373,7 @@ class Refactorer(object):
         is_whole = all(parent.kind == "paren" for parent, _ in above)
         siblings, i = path[-1]
         items = siblings[i].items
+        check(not items[0].is_name("__all__"))  # (which is read without being run)
         name = self.new_name("value")
         line, col = self.span(items)[0]
         if is_whole and region.is_statement:
