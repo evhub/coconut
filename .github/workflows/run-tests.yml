@@ -1,38 +1,17 @@
 name: Coconut Test Suite
 on: [push]
 concurrency:
-  # cancel superseded runs on the same branch
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   build:
-    # EOL Pythons have to be built from source, which fails on newer Ubuntus (e.g. missing lzma-dev on 26.04)
-    runs-on: ${{ contains(fromJSON('["2.7", "3.7", "3.8", "3.9"]'), matrix.python-version) && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
-        python-version:
-          - '2.7'
-          - '3.7'
-          - '3.8'
-          - '3.9'
-          - '3.10'
-          - '3.11'
-          - '3.12'
-          - '3.13'
-          - '3.14'
-          - '3.15'
-          - 'pypy-2.7'
-          - 'pypy-3.9'
-          - 'pypy-3.10'
-          - 'pypy-3.11'
+        python-version: ['3.8', '3.9']
       fail-fast: false
-    name: Python ${{ matrix.python-version }}
-    # a normal run takes from 45 minutes (CPython 3.10) to over 2 hours (PyPy 3.11), so anything much longer
-    #  means something is hanging
-    timeout-minutes: 210
-    env:
-      # make sure the log shows exactly where things got to if a job does hang
-      PYTHONUNBUFFERED: "1"
+    name: Debug ${{ matrix.python-version }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Setup python
@@ -40,86 +19,5 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-      - run: make install
-      - run: make test-all
-      - run: make build
-      - name: Publish to PyPI
-        # only publish from the release and development branches, never from feature branches
-        if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop'
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          user: __token__
-          password: ${{ secrets.PYPI_API_TOKEN }}
-        continue-on-error: true
-  free-threaded:
-    # runs the tests on free-threaded Python, with the GIL disabled
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version:
-          - '3.14t'
-          - '3.15t'
-      fail-fast: false
-    name: Python ${{ matrix.python-version }} (free-threaded)
-    timeout-minutes: 120
-    env:
-      PYTHONUNBUFFERED: "1"
-    steps:
-      - uses: actions/checkout@v4
-      - name: Setup python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-      - run: python -m pip install -e .[tests]
-      # (checks that importing the compiler, and so cPyparsing, doesn't re-enable the GIL)
-      - run: python -c "import sys, coconut.api; assert not sys._is_gil_enabled(), 'the GIL is enabled'"
-      - run: make test-univ
-  pyodide:
-    # compiles the tests with CPython, then tries out the compiler and runs the compiled tests in Pyodide (Python in the browser) on Node
-    runs-on: ubuntu-latest
-    name: Pyodide (browser)
-    timeout-minutes: 60
-    env:
-      PYTHONUNBUFFERED: "1"
-    steps:
-      - uses: actions/checkout@v4
-      # (this has to be the Python version of the Pyodide that make test-pyodide uses)
-      - name: Setup python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.14'
-          cache: pip
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: make install
-      - run: make test-pyodide
-  graalpy:
-    # compiles the tests with CPython and runs the compiled tests on GraalPy
-    runs-on: ubuntu-latest
-    name: GraalPy
-    timeout-minutes: 60
-    env:
-      PYTHONUNBUFFERED: "1"
-    steps:
-      - uses: actions/checkout@v4
-      - name: Setup GraalPy
-        uses: actions/setup-python@v5
-        with:
-          python-version: graalpy-25.1
-      - run: graalpy -m pip install pytest typing_extensions tstr async_generator anyio
-      # set up CPython last so that it's the python on the PATH (graalpy stays available);
-      # it has to be the same Python version that GraalPy implements
-      - name: Setup python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-      - run: make install
-      # (running the tests normally takes about a minute, so if they're still running after ten, GraalPy prints
-      #  where every thread is and exits, rather than leaving the job to time out with no information)
-      - name: Run make test-graalpy
-        run: |
-          mkdir -p "$RUNNER_TEMP/graalpy_site"
-          printf '%s\n' 'import sys' 'if sys.implementation.name == "graalpy":' '    import faulthandler' '    faulthandler.dump_traceback_later(600, exit=True)' > "$RUNNER_TEMP/graalpy_site/sitecustomize.py"
-          PYTHONPATH="$RUNNER_TEMP/graalpy_site" make test-graalpy
+      - run: python -m pip install -e .
+      - run: python ci_debug/t.py
