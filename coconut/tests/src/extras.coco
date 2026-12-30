@@ -14416,6 +14416,15 @@ def test_typecheck_messages() -> bool:
             """Argument 1 to "must_not_be_text" has incompatible type\n"MatchedText[Literal['a', 'b']]"; expected "MatchedText[object] | None"  [arg-type]""",
             string_pattern("Literal['a', 'b']") + "  [arg-type]",
         ),
+        # update sections
+        (
+            'Argument of type "Literal[2]" cannot be assigned to parameter "_coconut_new_value" of type "str" in function "__call__"\n  "Literal[2]" is not assignable to "str"',
+            'update gives something of type "str" a value of type "Literal[2]"\n  "Literal[2]" is not assignable to "str"',
+        ),
+        (
+            'Argument 1 to "__call__" of "_coconut_update_target_t" has\nincompatible type "int"; expected "str"  [arg-type]',
+            'update gives something of type "str" a value of type "int"  [arg-type]',
+        ),
         # (anything else is left alone)
         ('Too many positional patterns for class "Point"; expected 2 but received 3', 'Too many positional patterns for class "Point"; expected 2 but received 3'),
         ('Cannot access attribute "x" for class "int"', 'Cannot access attribute "x" for class "int"'),

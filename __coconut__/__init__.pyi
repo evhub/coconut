@@ -2131,7 +2131,8 @@ def _coconut_implicit_lambda(func: _t.Callable[..., _T], /) -> _t.Callable[..., 
 
 
 class _coconut_update_target_t(_t.Generic[_V]):
-    def __call__(self, new: _V, /) -> None: ...
+    # (typecheck_messages.py uses the name of this parameter to recognize what Pyright says about it)
+    def __call__(self, _coconut_new_value: _V, /) -> None: ...
 def _coconut_update_target(old: _V, /) -> _coconut_update_target_t[_V]:
     """Get a function that only type checkers see, which takes a value of the type of what an update replaces."""
     ...
