@@ -463,7 +463,7 @@ class ExpressionParser(object):
                 break
             i += 1 if kind in ("call", "index") else 2
             if kind in ("call", "partial"):
-                args = self.arguments(items[i - 1])
+                args = self.arguments(items[i - 1], is_partial=kind == "partial")
                 nodes = [arg.node for arg in args if arg.node is not None]
             else:
                 args = None
@@ -471,10 +471,15 @@ class ExpressionParser(object):
             node = Node(kind, items[:i], parts=parts + [(part, not maybe) for part in nodes], callee=before, args=args)
         return node if node is not None else opaque(items)
 
-    def arguments(self, group):
+    def arguments(self, group, is_partial=False):
         args = []
         if not group.items:
             return args
+        if is_partial:
+            # (the only argument of a partial can be a section or an operator without parentheses of its own)
+            node = self.section(group.items, group.items)
+            if node is not None and node.kind != OPAQUE:
+                return [Arg("", group.items, node)]
         if is_comprehension(group.items):
             return [Arg("", group.items, self.expression(group.items))]
         for items in split_commas(group.items):
@@ -596,22 +601,11 @@ class ExpressionParser(object):
         first, last = items[0], items[-1]
         if first.is_op("|") or last.is_op("|"):
             return Node("lazy", [group], parts=later(self.element(part) for part in split_commas(items[1:-1]) if part))
-        if len(items) == 1 and first.kind in (OP, CUSTOM_OP) and not first.is_op("..."):
-            return Node("operator", [group])
         if is_update_section(items) or first.is_op(";"):
             return Node(OPAQUE, [group])
-        section = None
-        if first.is_op(".") and (items[1].kind == CUSTOM_OP or items[1].kind == OP and items[1].text != "$" or items[1].is_name("and", "or", "in", "is", "not")):
-            end = 3 if items[1].is_name("is", "not") and items[2:3] and items[2].is_name("in", "not") else 2
-            section = items[1:end], items[end:]
-        elif last.is_op(".") and items[-2].kind in (OP, CUSTOM_OP, NAME) and not is_value_end(items[-2]):
-            section = items[-2:-1], items[:-2]
-        if section is not None:
-            op, operand = section
-            if not operand or op[0].is_op("`", ":=") or op[0].kind == CUSTOM_OP:
-                return Node(OPAQUE, [group])
-            operand = self.expression(operand)
-            return Node("section", [group], parts=eager([operand]), operands=[operand], ops=[" ".join(token.text for token in op)])
+        node = self.section(items, [group])
+        if node is not None:
+            return node
         if any(part[1:2] and part[1].is_op("=", ":") and part[0].kind == NAME for part in split_commas(items)) and self.lambda_start(items) is None:
             return Node(OPAQUE, [group])
         inner = self.parse(items)
@@ -620,6 +614,28 @@ class ExpressionParser(object):
         if inner.kind == "comp":
             return Node("generator", [group], parts=inner.parts, inner=inner)
         return Node("paren", [group], parts=eager([inner]), inner=inner)
+
+    def section(self, items, whole):
+        """Parse an operator section or operator function without its parentheses, where whole is the items for its Node (None if it isn't
+        one)."""
+        first, last = items[0], items[-1]
+        if len(items) == 1:
+            return Node("operator", whole) if first.kind in (OP, CUSTOM_OP) and not first.is_op("...", "?") else None
+        if is_update_section(items) or first.is_op(".") and find_name(items[1:3], ("matches",)) is not None:
+            return Node(OPAQUE, whole)
+        section = None
+        if first.is_op(".") and (items[1].kind == CUSTOM_OP or items[1].kind == OP and items[1].text != "$" or items[1].is_name("and", "or", "in", "is", "not")):
+            end = 3 if items[1].is_name("is", "not") and items[2:3] and items[2].is_name("in", "not") else 2
+            section = items[1:end], items[end:]
+        elif last.is_op(".") and items[-2].kind in (OP, CUSTOM_OP, NAME) and not is_value_end(items[-2]):
+            section = items[-2:-1], items[:-2]
+        if section is None:
+            return None
+        op, operand = section
+        if not operand or op[0].is_op("`", ":=") or op[0].kind == CUSTOM_OP or find_op(operand, (",",)) is not None:
+            return Node(OPAQUE, whole)
+        operand = self.expression(operand)
+        return Node("section", whole, parts=eager([operand]), operands=[operand], ops=[" ".join(token.text for token in op)])
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -745,6 +761,11 @@ def needs_parentheses(level, above):
     if parent.kind in ("pipe", "|", "^", "&", "shift", "sum", "product") and not index:
         return level < parent.level
     return level <= parent.level
+
+
+def is_bare_section(node):
+    """Whether a Node is an operator section or operator function whose parentheses are those of the partial that it's in."""
+    return node.kind in ("section", "operator") and not (len(node.items) == 1 and node.items[0].is_group("("))
 
 
 def piped_argument(node, is_fixed):
@@ -1405,7 +1426,7 @@ class Refactorer(object):
 
     def extract_variable(self, path, region, node, above):
         """Make an expression a variable, assigned to just before the statement that it's in."""
-        check(region.place is not None and node.kind not in ("name", OPAQUE, "commas", "comp", "walrus", "star", "operator"))
+        check(region.place is not None and node.kind not in ("name", OPAQUE, "commas", "comp", "walrus", "star", "operator") and not is_bare_section(node))
         self.check_contents(node.items, ("yield",), (":=",))
         self.check_variables_not_seen(path)
         self.check_no_directives(node.start, node.end)
@@ -1454,7 +1475,7 @@ class Refactorer(object):
 
     def extract_function(self, path, region, node, above):
         """Make an expression the value of a new function."""
-        check(node.kind not in ("name", OPAQUE, "commas", "comp", "walrus", "star", "operator", "literal"))
+        check(node.kind not in ("name", OPAQUE, "commas", "comp", "walrus", "star", "operator", "literal") and not is_bare_section(node))
         self.check_contents(node.items, ("yield", "await", "super", "__class__", _ASSERT_NEVER) + _SEES_VARIABLES, (":=",))
         # (a function that does nothing but call another one with the same arguments is no better)
         check(region.place != IN_BODY or not all(parent.kind == "paren" for parent, _ in above))
@@ -1868,11 +1889,22 @@ class Refactorer(object):
         given = [self.source(other.items) for other in node.args if other is not arg]
         if arg is not positional[-1]:
             given = [self.source(other.items) if other is not arg else "?" for other in node.args]
+        elif len(others) == 1:
+            given = [self.lone_source(others[0])]
         # (a statement lambda goes on past any commas)
         check(not any(item.is_name("def") for other in node.args for item in other.items))
         step = self.source(callee.items) + ("$(" + ", ".join(given) + ")" if given else "")
         start, steps = self.pipeline(arg.node)
         return start, steps + [(step, [callee.items] + [other.items for other in others])]
+
+    def lone_source(self, arg):
+        """The code of the only argument of a partial, whose parentheses can be used for those of an operator section or lambda."""
+        node = arg.node
+        if arg.kind == "" and node is not None:
+            if node.kind == "section" or node.kind == "paren" and node.inner.kind in ("section", "lambda", "def", "implicit partial"):
+                if len(node.items) == 1 and node.items[0].is_group("("):
+                    return self.source(node.items[0].items)
+        return self.source(arg.items)
 
     def to_calls(self, nodes):
         """Turn x |> g |> f$(?, y) into f(g(x), y)."""
@@ -1917,7 +1949,10 @@ class Refactorer(object):
                 else:
                     check([arg for arg in args[:len(before)]] == before)
                     piped = "(" + source + ")" if stars and level < LEVEL["pipe"] else source
-                    sources = [self.source(arg.items) for arg in args]
+                    sources = [
+                        self.source(arg.items) if arg.node is None or not is_bare_section(arg.node) else "(" + self.source(arg.items) + ")"
+                        for arg in args
+                    ]
                     sources.insert(len(before), stars + piped)
                 source = self.source(callee.items) + "(" + ", ".join(sources) + ")"
             level = ATOM
@@ -2039,7 +2074,7 @@ class Refactorer(object):
             body = name + self.source(node.items[1:] if node.items[1].is_group("[") or node.items[1].is_op("$") else node.items)
         else:
             check(node.ops[0] in _SECTION_OPS + ("in", "not in", "is", "is not"))
-            items, operand = node.items[0].items, node.operands[0]
+            items, operand = node.items if is_bare_section(node) else node.items[0].items, node.operands[0]
             source = self.source(operand.items)
             if operand.level < ATOM:
                 source = "(" + source + ")"

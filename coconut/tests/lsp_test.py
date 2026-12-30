@@ -701,7 +701,7 @@ def size(tree: shapes.Tree) = match tree:
 # (the selection is between « and », or the cursor is at |; each function that's called logs its call, which has to stay the same)
 REFACTORINGS = [
     # rewriting nested calls as a pipeline, and back
-    ("def main(xs) = f(|map((.*2), xs))", "Rewrite as a pipeline", "def main(xs) = xs |> map$((.*2)) |> f"),
+    ("def main(xs) = f(|map((.*2), xs))", "Rewrite as a pipeline", "def main(xs) = xs |> map$(.*2) |> f"),
     ("def main(xs) = g(f(xs, 1), k=2).real + «f(g(1))»", "Rewrite as a pipeline", "def main(xs) = g(f(xs, 1), k=2).real + (1 |> g |> f)"),
     # (evaluation order stays the same: what's given to a partial is evaluated after what's piped into it, unless there's a ? in it)
     ("def main(xs) = f(|xs[0], g(xs[1]), *xs)", "Rewrite as a pipeline", None),
@@ -808,6 +808,11 @@ def main(xs):
     ("def main(xs):\n    |y = 1\n    y += 1\n    return y", "Inline variable", None),
     ("def main(xs):\n    |y = g(1)\n    return [y for _ in xs]", "Inline variable", None),
     # lambdas, and operator sections and partials
+    ("def main(xs) = xs |> map$(|. + 1) |> list", "Rewrite as nested calls", "def main(xs) = list(map((. + 1), xs))"),
+    ("def main(xs) = xs |> map$(|. + 1) |> list", "Rewrite as a lambda", "def main(xs) = xs |> map$(x => x + 1) |> list"),
+    ("def main(xs) = xs |> reduce$|(+)", "Rewrite as nested calls", "def main(xs) = reduce((+), xs)"),
+    ("operator !!\n(!!) = f\ndef main(xs) = xs |> map$|(!!) |> list", "Rewrite as nested calls", "operator !!\n(!!) = f\ndef main(xs) = list(map((!!), xs))"),
+    ("def main(xs) = xs |> map$(«. + 1») |> list", "Extract variable", None),
     ("def main(xs) = xs |> map$(|x => x + 1) |> f", "Rewrite as an operator section or partial", "def main(xs) = xs |> map$(. + 1) |> f"),
     ("def main(xs) = xs |> map$(x => |f(1, x)) |> list", "Rewrite as an operator section or partial", "def main(xs) = xs |> map$(f$(1)) |> list"),
     ("def main(xs) = sorted(xs, key=x => |x.real)", "Rewrite as an operator section or partial", "def main(xs) = sorted(xs, key=.real)"),
