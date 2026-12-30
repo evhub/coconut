@@ -982,6 +982,8 @@ class Refactorer(object):
                 return []
             end = find_op(items, (":", "="), 2)
             return self.function_regions(items, end, statement.children) if end is not None else []
+        if self.is_old_case(path):
+            return []
         found = self.statement_regions(items, statement.children)
         in_class = self.function_or_class(path)
         can_insert = is_first and not has_where and not (in_class is not None and in_class[0] == "class") and not self.is_in_where(path)
@@ -992,6 +994,14 @@ class Refactorer(object):
             if region.is_statement and is_value:
                 region.tail = True
         return found
+
+    @staticmethod
+    def is_old_case(path):
+        """Whether what a path leads to could be a match <pattern>: in a case <value>: or cases <value>: block."""
+        firsts = [siblings[i].items[0] for siblings, i in path[-3:]]
+        return firsts[-1].is_name("match") and len(firsts) > 1 and (
+            firsts[-2].is_name("cases") or firsts[-2].is_name("case") and not (len(firsts) > 2 and firsts[0].is_name("match"))
+        )
 
     def is_case_def(self, place):
         siblings, i = place
@@ -1078,7 +1088,7 @@ class Refactorer(object):
             parts = [part[:find_name(part, ("as",))] for part in split_commas(items[1:end])]
             return [Region(part, BEFORE if not i else None) for i, part in enumerate(parts)] + self.inline_regions(items[end + 1:], children)
         if first.is_name("match", "case", "async", "except", "cases") and items[-1].is_op(":") and children:
-            is_match = first.is_name("match", "case") and FileScopes.has_cases(children, ("match", "case"))
+            is_match = first.is_name("match") and FileScopes.has_cases(children)
             return [Region(items[1:-1], BEFORE)] if is_match and items[1:-1] and find_op(items, ("=",)) is None else []
         if first.is_name("match", "case", "async", "except", "cases") and find_op(items, ("=",)) is None:
             return []
@@ -1571,7 +1581,7 @@ class Refactorer(object):
         check(not after or after.startswith("#"))
         selected = siblings[i:last + 1]
         # (what's in a match block or a case def are its cases)
-        check(not selected[0].items[0].is_name(*_CONTINUATIONS) and not FileScopes.has_cases(siblings, ("match", "case")) and (len(path) < 2 or not self.is_case_def(path[-2])))
+        check(not selected[0].items[0].is_name(*_CONTINUATIONS) and not FileScopes.has_cases(siblings) and not self.is_old_case(path) and (len(path) < 2 or not self.is_case_def(path[-2])))
         following = siblings[last + 1] if last + 1 < len(siblings) else None
         check(following is None or not following.items[0].is_name(*_CONTINUATIONS) and not FileScopes.is_where(following))
         returns = self.check_can_move(selected)

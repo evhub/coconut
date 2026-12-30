@@ -730,6 +730,7 @@ def main(xs):
     ("def main(xs) = f((y := 1), «(y, 2)»)", "Extract variable", None),
     ("def main(xs) = xs |> f |> (. + «xs[0]»)", "Extract variable", None),
     ("def main(xs) = f(1 if xs else «g(2)»)", "Extract variable", None),
+    ("def main(xs):\n    match xs:\n        case «list(y)»:\n            match y:\n                case [z]: return f(z)", "Extract variable", None),
     ("def main(xs) = xs and «g(2)»", "Extract variable", None),
     ("def main(xs):\n    while f(«g(xs)») > 100: pass", "Extract variable", None),
     ("def main(xs) = [«g(x)» for x in xs]", "Extract variable", None),
