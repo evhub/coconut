@@ -1807,6 +1807,82 @@ def error_messages_test() -> bool:
     return True
 
 
+def consistent_iterators_test() -> bool:
+    """Test that the iterator built-ins reject what they can't use when they're made, and otherwise act like lists would."""
+    import copy as copy_module
+    def untyped(x: Any) -> Any = x
+    none = untyped(None)
+    one = untyped(1)
+    # what isn't iterable or callable is an error right away that says which built-in it was given to
+    for name, maker in untyped([
+        ("scan", scan$((+))), ("takewhile", takewhile$(ident)), ("dropwhile", dropwhile$(ident)),
+        ("flatten", flatten), ("cycle", cycle), ("reiterable", reiterable), ("groupsof", groupsof$(2)), ("windowsof", windowsof$(2)),
+        ("multi_enumerate", multi_enumerate), ("cartesian_product", cartesian_product$([1])),
+    ]):
+        assert_raises(=> maker(none), TypeError, err_has=name + ": 'NoneType' object is not iterable")
+        assert_raises(=> maker(NotImplementedError()), TypeError)
+        # (what can only be indexed into, as Python allows, is iterable too)
+        class Indexable:
+            def __getitem__(self, i) = ("ab", "cd")[i]
+        maker(Indexable())
+    for name, not_callable_maker in [
+        ("scan", => scan(one, [1])), ("takewhile", => takewhile(one, [1])), ("dropwhile", => dropwhile(one, [1])),
+        ("iterate", => iterate(one, 1)), ("unfold", => unfold(one, 1)),
+    ]:
+        assert_raises(not_callable_maker, TypeError, err_has=[name + ": '", "' object is not callable"])
+    assert_raises(=> scan(untyped([1]), untyped(abs)), TypeError, err_has="scan: 'list' object is not callable")
+
+    # in, .count(), and .index() compare items, even where what they come from would look for something else (or raise an error)
+    for strs in untyped((reversed("abab"), flatten(["ab", "ab"]), cycle("ab", 2)) :: (cartesian_product("ab", "ab") |> map$("".join) |> flatten,)):
+        assert "a" in strs and "ab" not in strs and "" not in strs and strs.count("ab") == 0 < strs.count("a")
+        assert_raises(=> strs.index("ab"), ValueError)
+    assert ("ab", "a") not in cartesian_product("ab", "ab") and cartesian_product("ab", "ab").count(("", "")) == 0
+    pairs = untyped(cartesian_product([1, 2], repeat=2))
+    assert (1, 2) in pairs and [1, 2] not in pairs and 5 not in pairs and pairs.count([1, 2]) == 0 == pairs.count(5)
+    assert_raises(=> pairs.index(5), ValueError)
+    assert flatten([multiset([1, 1, 2])]).count(1) == 1 == list(flatten([multiset([1, 1, 2])])).count(1)
+    flat_set = untyped(flatten([{1, 2}]))
+    assert 1 in flat_set and [1] not in flat_set
+    assert (none, "a") |> map$(. not in count()) |> all
+    from_iter = reversed(untyped(iter([1, 2])))
+    assert 1 in from_iter and from_iter.count(1) == 1 == from_iter.count(1)
+
+    # nothing that looks at an object changes what it's equal to or its hash
+    for made in (map(abs, (1, 2)), zip((1, 2), (3,)), flatten(((1,), (2,))), enumerate((1, 2)), thread_map(abs, (1, 2)), cycle((1, 2), 2)):
+        made_hash = hash(made)
+        assert made.count(5) == 0 and list(made)
+        for same in (made, copy_module.copy(made)):
+            assert same == made and hash(same) == made_hash == hash(made), made
+
+    # slicing backwards works for whatever has an end, and is an error for what doesn't, rather than leaving something out
+    def is_small(x) = x < 3
+    for backwards, expected in untyped([
+        (filter(is_small, takewhile(is_small, count())), [0, 1, 2]),
+        (flatten([takewhile(is_small, count()), [5]]), [0, 1, 2, 5]),
+        (flatten([[5], zip([1, 2], count())]), [5, (1, 0), (2, 1)]),
+        (cycle(reiterable(filter(is_small, [1, 5, 2])), 2), [1, 2, 1, 2]),
+        (map((,), [1, 2], count()), [(1, 0), (2, 1)]),
+    ]):
+        for _ in range(2):
+            assert backwards$[::-1] |> list == expected[::-1], backwards
+            assert backwards$[-2:] |> list == expected[-2:] and backwards |> list == expected
+    assert reversed(zip([1, 2], count())) |> list == [(2, 1), (1, 0)]
+    never_ends = untyped(flatten([[1], count()]))
+    assert_raises(=> never_ends |> reversed |> reversed |> list, TypeError)
+
+    # empty and infinite inputs
+    assert cycle([]) |> list == [] == cycle([], 3) |> list == cycle([], 0) |> list
+    assert cycle(iter([1])) |> .$[:3] |> list == [1, 1, 1]
+    assert_raises(=> zip()[0], IndexError)
+    assert count(0.5).index(2.5) == 2 and count(0.5).index(2.5) `isinstance` int
+    assert_raises(=> count()[untyped(1.5)], TypeError)
+
+    # reprs say everything that they need to
+    assert repr(flatten([[[1]]], None)) == "flatten([[[1]]], None)"
+    assert pickle_round_trip(reversed(collections.deque([1, 2]))) |> list == [2, 1]
+    return True
+
+
 data UpdatedChecked(low, high):
     def _replace(self, **changes):  # type: ignore
         low = changes.pop("low", self.low)
@@ -6120,6 +6196,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert pipe_into_starred_partial_test()
     assert safe_call_test()
     assert error_messages_test()
+    assert consistent_iterators_test()
     assert single_updates_test()
     assert partial_attrs_test()
     assert data_comparisons_test()

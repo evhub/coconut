@@ -581,6 +581,7 @@ from coconut.compiler.case_checks import (
 from coconut.compiler.header import (
     make_py_str,
     minify_header,
+    op_protocols,
     getheader,
     get_future_imports,
 )
@@ -8378,6 +8379,8 @@ if TYPE_CHECKING:
             )
         main_header = self.getheader(
             header, polish=False, redefined_builtins=redefined_builtins, redeclared_builtins=redeclared_builtins, redefining_modules=redefining_modules,
+            # (looking for the names in strings too, since that's where the types that get evaluated later are)
+            used_op_protocols=[name for name in op_protocols if name in inputstring],
         )
         if self.minify:
             main_header = minify_header(main_header)

@@ -6325,6 +6325,7 @@ Coconut's lazy iterator built-ins (`map`, `zip`, `filter`, `reversed`, `enumerat
 - `repr`, pickling, and `==` and `hash` by the arguments they were given. As for Python's versions of them, neither `==` nor `hash` ever raises an error, and two objects that are equal stay equal: an argument that can't be hashed, such as a list, could change later, so it only ever counts as equal to itself. That is, `map(f, xs) == map(f, xs)` for the same list `xs` and `map(f, (1, 2)) == map(f, (1, 2))`, but `map(f, [1, 2]) != map(f, [1, 2])`.
 - [`fmap`](#fmap) and [iterator slicing](#iterator-slicing), where iterator slicing gives a result that can also be iterated over multiple times.
 - `bool`, which is always `True` (even when the object is empty, since knowing that would require iterating over it).
+- Raising a `TypeError` as soon as they're made, rather than once they're iterated over, if what they're given to iterate over isn't iterable (or if the function given to `scan`, `takewhile`, `dropwhile`, `iterate`, or `unfold` isn't callable).
 
 To get the length of one of these objects only if it's known without iterating over it, use Python's `operator.length_hint(xs, -1)`, which is `-1` if it isn't (as in `operator.length_hint(map(f, iter(xs)), -1)`). An `isinstance` check can't tell, since most of their classes define `__len__`, which raises a `TypeError` if the length isn't known.
 
