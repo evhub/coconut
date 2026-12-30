@@ -176,6 +176,12 @@ def split_commas(items):
     return parts
 
 
+def is_comprehension(items):
+    """Whether items are a comprehension without its brackets (where the only commas can be in what's assigned to)."""
+    for_index = find_name(items, ("for",))
+    return for_index is not None and len(split_commas(items[:for_index])) == 1
+
+
 def ends_value(item):
     return is_value_end(item) or item.is_op("...")
 
@@ -195,7 +201,7 @@ class ExpressionParser(object):
         """Parse an expression, or several with commas between them."""
         if not items:
             return opaque(items)
-        parts = split_commas(items)
+        parts = split_commas(items) if not is_comprehension(items) else [items]
         if len(parts) > 1 or any(item.is_op(",") for item in items[-1:]):
             return Node("commas", items, -1, eager(self.element(part) for part in parts if part))
         return self.expression(items)
@@ -462,7 +468,7 @@ class ExpressionParser(object):
         args = []
         if not group.items:
             return args
-        if find_name(group.items, ("for",)) is not None and find_op(group.items, (",",)) is None:
+        if is_comprehension(group.items):
             return [Arg("", group.items, self.expression(group.items))]
         for items in split_commas(group.items):
             if not items:
@@ -548,9 +554,8 @@ class ExpressionParser(object):
         """The parts of a list, set, or dictionary."""
         if not group.items:
             return []
-        for_index = find_name(group.items, ("for",))
-        if for_index is not None and split_commas(group.items[:for_index])[1:] == []:
-            return self.comprehension(group.items, for_index).parts
+        if is_comprehension(group.items):
+            return self.comprehension(group.items, find_name(group.items, ("for",))).parts
         nodes = []
         for items in split_commas(group.items):
             colon = header_end(items, 0) if group.text == "{" else None
@@ -1646,7 +1651,7 @@ class Refactorer(object):
                     # (what's declared global or nonlocal is assigned to somewhere else)
                     check(binding_scope is base and use.name not in self.facts.shared and use.name not in base.outer_names)
                     bound.setdefault(use.name, []).append((use.line, use.col))
-        check("TYPE_CHECKING" not in bound)  # (which only a module can assign to)
+        check("TYPE_CHECKING" not in bound and "__all__" not in bound)  # (which only mean something in a module)
         in_loop = self.in_loop(path)
         for use in uses:
             if use.kind != REF:
