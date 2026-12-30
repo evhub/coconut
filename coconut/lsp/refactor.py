@@ -1088,7 +1088,10 @@ class Refactorer(object):
             from_index = find_name(items, ("from",))
             return [Region(part, BEFORE if not i else None) for i, part in enumerate((items[1:from_index], items[from_index + 1:] if from_index else [])) if part]
         limit = self.parser.lambda_start(items)
-        limit = len(items) if limit is None else limit
+        if limit is None:
+            limit = len(items)
+        elif find_op(items[limit:], ("=",)) is not None and find_name(items[limit:], ("def",)) is None:
+            return []  # (<function> -> <pattern> = <value>)
         equals = [i for i in range(limit) if items[i].is_op("=")]
         augmented = next((i for i in range(limit) if items[i].kind == OP and items[i].text in _AUGMENTED), None)
         if augmented is not None:
@@ -1426,6 +1429,7 @@ class Refactorer(object):
         # (what's piped into can be evaluated before or after what's piped into it, depending on what it is)
         check(parent is None or parent.kind != "pipe" or not index or self.effect(node) == STABLE)
         check(not self.is_callee(node, above))
+        self.check_not_recursive(node.items, path)
         params = self.parameters(node, path)
         name = self.new_name("new_function")
         code = "def " + name + "(" + ", ".join(params) + ") = " + self.value_source(node) + "\n"
@@ -1475,8 +1479,6 @@ class Refactorer(object):
             is_global = found[0].scope.kind == "module"
             if is_global and (self.function_or_class(path) is not None or any(binding.kind != VARIABLE for binding in found)):
                 continue
-            if not is_global:
-                self.check_not_recursive(found, path)
             positions = [(use.line, use.col) for use, _ in found_uses]
             is_deferred = any(span_start <= position < span_end for position in positions for span_start, span_end in deferred)
             is_conditional = all(any(span_start <= position < span_end for span_start, span_end in conditional) for position in positions)
@@ -1495,12 +1497,13 @@ class Refactorer(object):
                 check(is_global)
         return [name for _, name in sorted(params)]
 
-    def check_not_recursive(self, found, path):
-        """Check that a name isn't that of a function that the statement that a path leads to is in."""
+    def check_not_recursive(self, items, path):
+        """Check that none of the functions that the statement that a path leads to is in are used in items, since recursion that goes
+        through another function might not be turned into a loop, or could go too deep."""
         for siblings, i in path:
-            if FileScopes.function_index(siblings[i].items) is not None:
-                start, end = self.span(siblings[i].items)
-                check(not any(binding.kind == DEF and start <= binding.position() < end for binding in found))
+            def_index = FileScopes.function_index(siblings[i].items)
+            if def_index is not None:
+                self.check_contents(items, [item.text for item in siblings[i].items[def_index + 1:def_index + 2] if item.kind == NAME])
 
     def base_scope(self, path):
         """The Scope that a statement assigns to names in."""
@@ -1560,6 +1563,8 @@ class Refactorer(object):
             # (it can't be what a notebook shows the value of)
             check(not any(region.is_statement for region in self.regions([(siblings, last)])))
         self.check_variables_not_seen(path)
+        for statement in walk(selected):
+            self.check_not_recursive(statement.items, path)
         base = self.base_scope(path)
         end = real_end
         params, results = self.inputs_and_outputs(selected, path, last, base, start, end)
@@ -1647,8 +1652,6 @@ class Refactorer(object):
                 if base.kind != "module" or any(binding.kind != VARIABLE for binding in found):
                     check(use.name not in bound)
                     continue
-            else:
-                self.check_not_recursive(found, path)
             position = use.line, use.col
             check(use.name not in self.facts.shared)
             inside = [binding for binding in found if start <= binding.position() < end]

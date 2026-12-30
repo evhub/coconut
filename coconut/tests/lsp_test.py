@@ -774,6 +774,7 @@ def main(xs):
     ("def main(xs):\n    «if xs[0]:\n        y = f(1)»\n    return f(1) if xs[1] else y", "Extract function", None),
     ("def main(xs):\n    y = 1\n    def inner():\n        nonlocal y\n        «y = f(y)»\n        return y\n    return inner()", "Extract function", None),
     ("def main(xs) = list(ys(xs))\ndef ys(xs):\n    «yield f(1)»", "Extract function", None),
+    ("def main(xs):\n    if not xs:\n        return f(1)\n    «return main(xs[1:])»", "Extract function", None),
     # inlining a variable
     ("def main(xs):\n    |y = xs[0] + 1  \n    return f(y * 2)", "Inline variable", "def main(xs):\n    return f((xs[0] + 1) * 2)"),
     ("def main(xs):\n    y = 2\n    for x in xs:\n        f(x, |y)\n    return g(y)", "Inline variable", "def main(xs):\n    for x in xs:\n        f(x, 2)\n    return g(2)"),
