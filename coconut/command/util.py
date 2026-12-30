@@ -116,6 +116,7 @@ from coconut.constants import (
     must_use_specific_target_builtins,
     kilobyte,
     min_stack_size_kbs,
+    windows_interrupted_retcode,
     thread_join_interval,
     watch_interval,
     coconut_base_run_args,
@@ -733,6 +734,9 @@ def call_output(cmd, stdin=None, encoding_errors="replace", color=None, **kwargs
                 raw_out = None
 
             out = raw_out.decode(get_encoding(sys_pipe), encoding_errors) if raw_out else ""
+            if WINDOWS:
+                # (writing these out again would otherwise add another \r to each)
+                out = out.replace("\r\n", "\n")
 
             if out:
                 log_func(out, color=color, end="")
@@ -1038,7 +1042,7 @@ def run_until(should_stop, args, **kwargs):
                     pass
                 else:
                     # (a Ctrl-C at the terminal also goes to the process, which can end before should_stop() is true)
-                    if proc.returncode == -signal.SIGINT:
+                    if proc.returncode in (-signal.SIGINT, windows_interrupted_retcode):
                         return None
                     return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
             return None

@@ -7634,6 +7634,9 @@ print('{"generalDiagnostics": ["no threads"]}')
             assert command.check_dependents([], [path], should_stop) is False
             assert command.pyright_keys == {}
             assert command.check_dependents([], [path], should_stop) is True
+            # (as when a Ctrl-C at the terminal stops it first)
+            interrupt = "import ctypes; ctypes.windll.kernel32.ExitProcess(0xc000013a)" if WINDOWS else "import os, signal; signal.signal(signal.SIGINT, signal.SIG_DFL); os.kill(os.getpid(), signal.SIGINT)"
+            assert run_until(lambda: False, [sys.executable, "-c", interrupt]) is None
             assert command.pyright_keys == {path: "key"}
 
         if not WINDOWS:
@@ -8534,7 +8537,8 @@ from .missing import *
             stubs_dir = util.set_mypy_path(ensure_stubs=False)
             assert os.environ["MYPYPATH"] == stubs_dir + ";C:\\stubs"
         finally:
-            command.WINDOWS, os.pathsep = old_windows, old_pathsep
+            command.WINDOWS = util.WINDOWS = old_windows
+            os.pathsep = old_pathsep
             if old_mypy_path is None:
                 os.environ.pop("MYPYPATH", None)
             else:
@@ -8542,6 +8546,10 @@ from .missing import *
 
                 (["coconut-run", "own.coco"], False, "BrokenPipeError: mine" if sys.version_info >= (3, 3) else "mine"),
                 ([sys.executable, "-m", "coconut.formatter", "--check", "a.coco", "b.coco"], False, ""),
+            # (the output of what we run, which we then write out again, has \r\n in it)
+            util.WINDOWS = True
+            stdout, _, retcode = util.call_output([sys.executable, "-c", "import os; os.write(1, b'a\\r\\nb\\r\\n')"])
+            assert (stdout, retcode) == ("a\nb\n", 0), stdout
                 ([sys.executable, "-m", "coconut.formatter", "--help"], False, ""),
                 ([sys.executable, "-m", "coconut.debugger", "--help"], False, ""),
                 ([sys.executable, "-m", "coconut.debugger", "a.coco"], True, ""),
