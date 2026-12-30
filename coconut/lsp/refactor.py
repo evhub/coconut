@@ -52,6 +52,7 @@ from coconut.lsp.scopes import (
     find_op,
     flatten,
     header_end,
+    is_matches_section,
     is_update_section,
     is_value_end,
 )
@@ -513,6 +514,8 @@ class ExpressionParser(object):
                 return Node("literal", strings, level), end
             return Node("string", strings, level, eager(node for string in strings if string.kind == GROUP for node in self.fields(string))), end
         if item.is_op(".") and len(items) > 1:
+            if items[1].is_name("matches") and is_matches_section(items, 1):
+                return opaque(items), len(items)
             return self.implicit_partial(items)
         if item.kind != GROUP:
             return None, 0

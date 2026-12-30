@@ -712,6 +712,8 @@ REFACTORINGS = [
     ("def main(xs) = xs[0] if xs else 1 |> |f", "Rewrite as nested calls", "def main(xs) = xs[0] if xs else f(1)"),
     ("def main(xs) = f(1) |> |f$(?, g(2))", "Rewrite as nested calls", None),
     ("def main(xs) = xs |> |(x => f(x))", "Rewrite as nested calls", None),
+    # (this section would need its own parentheses)
+    ("def main(xs) = xs |> |filter$(. matches 1) |> list", "Rewrite as nested calls", None),
     # (comments are kept, or nothing's offered)
     ("def main(xs) = f(  # this\n    |g(1))", "Rewrite as a pipeline", None),
     # extracting a variable
