@@ -6738,16 +6738,50 @@ for i in range(20):
                 shutil.rmtree(temp_dir)
 
     def test_pickle_main(self):
-        call(["coconut", "-c", pickle_main_snip], assert_output=True)
+        # (without fork, what process_map runs has to be in a file that its worker processes can run, which it says)
+        expected = "process_map can't use functions defined interactively" if WINDOWS else "<success>"
+        call_kwargs = dict(expect_retcode=1, check_errors=False, assert_output_only_at_end=False) if WINDOWS else {}
+        call(["coconut", "-c", pickle_main_snip], assert_output=expected, **call_kwargs)
         # (as should code in a file run without writing it)
-        temp_dir = tempfile.mkdtemp()
-        try:
+        with using_temp_files({"pickle_main_test.coco": pickle_main_snip}) as temp_dir:
             temp_file = os.path.join(temp_dir, "pickle_main_test.coco")
-            with univ_open(temp_file, "w") as opened:
-                opened.write(pickle_main_snip)
-            call(["coconut", temp_file, "--no-write", "--run", "--quiet"], assert_output=True)
-        finally:
-            shutil.rmtree(temp_dir)
+            call(["coconut", temp_file, "--no-write", "--run", "--quiet"], assert_output=expected, **call_kwargs)
+            call(["coconut", temp_file, "--run", "--quiet"], assert_output=True)
+
+    if PY34:
+        def test_process_map_without_fork(self):
+            # a worker process that isn't forked first runs the program's file again, in which process_map can't start any workers
+            #  (this is what happens on Windows, where there's no fork, but this makes it happen everywhere)
+            with using_temp_files({"spawns.coco": """
+import multiprocessing
+multiprocessing.get_all_start_methods = () => ["spawn"]
+multiprocessing.set_start_method("spawn", force=True)
+
+def square(x) = x ** 2
+xs = range(4) |> process_map$(square) |> list
+with process_map.multiple_sequential_calls(2):
+    ys = xs |> process_map$(square, stream=True) |> list
+print(__name__, xs, ys)
+"""}) as temp_dir:
+                call_python(["-m", "coconut", "spawns.coco", "--quiet", "--target", "sys"], cwd=temp_dir)
+                process = subprocess.Popen([sys.executable, "spawns.py"], cwd=temp_dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                # (which it would otherwise never finish by itself)
+                timer = threading.Timer(120, process.kill)
+                timer.start()
+                try:
+                    # (stopping at the first error, rather than waiting for all of the workers that would keep getting started)
+                    for line in process.stdout:
+                        assert b"Error" not in line, line
+                        if line.startswith(b"__main__"):
+                            break
+                    assert line.split(None, 1)[1].strip() == b"[0, 1, 4, 9] [0, 1, 16, 81]", line
+                    process.stdout.read()
+                    assert process.wait() == 0
+                finally:
+                    timer.cancel()
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
 
     if not PY2:
         def test_target_3_snip(self):
