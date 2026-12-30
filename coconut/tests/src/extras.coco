@@ -15700,6 +15700,8 @@ def test_formatter() -> bool:
             ("def f(xs) = xs |> map$(x => 2 * x)\n", "def f(xs) = xs |> map$(2*.)\n"),
             ("def f(xs, n) = xs |> filter$(x => x not in n)\n", "def f(xs, n) = xs |> filter$(. not in n)\n"),
             ("def f(xs) = sorted(xs, key=x => x.name)\n", "def f(xs) = sorted(xs, key=.name)\n"),
+            ("def f(xs, n) = xs |> (x => x.f(n)[1:])\n", "def f(xs, n) = xs |> .f(n)[1:]\n"),
+            ("def f(xs) = xs |> (x => x + 1)\n", "def f(xs) = xs |> (.+1)\n"),
             ("def f(xs) = max(xs, key=x => x[0])\n", "def f(xs) = max(xs, key=.[0])\n"),
             ("def f(xs) = map(lambda x: str(x), xs)\n", "def f(xs) = map(str, xs)\n"),
             #  (unless that could change what they do or give a warning, or something else calls them)

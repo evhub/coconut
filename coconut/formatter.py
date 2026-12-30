@@ -3791,10 +3791,10 @@ class ClearerCode(EquivalentCode):
 
     def visit_Call(self, node):
         self.generic_visit(node)
-        name, args = self.function_name(node.func), node.args
         if isinstance(node.func, ast.Call) and self.is_name(node.func.func, "_coconut_tail_call_of") and len(node.func.args) == 1:
             node.func, = node.func.args
-        elif isinstance(node.func, ast.Lambda) and len(args) == 1 and not node.keywords and len(self.uses_of_param(node.func.body)) == 1:
+        name, args = self.function_name(node.func), node.args
+        if isinstance(node.func, ast.Lambda) and len(args) == 1 and not node.keywords and len(self.uses_of_param(node.func.body)) == 1:
             # (what's piped into an operator section or implicit partial is put straight into it)
             return self.replace_param(node.func.body, args[0])
         elif name in ("attrgetter", "methodcaller", "itemgetter", "_coconut_attritemgetter", "_coconut_partial", "_coconut_forward_compose"):
