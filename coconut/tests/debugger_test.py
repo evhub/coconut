@@ -33,7 +33,7 @@ import time
 
 import pytest
 
-from coconut.constants import CPYTHON
+from coconut.constants import CPYTHON, WINDOWS
 from coconut.debugger import get_source_file, is_internal_frame
 from coconut.integrations import is_coconut_header_frame
 from coconut.util import univ_open
@@ -394,7 +394,15 @@ def code_dir():
                 opened.write(code)
         yield temp_dir
     finally:
-        shutil.rmtree(temp_dir)
+        # (on Windows, this fails until the process that debugpy starts, which takes a moment to notice that we're done, exits)
+        for attempts_left in reversed(range(100 if WINDOWS else 1)):
+            try:
+                shutil.rmtree(temp_dir)
+                break
+            except OSError:
+                if not attempts_left:
+                    raise
+                time.sleep(0.1)
 
 
 @contextlib.contextmanager
@@ -663,6 +671,7 @@ def test_stepping(code_dir):
 
 
 def test_stepping_into_functions(code_dir):
+    # (pdb shows paths in lowercase on Windows)
     debug(["main.coco"], code_dir, [
         ("tbreak 16", "main.coco:16"),
         ("continue", "main.coco(16)<module>()"),
@@ -671,10 +680,10 @@ def test_stepping_into_functions(code_dir):
         ("continue", "main.coco(20)<module>()\n-> |> sum"),
     ] * has_expr_line_numbers + [
         # (this skips the code of map and |>)
-        ("step", "--Call--\n> " + os.path.join(code_dir, "main.coco") + "(8)area()\n-> case def area:"),
+        ("step", "--Call--\n> " + os.path.normcase(os.path.join(code_dir, "main.coco")) + "(8)area()\n-> case def area:"),
         ("tbreak 10", "main.coco:10"),
         ("continue", "main.coco(10)area()\n-> 3 * r ** 2"),
-        ("next", "--Return--\n> " + os.path.join(code_dir, "main.coco") + "(10)area()->3\n"),
+        ("next", "--Return--\n> " + os.path.normcase(os.path.join(code_dir, "main.coco")) + "(10)area()->3\n"),
         ("tbreak 13", "main.coco:13"),
         ("continue", "main.coco(13)area()\n-> return size"),
         ("quit", ""),

@@ -1873,6 +1873,7 @@ def test_rename_in_other_files(tmp_path):
     client = LspClient(str(tmp_path))
     try:
         uri = client.open(str(directory / "main.coco"), main)
+        client.diagnostics(uri)  # (nothing can be renamed until it's compiled, which can take a while)
 
         def rename(line, name, new_name):
             position = {"textDocument": td(uri), "position": pos(main, line, name)}
@@ -1916,6 +1917,7 @@ def test_goto_outside_workspace(tmp_path):
     client = LspClient(str(tmp_path / "workspace"))
     try:
         uri = client.open(str(tmp_path / "lone" / "pkg" / "a.coco"), main)
+        client.diagnostics(uri)  # (nothing can be renamed until it's compiled, which can take a while)
         assert goto_locations(client, uri, pos(main, 1, "f(")) == [("b.coco", 1, 4)]
         references = goto_locations(client, uri, pos(main, 1, "f("), "references", context={"includeDeclaration": True})
         assert sorted(references) == [("a.coco", 0, 15), ("a.coco", 1, 6), ("b.coco", 1, 4)]

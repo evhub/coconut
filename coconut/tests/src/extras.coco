@@ -14,6 +14,7 @@ from coconut.__coconut__ import consume as coc_consume
 from coconut.builtins import consume as builtins_consume
 from coconut.constants import (
     CPYTHON,
+    WINDOWS,
     IPY,
     NUMPY,
     PY2,
@@ -61,6 +62,12 @@ parse_with_state = parse$(keep_internal_state=True)
 # the tests of Coconut's own API (test_setup_none and test_api) don't depend on how this file was compiled,
 #  so main_test.py skips them when it compiles this file in ways that can't change how they run
 SKIP_API_TESTS = get_bool_env_var("COCONUT_TEST_SKIP_API_EXTRAS", False)
+
+
+# (what's in the messages of errors depends on what can be shown, which on Windows isn't much if this is run by another program;
+#  test_output_encoding in main_test.py tests that)
+if WINDOWS and hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
 
 
 def assert_raises(c, Exc, not_Exc=None, err_has=None) -> None:

@@ -97,13 +97,11 @@ IPY = (
 MYPY = (
     # (MyPy 1.19, the last version to support Python 3.9, gets many of the built-in stubs' types wrong)
     PY310
-    and not WINDOWS
     and not PYPY
 )
 # Pyright is the type checker the test suite checks against by default (MyPy is also tested)
 PYRIGHT = (
     PY310
-    and not WINDOWS
     and not PYPY
 )
 LSP = PY39
@@ -1564,17 +1562,17 @@ pyright_thread_errs = (
     "Fatal error from worker",
     "Failed to start child process",
 )
+
+oserror_retcode = 127
 # (what a process that Ctrl-C stopped exits with on Windows)
 windows_interrupted_retcode = 0xc000013a
 
-oserror_retcode = 127
-
 kilobyte = 1024
 min_stack_size_kbs = 160
-base_default_jobs = "sys" if not PY26 and not WASM else 0
-
 
 # (WebAssembly platforms, e.g. Pyodide, have no processes)
+base_default_jobs = "sys" if not PY26 and not WASM else 0
+
 # (the most processes that ProcessPoolExecutor allows on Windows, which can't wait for more of them at once)
 max_windows_jobs = 61
 
