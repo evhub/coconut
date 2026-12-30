@@ -2188,7 +2188,7 @@ class reversed(_coconut_has_iter):
         next_iter = None
         if _coconut.getattr(iterable, "__reversed__", None) is not None and not _coconut.isinstance(iterable, (_coconut.list, _coconut.tuple)):{COMMENT.use_reversed_result_unless_it_is_a_one_shot_iterator_over_a_reiterable}
             next_iter = _coconut.reversed(iterable)
-            if next_iter is _coconut.NotImplemented or _coconut.isinstance(next_iter, _coconut_baseclass) or _coconut.iter(next_iter) is not next_iter or _coconut.iter(iterable) is iterable:{COMMENT.coconuts_own_objects_are_never_one_shot_iterators_and_calling_iter_on_a_parallel_map_would_run_it}
+            if next_iter is _coconut.NotImplemented or _coconut.isinstance(next_iter, _coconut_baseclass) or _coconut.iter(next_iter) is not next_iter or _coconut.getattr(iterable, "__iter__", None) is None and not _coconut.hasattr(iterable, "__getitem__") or _coconut.iter(iterable) is iterable:{COMMENT.coconuts_own_objects_are_never_one_shot_iterators_and_calling_iter_on_a_parallel_map_would_run_it}
                 return next_iter
         elif _coconut.isinstance(iterable, (_coconut.list, _coconut.tuple)):
             next_iter = _coconut.reversed(iterable)
