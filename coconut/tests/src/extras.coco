@@ -14681,6 +14681,10 @@ def test_typecheck_messages() -> bool:
             """Argument 1 to "must_not_be_text" has incompatible type\n"MatchedText[Literal['a', 'b']]"; expected "MatchedText[object] | None"  [arg-type]""",
             string_pattern("Literal['a', 'b']") + "  [arg-type]",
         ),
+        (
+            """Argument 1 to "must_not_be_text_in_expr" has incompatible type "MatchedText[str]"; expected "MatchedText[object] | None"  [arg-type]""",
+            string_pattern("str") + "  [arg-type]",
+        ),
         # (anything else is left alone)
         ('Too many positional patterns for class "Point"; expected 2 but received 3', 'Too many positional patterns for class "Point"; expected 2 but received 3'),
         ('Cannot access attribute "x" for class "int"', 'Cannot access attribute "x" for class "int"'),

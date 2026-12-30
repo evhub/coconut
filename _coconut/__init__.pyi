@@ -676,8 +676,10 @@ def matched_text(item: _t.Tuple[_t.NoReturn]) -> None: ...  # type: ignore[overl
 def matched_text(item: _t.Tuple[_T_text]) -> MatchedText[_T_text]: ...  # type: ignore[overload-overlap]
 @_t.overload
 def matched_text(item: object) -> None: ...
-def must_not_be_text(text: _t.Optional[MatchedText[object]]) -> _t.Literal[False]:
+def must_not_be_text(text: _t.Optional[MatchedText[object]]) -> None:
     """Rejects matching a sequence pattern against something that can only be a string."""
+def must_not_be_text_in_expr(text: _t.Optional[MatchedText[object]]) -> _t.Literal[False]:
+    """must_not_be_text for use in the middle of an expression."""
 
 Ellipsis = _builtins.Ellipsis
 NotImplemented = _builtins.NotImplemented

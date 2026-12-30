@@ -18523,7 +18523,7 @@ def {name}({params}):{type_comment}
         implied = implied_cond(expr, checks, self.data_type_fields)
         if implied is not None and matches_as_sequence(pattern):
             # (Pyright would otherwise take text_check as possibly being true without what implied checks being so)
-            implied = text_check(expr) + " and False or " + implied
+            implied = text_check(expr, in_expr=True) + " and False or " + implied
         return "_coconut.bool", implied
 
     def get_matches_data_section(self, pattern):

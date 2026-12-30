@@ -194,7 +194,7 @@ text_check_regexes = (
     # Pyright
     re.compile(r'^Argument of type "MatchedText\[(?P<type>.*?)\]" cannot be assigned to parameter "text"'),
     # MyPy
-    re.compile(r'^Argument 1 to "must_not_be_text" has incompatible type\s+"MatchedText\[(?P<type>.*?)\]";\s+expected\s'),
+    re.compile(r'^Argument 1 to "must_not_be_text(?:_in_expr)?" has incompatible type\s+"MatchedText\[(?P<type>.*?)\]";\s+expected\s'),
 )
 text_check_message = (
     "sequence pattern for something of type {type}, but sequence patterns don't match strings (they still do until Coconut v4, with a deprecation"

@@ -414,10 +414,11 @@ def top_level_alternatives(match):
 empty_collection_regex = lazy_regex(r"\(*(?:\[\s*\]|\{\s*\}|(?:list|dict|set)\(\))\)*\s*\Z")
 
 
-def text_check(item):
-    """Get an expression that type checkers report if the type of the given item, which gets matched_as_sequence, only allows
-    strings, and that they otherwise see as False."""
-    return "_coconut.must_not_be_text(_coconut.matched_text((" + item + ",)))"
+def text_check(item, in_expr=False):
+    """Get a statement that type checkers report if the type of the given item, which gets matched_as_sequence, only allows
+    strings, or, if in_expr, an expression that they report then and otherwise see as False."""
+    # (the statement calls something that returns None, so that Pyright's reportUnusedCallResult has nothing to report)
+    return "_coconut.must_not_be_text" + ("_in_expr" if in_expr else "") + "(_coconut.matched_text((" + item + ",)))"
 
 
 def get_search_matches(seq_groups):
