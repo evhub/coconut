@@ -23,6 +23,7 @@ import os
 import sys
 import logging
 import inspect
+import threading
 
 try:
     import asyncio
@@ -576,6 +577,16 @@ async def do_debug_request(self, msg):
 
         if hasattr(IPythonKernel, "do_debug_request"):
             exec(DEBUG_REQUEST_CODE)
+
+        if hasattr(IPythonKernel, "_clean_thread_parent_frames"):
+            def _clean_thread_parent_frames(self, phase, info):
+                """Version of _clean_thread_parent_frames, which ipykernel has run whenever garbage collection starts and which lists all
+                threads, that doesn't wait forever if that's while this thread is already listing them, as debugpy often does. (Newer
+                Pythons have a lock for that that the same thread can take again.)"""
+                lock = threading._active_limbo_lock
+                # (what doesn't get cleaned up now will be the next time)
+                if not isinstance(lock, type(threading.Lock())) or not lock.locked():
+                    super(CoconutKernel, self)._clean_thread_parent_frames(phase, info)
 
         def finish_debug_request(self, msg, reply):
             """Do what's necessary for debugging Coconut code after the given request to the debugger succeeds, changing the reply to it."""

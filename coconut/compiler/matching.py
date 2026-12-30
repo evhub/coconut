@@ -414,10 +414,11 @@ def top_level_alternatives(match):
 empty_collection_regex = lazy_regex(r"\(*(?:\[\s*\]|\{\s*\}|(?:list|dict|set)\(\))\)*\s*\Z")
 
 
-def text_check(item):
-    """Get an expression that type checkers report if the type of the given item, which gets matched_as_sequence, only allows
-    strings, and that they otherwise see as False."""
-    return "_coconut.must_not_be_text(_coconut.matched_text((" + item + ",)))"
+def text_check(item, in_expr=False):
+    """Get a statement that type checkers report if the type of the given item, which gets matched_as_sequence, only allows
+    strings, or, if in_expr, an expression that they report then and otherwise see as False."""
+    # (the statement calls something that returns None, so that Pyright's reportUnusedCallResult has nothing to report)
+    return "_coconut.must_not_be_text" + ("_in_expr" if in_expr else "") + "(_coconut.matched_text((" + item + ",)))"
 
 
 def get_search_matches(seq_groups):
@@ -675,7 +676,7 @@ search_one_at_a_time_hint = (
 )
 
 
-def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_subject=False):
+def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_subject=False, default_names=(), default_item=None):
     """Get code that only type checkers see that declares the names that the type checking shadows (see
     Matcher.type_checking_shadow) of the given matchers (whose out() made them), the cases of one match (or case def), in
     order, or the one matcher of anything else, bind, by binding them with Python's match statement, before anything else
@@ -692,6 +693,10 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
     else), so they're declared by matching _coconut_sentinel, which they also see as Any, against a sequence pattern of
     each case's patterns. If given, mark_case(code, i) marks the code for matchers[i] with its line number. Below Python
     3.10, or if none of the matchers' shadows bind any names, this is empty.
+
+    If the cases of a match come before a last one that always matches, binding default_names to the whole of default_item, what the
+    match matches, then that's declared as well, as mark_case(code, len(matchers)), since those names could otherwise not be bound to
+    everything that that case might bind them to.
 
     What the shadow of a single matcher matches that's in unavailable (that its checks assign, and that type checkers
     can't see assigned before them) is replaced by _coconut_sentinel."""
@@ -755,6 +760,20 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
     if not any(all_parts):
         return ""
 
+    default_names = [name for name in default_names if name not in undeclared]
+    if default_names and not (
+        same_subject
+        and all(len(parts) <= 1 for parts in all_parts)
+        and all(item == default_item for parts in all_parts for item, _, _, _ in parts)
+    ):
+        # (what the other cases bind the names to is matched separately, so there's no one match statement to put this in)
+        undeclared.update(default_names)
+        default_names = []
+        all_parts = get_all_parts()
+        if not any(all_parts):
+            return ""
+    default_cases = [[(" as ".join(default_names), True)]] if default_names else []
+
     def declaration_match(subject, cases_by_matcher):
         """Get a match statement that matches subject against the given cases, for each matcher, in order.
         (Python only allows a case that always matches as the last case, unless it has a guard, so the others get one, as do
@@ -790,7 +809,7 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
                 subject = unknown_subject
             elif subject != item:
                 code += subject + " = " + item + "\n"
-            code += declaration_match(subject, [cases])
+            code += declaration_match(subject, [cases] + default_cases)
         return mark_case(code, 0)
 
     used_parts = [(i, parts) for i, parts in enumerate(all_parts) if parts]
@@ -811,6 +830,7 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
         cases_by_matcher = [[] for _ in matchers]
         for i, parts in used_parts:
             cases_by_matcher[i] = parts[0][3]
+        cases_by_matcher += default_cases
         while not cases_by_matcher[-1]:
             cases_by_matcher.pop()
         return mark_case(prelude, 0) + declaration_match(subject, cases_by_matcher)
@@ -4442,15 +4462,16 @@ except _coconut.Exception as _coconut_view_func_exc:
             return ""
         return "if TYPE_CHECKING:\n" + openindent + match_stmts + closeindent
 
-    def type_checking_shadow_stmts(self, after_checks=False):
+    def type_checking_shadow_stmts(self, after_checks=False, old_names=(), suppress=()):
         """Get (the match statements for type_checking_shadow, the names they bind), where after_checks is whether type
-        checkers see them after this matcher's checks.
+        checkers see them after this matcher's checks, old_names are names that are already bound to something else before
+        them, and suppress has names that they shouldn't bind.
         (Also sets type_checking_shadow_info and type_checking_shadow_names, for type_checking_declarations.)"""
         self.type_checking_shadow_info = []
         self.type_checking_shadow_names = []
         if self.comp.target_info < (3, 10):
             return "", []
-        bound = []
+        bound = list(old_names)
         match_stmts = []
         for tokens, item in self.top_level_matches:
             if not shadow_subject_regex.match(item):
@@ -4458,7 +4479,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             num_bound = len(bound)
             class_vars = {}
             try:
-                cases = self.python_cases(tokens, bound, class_vars)
+                cases = self.python_cases(tokens, bound, class_vars, suppress)
             except CoconutDeferredSyntaxError:
                 del bound[num_bound:]
                 continue
@@ -4535,8 +4556,8 @@ except _coconut.Exception as _coconut_view_func_exc:
             match_stmts.append(match_stmt)
 
             self.type_checking_shadow_info.append((tokens, bound[:num_bound], list(class_vars), item, subject != item, lost_names))
-        self.type_checking_shadow_names = bound
-        return "".join(match_stmts), bound
+        self.type_checking_shadow_names = bound[len(old_names):]
+        return "".join(match_stmts), self.type_checking_shadow_names
 
     def raising_checks(self, get_raise_stmt):
         """Get the code of this matcher's own checks and defs if get_raise_stmt() is what to do if any of the checks fails."""
@@ -4847,10 +4868,13 @@ if {check_var} and not ({guards}):
         # have type checkers report sequence patterns for strings, right before the checks if type checkers already get shown something
         #  there, and otherwise in place of the check for the old sequence matching rules, so that it never makes matching slower
         #  (what a function's parameters match only has a type in a typed case def, which make_case_code checks)
+        check_text_first = bool(self.type_checking_setup or self.all_names())
         text_checks = []
         if not self.is_child and not self.hidden_from_all_type_checkers and self.could_match_text and raise_stmt is None and body is None:
-            text_checks = [text_check(item) for tokens, item in self.top_level_matches if matches_as_sequence(tokens) and shadow_subject_regex.match(item)]
-        check_text_first = bool(self.type_checking_setup or self.all_names())
+            text_checks = [
+                text_check(item, in_expr=not check_text_first)
+                for tokens, item in self.top_level_matches if matches_as_sequence(tokens) and shadow_subject_regex.match(item)
+            ]
         nested_text_checks = ""
         if check_text_first and not self.is_child and not self.hidden_from_all_type_checkers and self.could_match_text and raise_stmt is None and body is None:
             nested_text_checks = "".join(self.nested_text_checks(tokens, item) for tokens, item in self.top_level_matches if shadow_subject_regex.match(item))

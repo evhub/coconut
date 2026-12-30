@@ -1264,6 +1264,10 @@ def _coconut_reverse_for_iter(iterable):
     if _coconut.isinstance(iterable, (_coconut.dict,) + _coconut_dict_view_types):{COMMENT.which_only_have_reversed_on_Python_3_8_and_above}
         return _coconut.reversed(_coconut.list(iterable))
     raise _coconut.TypeError("'%s' object is not reversible, so reversed() of it can be indexed and sliced but not iterated over (use reversed(list(...)) to iterate over it in reverse)" % (iterable.__class__.__name__,))
+def _coconut_iter_raising(err):
+    """An iterator that raises err once it's iterated over, for errors that Python's built-ins would replace with their own if __iter__ raised them (str.join replaces any TypeError from it)."""
+    raise err
+    yield
 def _coconut_reversed_arg(iterable):
     """Coconut's reversed() of iterable, for passing to a built-in like map that iterates over its arguments right away: if it can't be iterated over, raise the error explaining why now, since PyPy's built-ins replace it with their own."""
     reversed_iterable = {_coconut_}reversed(iterable)
@@ -2184,7 +2188,7 @@ class reversed(_coconut_has_iter):
         next_iter = None
         if _coconut.getattr(iterable, "__reversed__", None) is not None and not _coconut.isinstance(iterable, (_coconut.list, _coconut.tuple)):{COMMENT.use_reversed_result_unless_it_is_a_one_shot_iterator_over_a_reiterable}
             next_iter = _coconut.reversed(iterable)
-            if next_iter is _coconut.NotImplemented or _coconut.isinstance(next_iter, _coconut_baseclass) or _coconut.iter(next_iter) is not next_iter or _coconut.iter(iterable) is iterable:{COMMENT.coconuts_own_objects_are_never_one_shot_iterators_and_calling_iter_on_a_parallel_map_would_run_it}
+            if next_iter is _coconut.NotImplemented or _coconut.isinstance(next_iter, _coconut_baseclass) or _coconut.iter(next_iter) is not next_iter or _coconut.getattr(iterable, "__iter__", None) is None and not _coconut.hasattr(iterable, "__getitem__") or _coconut.iter(iterable) is iterable:{COMMENT.coconuts_own_objects_are_never_one_shot_iterators_and_calling_iter_on_a_parallel_map_would_run_it}
                 return next_iter
         elif _coconut.isinstance(iterable, (_coconut.list, _coconut.tuple)):
             next_iter = _coconut.reversed(iterable)
@@ -2213,7 +2217,10 @@ class reversed(_coconut_has_iter):
     def __copy__(self):
         return self.__class__(self.get_new_iter())
     def __iter__(self):
-        return _coconut.iter(_coconut_reverse_for_iter(self.iter))
+        try:
+            return _coconut.iter(_coconut_reverse_for_iter(self.iter))
+        except _coconut.TypeError as err:
+            return _coconut_iter_raising(err)
     def __next__(self):{COMMENT.like_map_zip_and_filter_next_takes_items_from_a_separate_iterator_so_next_of_reversed_of_a_dict_still_gives_its_last_key}
         next_iter = _coconut.getattr(self, "next_iter", None)
         if next_iter is None:

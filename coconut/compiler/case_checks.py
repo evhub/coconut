@@ -818,9 +818,188 @@ def pattern_covers(comp, tokens, other_tokens, names):
         )
     if all("data" in toks or "class" in toks or "data_or_class" in toks for toks in (tokens, other_tokens)):
         return class_pattern_covers(comp, tokens, other_tokens, names)
+    if "const" in other_tokens and ("class" in tokens or "data_or_class" in tokens):
+        # (this is only for strings, since, for example, 1.0 matches 1, but not int())
+        cls_name, matches = tokens
+        args = split_class_pattern_args(matches)
+        return (
+            cls_name in ("str", "py_str") and cls_name not in comp.data_type_fields
+            and args is not None and not args[1] and not args[2] and len(args[0]) <= 1
+            and is_str_value(string_or_int_value(comp, other_tokens[0]))
+            and all("var" in strip_parens(match) and pattern_covers(comp, match, match, names) for match in args[0])
+        )
     if all("implicit_tuple" in toks or "sequence" in toks or "star" in toks for toks in (tokens, other_tokens)):
         return sequence_pattern_covers(comp, tokens, other_tokens, names)
     return False
+
+
+# the built-in classes whose instances sequence patterns match until Coconut v4, but don't in Python: strings (with the class of
+#  their items), and what only patterns with a star in them and tuple patterns with no parentheses do
+string_item_classes = {
+    "str": "str",
+    "py_str": "str",
+    "bytes": "int",
+    "py_bytes": "int",
+    "bytearray": "int",
+}
+non_sequence_classes = {
+    "dict": "dicts",
+    "set": "sets",
+    "frozenset": "sets",
+    "map": "iterables",
+    "filter": "iterables",
+    "zip": "iterables",
+    "enumerate": "iterables",
+    "reversed": "iterables",
+}
+
+
+def is_sequence_pattern(tokens):
+    """Whether the given pattern is one that only matches sequences in Python."""
+    return "sequence" in tokens or "star" in tokens or "implicit_tuple" in tokens
+
+
+def could_match_string_item(comp, tokens, item_cls):
+    """Whether the given pattern could match an item of a string, all of which are instances of the given class (str or int)."""
+    if "var" in tokens:
+        return True
+    elif "paren" in tokens or "as" in tokens:
+        return could_match_string_item(comp, tokens[0], item_cls)
+    elif "or" in tokens:
+        return any(could_match_string_item(comp, match, item_cls) for match in tokens)
+    elif "const" in tokens:
+        value = string_or_int_value(comp, tokens[0])
+        return value is not None and (is_str_value(value) and len(value) == 1 if item_cls == "str" else isinstance(value, int))
+    elif "class" in tokens or "data_or_class" in tokens:
+        return tokens[0] in (item_cls, "py_" + item_cls) and tokens[0] not in comp.data_type_fields
+    elif item_cls == "str" and is_sequence_pattern(tokens):
+        return sequence_takes_length(comp, tokens, 1, item_cls)
+    else:
+        return False
+
+
+def is_str_value(value):
+    """Whether the given value is a string, other than a byte string."""
+    return isinstance(value, str)
+
+
+def string_or_int_value(comp, const):
+    """Get the value of the given constant from a pattern, or None if it isn't known to be a string or an integer."""
+    if not isinstance(const, str) or not is_literal(const) or const in ("None", "True", "False"):
+        return None
+    str_match = python_str_pattern_regex.match(const)
+    if str_match and comp.get_ref(None, str_match.group(2))[0] != "str":
+        return None
+    try:
+        value = comp.literal_eval(const)
+    except Exception:
+        return None
+    return value if is_str_value(value) or isinstance(value, (bytes, int)) else None
+
+
+def sequence_takes_length(comp, tokens, length, item_cls=None):
+    """Whether the given sequence pattern could match something with the given number of items (or, if that's None, with any number
+    of them that it needs), which are instances of the given class if there is one and could otherwise be anything (and then only
+    if it's sure to match them, whatever they are)."""
+    parts = sequence_parts(tokens)
+    if parts is None:
+        return False
+    before, capture, after, _ = parts
+    items = before + after
+    if capture is not None and "var" not in strip_parens(capture):
+        return False
+    if length is not None and (length != len(items) if capture is None else length < len(items)):
+        return False
+    return all(could_match_string_item(comp, item, item_cls) if item_cls is not None else "var" in strip_parens(item) for item in items)
+
+
+def takes_non_sequences(comp, tokens, other_tokens):
+    """Whether the first of the given patterns, which comes before the second one, matches strings or other iterables that the second
+    one does too, but that the first one doesn't in Python (or in Coconut v4), whose sequence patterns only match sequences that
+    aren't strings: "strings", "dicts", "sets", "iterables", or None. This is only for what we can tell: None doesn't mean that it
+    doesn't."""
+    if pattern_covers(comp, tokens, other_tokens, []):
+        return None
+    tokens, other_tokens = strip_names(tokens), strip_names(other_tokens)
+    if "or" in tokens or "or" in other_tokens:
+        return next((
+            what for match in (tokens if "or" in tokens else [tokens]) for other_match in (other_tokens if "or" in other_tokens else [other_tokens])
+            for what in [takes_non_sequences(comp, match, other_match)] if what is not None
+        ), None)
+
+    # what's inside of what both match
+    if "dict" in tokens and "dict" in other_tokens:
+        if len(tokens) > 1 and tokens[1] == "{}":
+            return None
+        pairs = []
+        for key, match in tokens[0]:
+            other_match = next((other_match for other_key, other_match in other_tokens[0] if same_literal(comp, key, other_key)), None)
+            if other_match is None:
+                return None
+            pairs.append((match, other_match))
+        return any_takes_non_sequences(comp, pairs)
+    if is_sequence_pattern(tokens) and is_sequence_pattern(other_tokens):
+        parts, other_parts = sequence_parts(tokens), sequence_parts(other_tokens)
+        if parts is None or other_parts is None or parts[1] is not None or other_parts[1] is not None or len(parts[0]) != len(other_parts[0]):
+            return None
+        return any_takes_non_sequences(comp, zip(parts[0], other_parts[0]))
+    if not is_sequence_pattern(tokens):
+        return None
+
+    takes_iterables = "sequence" not in tokens
+    if "const" in other_tokens:
+        value = string_or_int_value(comp, other_tokens[0])
+        if value is None or isinstance(value, int):
+            return None
+        if not sequence_takes_length(comp, tokens, len(value), "str" if is_str_value(value) else "int"):
+            return None
+        before, _, after, _ = sequence_parts(tokens)
+        # (an item of a byte string isn't an integer on Python 2)
+        items = value if is_str_value(value) else bytearray(value)
+        for item_tokens, item in list(zip(before, items)) + (list(zip(after, items[-len(after):])) if after else []):
+            item_tokens = strip_parens(item_tokens)
+            if "const" in item_tokens and string_or_int_value(comp, item_tokens[0]) != item:
+                return None
+        return "strings"
+    elif "string_sequence" in other_tokens:
+        return "strings" if sequence_takes_length(comp, tokens, None) and sequence_parts(tokens)[1] is not None else None
+    elif "class" in other_tokens or "data_or_class" in other_tokens:
+        cls_name, matches = other_tokens
+        args = split_class_pattern_args(matches)
+        if cls_name in comp.data_type_fields or args is None or args[1] or args[2] or not all("var" in strip_parens(match) for match in args[0]):
+            return None
+        if cls_name in string_item_classes:
+            return "strings" if sequence_takes_length(comp, tokens, None, string_item_classes[cls_name]) else None
+        elif cls_name in non_sequence_classes:
+            return non_sequence_classes[cls_name] if takes_iterables and sequence_takes_length(comp, tokens, None) else None
+    elif "set" in other_tokens:
+        return "sets" if takes_iterables and sequence_takes_length(comp, tokens, None) and sequence_parts(tokens)[1] is not None else None
+    elif "dict" in other_tokens:
+        num_keys = len(other_tokens[0])
+        is_exact = len(other_tokens) > 1 and other_tokens[1] == "{}"
+        parts = sequence_parts(tokens)
+        if takes_iterables and parts is not None and (parts[1] is not None or is_exact or len(parts[0]) >= num_keys):
+            return "dicts" if sequence_takes_length(comp, tokens, num_keys if is_exact else None) else None
+    return None
+
+
+def strip_names(tokens):
+    """Get what's in the parentheses and as patterns around the given pattern."""
+    while "paren" in tokens or "as" in tokens:
+        tokens = tokens[0]
+    return tokens
+
+
+def any_takes_non_sequences(comp, pairs):
+    """What takes_non_sequences does for several (pattern, other pattern) pairs, all of which have to match."""
+    found = None
+    for tokens, other_tokens in pairs:
+        if not pattern_covers(comp, tokens, other_tokens, []):
+            what = takes_non_sequences(comp, tokens, other_tokens)
+            if what is None:
+                return None
+            found = found or what
+    return found
 
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -863,7 +1042,7 @@ class CaseChecks(object):
     (None, None), they'd report that x could still be None in a later Cons(x) or (None, x), so x has to be an Any instead.
 
     What's checked is given as (what's matched, the field or index of what in that, ...), and each check of it as (kind, value)."""
-    __slots__ = ("comp", "checks", "names", "alternatives", "guard_aliases", "guard_checked", "guard_narrows", "needs_passed", "shown_any", "tracked", "unseen", "arg_types")
+    __slots__ = ("comp", "checks", "names", "alternative_names", "alternatives", "guard_aliases", "guard_checked", "guard_narrows", "needs_passed", "shown_any", "tracked", "unseen", "arg_types")
 
     # the most alternatives to keep track of for a case, and the most to try when working out whether cases handle everything
     max_alternatives = 64
@@ -879,6 +1058,8 @@ class CaseChecks(object):
         self.alternatives = [OrderedDict()]
         # [(name, what it's bound to), ...]
         self.names = []
+        # [a name for each time that it's bound to something else only because another alternative of an or pattern binds it, ...]
+        self.alternative_names = []
         # the names that are bound to the same thing as another one that the guard checks
         self.guard_aliases = set()
         # what the guard checks the type of
@@ -960,7 +1141,7 @@ class CaseChecks(object):
         # (a name that's bound more than once has to be bound to the same thing)
         bound_names = [name for name, _ in self.names]
         for name in OrderedDict.fromkeys(bound_names):
-            if bound_names.count(name) > 1:
+            if bound_names.count(name) - self.alternative_names.count(name) > 1:
                 name_pos = [pos for other_name, pos in self.names if other_name == name]
                 self.add_alternatives([lambda pos=pos, name=name: self.add_check(pos, "other", name) for pos in name_pos])
                 for pos in name_pos:
@@ -1056,9 +1237,21 @@ class CaseChecks(object):
             else:
                 parts = self.get_parts(pos, self.known_except(pos))
                 old_names = self.names
-                self.names = []
-                self.add_alternatives([lambda match=match: self.add_match(match, pos) for match in tokens])
-                self.names = old_names + list(OrderedDict.fromkeys(self.names))
+                all_names = []
+
+                def add_alternative(match):
+                    """Add what the given alternative does, and put what it binds in all_names."""
+                    self.names = []
+                    self.add_match(match, pos)
+                    all_names.append(list(OrderedDict.fromkeys(self.names)))
+                self.add_alternatives([lambda match=match: add_alternative(match) for match in tokens])
+                new_names = list(OrderedDict.fromkeys(bound for names in all_names for bound in names))
+                for name in OrderedDict.fromkeys(name for name, _ in new_names):
+                    num_bound, most_bound = len([True for other, _ in new_names if other == name]), max(
+                        len([True for other, _ in names if other == name]) for names in all_names
+                    )
+                    self.alternative_names += [name] * (num_bound - most_bound)
+                self.names = old_names + new_names
                 # (MyPy, and Pyright without a match statement, think that it could be of a new class that inherits from its type and
                 #  one that it's not supposed to be able to be)
                 if self.comp.use_mypy_types or not has_match_statement:
@@ -1631,6 +1824,11 @@ class CaseChecks(object):
                     for part in parts if len(parts) > 1 else ():
                         all_known.append(known.copy())
                         all_known[-1][checked_pos] = list(part.checks) + checks
+        # whether every way that this case can match needs the same of the given thing
+        needs_of_pos = [
+            dict((checked_pos, checks) for checked_pos, checks in known.items() if checked_pos[:len(pos)] == pos) for known in self.alternatives
+        ]
+        checks_are_same = all(needs == needs_of_pos[0] for needs in needs_of_pos)
         for known in all_known[:self.max_alternatives]:
             possible = [
                 (case, alternative) for case in earlier
@@ -1676,6 +1874,10 @@ class CaseChecks(object):
                         for type_checks in all_types:
                             type_known = others.copy()
                             type_known[checked_pos] = known.get(checked_pos, []) + [check for check in type_checks if check not in known.get(checked_pos, ())]
+                            # (if they handled everything that passes just what this case checks for, then it could never match, so
+                            #  that doesn't say that what it does match can't be of some type, unless it could match in another way)
+                            if checks_are_same and all(check in known.get(part_pos, ()) for part_pos, part_checks in type_known.items() for check in part_checks):
+                                continue
                             if self.all_handled(type_known, [other for _, other in possible]):
                                 handled.append(type_checks)
                         if (len(handled) == len(all_types) if needs_all else handled) and not (
@@ -1929,7 +2131,8 @@ def add_python_match(code, matcher, match, item, old_names, new_names, hidden_na
     # (hidden_names has any of these already)
     mypy_hidden_names, matcher.mypy_hidden_names = matcher.mypy_hidden_names, ()
     # (MyPy thinks that the keys and values that those get when it doesn't know what's matched are objects, rather than Anys)
-    cases = matcher.python_cases(match, bound, class_vars, suppress=hidden_names + (dict_rest_names(match) if matcher.comp.use_mypy_types else []))
+    suppress = hidden_names + (dict_rest_names(match) if matcher.comp.use_mypy_types else [])
+    cases = matcher.python_cases(match, bound, class_vars, suppress=suppress)
     if len(cases) == 1:
         (pattern, _, _, _), = cases
         bound = bound[len(old_names):]
@@ -1939,11 +2142,11 @@ def add_python_match(code, matcher, match, item, old_names, new_names, hidden_na
         class_vars = {}
         pattern, _ = matcher.python_pattern(match, old_names[:], class_vars, suppress=new_names)
         bound = []
-        if new_names and not old_names and item != any_item and not hidden_names:
+        if any(name not in suppress for name in new_names) and item != any_item:
             top_level_matches, matcher.top_level_matches = matcher.top_level_matches, [(match, item)]
             shares_subject, matcher.shares_subject = matcher.shares_subject, False
             try:
-                shadow, bound = matcher.type_checking_shadow_stmts()
+                shadow, bound = matcher.type_checking_shadow_stmts(old_names=old_names, suppress=suppress)
             finally:
                 matcher.top_level_matches = top_level_matches
                 matcher.shares_subject = shares_subject

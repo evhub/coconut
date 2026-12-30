@@ -86,7 +86,7 @@ minified_var_prefix = "_coconut_m_"
 # the modules whose classes have methods without any side effects
 safe_modules = ("builtins", "abc", "_abc", "_py_abc", "_collections_abc", "collections.abc", "collections", "_collections", "enum", "numbers")
 immutable_types = (type(None), bool, int, float, complex, type(b""), type(""), type(Ellipsis), type(NotImplemented))
-container_types = (tuple, list, dict, set, frozenset)
+container_types = (tuple, list, py_dict, set, frozenset)
 
 scope_kinds = ("Module", "FunctionDef", "AsyncFunctionDef", "ClassDef")
 
@@ -361,6 +361,13 @@ def is_data_type(cls):
     return "_coconut_fields_eq" in getattr(getattr(eq, "__code__", None), "co_names", ())
 
 
+def plain_type(value):
+    """Get the type of the given value, except that Coconut's own dict, which is what dictionary displays make below Python 3.9 (and what
+    dict is here, from coconut.root), is Python's."""
+    cls = type(value)
+    return py_dict if type(cls).__name__ == "_coconut_dict_meta" and type.__getattribute__(cls, "__name__") == "dict" else cls
+
+
 def compared_parts(value):
     """Get (what decides whether the given value is equal to something, whether that can't have changed), without anything that
     runs the user's code to be compared, or raise Unsure."""
@@ -370,11 +377,11 @@ def compared_parts(value):
         num_left[0] -= 1
         if num_left[0] < 0 or depth > max_compared_depth:
             raise Unsure
-        cls = type(value)
+        cls = plain_type(value)
         if cls in immutable_types:
             return value, True
         if cls in container_types:
-            if cls is dict:
+            if cls is py_dict:
                 items = [(get_parts(k, depth + 1), get_parts(v, depth + 1)) for k, v in value.items()]
                 return {key: val for (key, _), (val, _) in items}, False
             parts = [get_parts(item, depth + 1) for item in value]
@@ -675,7 +682,7 @@ class Explainer(object):
             obj_look = self.look(obj)
             if type(obj_look.value) in (type(b""), type("")) and method in ("startswith", "endswith", "find", "rfind"):
                 return Look(getattr(obj_look.value, method)(*args), fixed=True)
-            if type(obj_look.value) is dict and method in ("get", "pop", "copy"):
+            if plain_type(obj_look.value) is py_dict and method in ("get", "pop", "copy"):
                 return Look(getattr(obj_look.value, method)(*args))
         raise Unsure
 
@@ -702,7 +709,7 @@ class Explainer(object):
                 value = self.checks[node.id]
                 return (None if value is Unsure else bool(value)), True
             look = self.look(node)
-            if type(look.value) not in immutable_types + container_types:
+            if plain_type(look.value) not in immutable_types + container_types:
                 return None, False
             return bool(look.value), look.fixed
         except RuntimeError:  # (including RecursionErrors)
@@ -723,7 +730,7 @@ class Explainer(object):
             if isinstance(op, (ast.Is, ast.IsNot)):
                 passes = (left.value is right.value) is isinstance(op, ast.Is)
             elif isinstance(op, (ast.In, ast.NotIn)):
-                if type(right.value) not in container_types:
+                if plain_type(right.value) not in container_types:
                     raise Unsure
                 if right.value and type(next(iter(right.value))) is type and type(left.value) is type:  # (_coconut_iterable_types)
                     passes = any(left.value is cls for cls in right.value)
@@ -737,7 +744,7 @@ class Explainer(object):
                 (left_parts, left_fixed), (right_parts, right_fixed) = compared_parts(left.value), compared_parts(right.value)
                 passes = compare_ops[type(op)](left_parts, right_parts)
                 # (a list is never equal to a number, for example, no matter what's in it)
-                types_differ = type(op) is ast.Eq and (type(left.value) in container_types) is not (type(right.value) in container_types)
+                types_differ = type(op) is ast.Eq and (plain_type(left.value) in container_types) is not (plain_type(right.value) in container_types)
                 fixed = fixed and (types_differ or left_fixed and right_fixed)
             if not passes:
                 return False, fixed
@@ -756,7 +763,7 @@ class Explainer(object):
         if name == match_to_kwargs_var:
             # (each case of a case def has its own)
             kwargs = self.frame_vars.get(match_to_kwargs_var + "_store")
-            if type(kwargs) is not dict:
+            if type(kwargs) is not py_dict:
                 raise Unsure
             self.env[name] = Look(dict(kwargs), fixed=True)
         elif name in (match_to_args_var, match_to_args_len_var, match_first_arg_var, function_match_error_var, match_to_kwargs_var + "_store"):
@@ -1350,7 +1357,7 @@ class Explainer(object):
             self.env[root] = Look(self.exc.value, ArgsPlace(len(self.exc.value)), fixed=True)
             self.env[match_to_args_len_var] = Look(len(self.exc.value), fixed=True)
             kwargs = self.frame_vars.get(match_to_kwargs_var)
-            if type(kwargs) is dict:
+            if type(kwargs) is py_dict:
                 self.env[match_to_kwargs_var] = Look(dict(kwargs), fixed=True)
         else:
             self.env[root] = Look(self.exc.value, Place("the value", True), fixed=True)

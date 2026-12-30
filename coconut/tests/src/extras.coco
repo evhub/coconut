@@ -718,6 +718,8 @@ duplicate data field 'x' (line 1)
         # (operators from other languages say what to use instead)
         ("x = xs <$ 2", "use 'fmap' and 'const' instead of '<$' (as in 'xs |> fmap$(const(x))')"),
         ("x = xs !! 2", "unknown operator '!!' (to get an item, use 'xs[n]', or 'xs$[n]' for any iterable)"),
+        ("from syntax import *\nx = f @@ y", "unknown operator '@@' (did you mean '@='? if it's a custom operator, import it with 'from syntax import operator @@', as 'import *' doesn't) (line 2)"),
+        ("from syntax import f\nx = f @@ y", "unknown operator '@@' (did you mean '@='?) (line 2)"),
         ("x = a <=> b", "unknown operator '<=>' (to compare two values, use '<', '==', or '>')"),
         ("h = f >=> g", "unknown operator '>=>' (to compose functions, use '..>', as in 'f ..> g', or '..?>' if 'f' can return None)"),
         ("h = f <=< g", "unknown operator '<=<' (to compose functions, use '<..', as in 'g <.. f', or '<?..' if 'f' can return None)"),
@@ -1264,6 +1266,20 @@ duplicate data field 'x' (line 1)
         ("match x:\n    case ==start + rest:\n        pass", "a '==' pattern can't be joined to others with '+' (to match a string that starts with the value of 'start', use a guard, as in 'case s if s.startswith(start)') (line 2)"),
         ("def f(rest + (==end)) = rest", "a '==' pattern can't be joined to others with '+' (to match a string that ends with the value of 'end', use a guard, as in 'def f(s if s.endswith(end))')"),
         ("match x :: rest in xs:\n    print(x)", "use '[x] :: rest') (line 1)"),
+        ("x = reduce(|, [1], 2)", "an operator function needs its own parentheses ('(|)')"),
+        ("x = [1] |> reduce$(|, ?, 0)", "an operator function needs its own parentheses ('(|)')"),
+        ("x = p |> (.x := 2)", "an update section uses '=', not ':=' (as in '(.x = 1)')"),
+        ("x = p |> (.x.y[0]: 2)", "an update section uses '=', not ':' (as in '(.x = 1)')"),
+        ("x = match y:\n    case 1 = z\nwhere\n    z = 1", "expected ':' and then an indented block after 'where' (as in 'where:' followed by 'y = 1') (line 3)"),
+        ("match x:\n    case ('<=' | '>=') + rest:\n        pass", "one side of '+' in a pattern has to be a string or a sequence in brackets, rather than several alternatives in parentheses (give each alternative its own '+', as in '\"a\" + rest | \"b\" + rest') (line 2)"),
+        ("x = match y:\n    case ('a' | 'b') + rest =\n        1", "rather than several alternatives in parentheses (give each alternative its own '+'"),
+        ("x = match y:\n    case z :: rest =\n        1", "the patterns on both sides of '::' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[z] :: rest') (line 2)"),
+        ("def f(rest + ('a' or 'b')) = rest", "rather than several alternatives in parentheses (give each alternative its own '+'"),
+        ("z = match x:\n    case ['a', ('b' | 'c') + rest] = rest", "rather than several alternatives in parentheses (give each alternative its own '+'"),
+        ("([_, x] | [x]) :: rest = xs", "one side of '::' in a pattern has to be a sequence in brackets, rather than several alternatives in parentheses (give each alternative its own '::', as in '[x] :: rest | [_, x] :: rest')"),
+        ("match x:\n    case (('a' | 'b') as op) + rest:\n        pass", "one side of '+' in a pattern has to be a string or a sequence in brackets, without an 'as' (to give a name to the whole pattern, put the 'as' at the end, as in '\"a\" + rest as whole') (line 2)"),
+        ("match x:\n    case [x] as h + rest:\n        pass", "an 'as' in a pattern can't have a '+' after it (to give a name to the whole pattern, put the 'as' at the end, as in '[x] + rest as whole') (line 2)"),
+        ("match x:\n    case 'a' + str(rest):\n        pass", "only names, strings, and sequences in brackets can be next to a '+' in a pattern without parentheses around them (use '+ (str(rest))') (line 2)"),
         ("x :: rest = xs", "use '[x] :: rest')"),
         ("x = [a] + rest = xs", "only names, attributes, indexes, and tuples or lists of them can be chained in an assignment (to bind a name and destructure with a pattern at once, use an 'and' pattern, as in 'x and [a] + rest = ...') (line 1)"),
         ("y = x = {'a': a} = d", "use an 'and' pattern, as in 'x and [a] + rest = ...')"),
@@ -1431,6 +1447,9 @@ duplicate data field 'x' (line 1)
         ("y = f(x?, 1)", "None-coalescing '?' must have something after it"),
         ("y = x?  # a: b", "None-coalescing '?' must have something after it"),
         ("x = y ?: 0", "use '??' instead of '?:' (as in 'x ?? default', which is 'default' when 'x' is None, or 'x or default' for when 'x' is falsy)"),
+        # (likewise for a match statement with the cases of a match expression, whose 'where' is missing its ':')
+        ("def f(y) =\n    match y:\n        case 1 = z\n        case _ = 2\n    where\n        z = 1", "expected ':' and then an indented block after 'where' (as in 'where:' followed by 'y = 1') (line 5)"),
+        ("def f(y) =\n    match y:\n        case 1 = z\n    where z = 1\nx = 1", "expected ':' and then an indented block after 'where' (as in 'where:' followed by 'y = 1') (line 4)"),
     ):
         assert_raises(=> parse_with_state(bad_code), CoconutSyntaxError, err_has=expected_msg)
     # (these only parse in a type annotation)
@@ -2034,6 +2053,13 @@ duplicate data field 'x' (line 1)
         ("def f(x) =\n    z = x\n    match z:\n        case 0 = y\nwhere:\n    y = 1", 5),
     ):
         assert_raises(=> parse_with_state(where_code), CoconutParseError, err_has=f"{match_where_err} (line {where_ln})")
+    # (including where the match expression is inside of the block of the statement before the where)
+    for where_code, where_ln in (
+        ("def f(x):\n    if x:\n        return match x:\n            case 0 = y\n    where:\n        y = 1", 5),
+        ("def f(x):\n    try:\n        return match x:\n            case 0 = y\n    except ValueError:\n        return 2\n    where:\n        y = 1", 7),
+        ("if x:\n    z = match x:\n        case 0 = y\nwhere:\n    y = 1", 4),
+    ):
+        assert_raises(=> parse_with_state(where_code), CoconutParseError, err_has=match_where_err.replace("'match' (and", "'match', which is further in than this (and") + f" (line {where_ln})")
     # (and what goes before the where of a case still has to be its result)
     for case_where_code, case_where_err in (
         ("x = match z:\n    case 0 = return y where:\n        y = 1", "the result of a match expression's case doesn't need a 'return' (leave it off) (line 2)"),
@@ -2457,6 +2483,12 @@ def test_all_syntax_errors() -> bool:
         else:
             assert False, code
 
+    # (a match expression whose where is missing its ':' is still a match expression)
+    for where_block in ("\n        z = 1", " z = 1"):
+        check_errors(
+            "def f(y) =\n    match y:\n        case 1 = 2\n        case _ = z\n    where" + where_block + "\nx = 1 +",
+            [(5, "expected ':' and then an indented block after 'where'"), (6 + where_block.count("\n"), "expected an expression after '+'")],
+        )
     # (one that has everything in the code, since needing a newer target is another error)
     setup(line_numbers=False, target="3.14")
     # brackets and strings are looked at before anything else, so an error in them is what's raised
@@ -3796,6 +3828,7 @@ line 6''')
         ("int(y)", "bool()"),
         ("class int()", "int(y) and 1"),
         ("int() | str()", "str(y) if y"),
+        ("str(_)", "'a'"),
         ("class Foo()", "class Foo(a=1)"),
         ("Foo(*_)", "Foo(1, a=2)"),
         ("Foo(y, a=_)", "Foo(1, a=2)"),
@@ -3825,6 +3858,9 @@ line 6''')
         ("y `f` 1", "y `f` 1"),
         ("f'{a}'", "f'{a}'"),
         ("1", "1.0"),
+        ("int()", "1"),
+        ("str(a=1)", "'a'"),
+        ("str()", "f'{a}'"),
     ):
         assert parse_with_state(f"match x:\n    case {case_1}:\n        pass\n    case {case_2}:\n        pass"), (case_1, case_2)
     assert_raises(=> parse_with_state("case def f:\n    case(_, {}, x) = x\n    case(y, {'a': z}, x) = (y, z, x)"), CoconutStyleError, err_has="this case never runs, since the one on line 2 matches everything that it does ('{}' matches any dict; use '{**{}}' to match an empty one)")
@@ -4410,6 +4446,27 @@ line 6''')
         "try:\n    abc\nfinally:\n    try: pass\n    except NameError: pass",
     ):
         assert_raises(=> parse(undefined_code, "block"), CoconutStyleError, err_has="found undefined name 'abc'")
+    # what only where blocks define, outside of the statements that they're for
+    for where_code, where_ln, use_ln in (
+        ("def f(x):\n    z = abc + x where:\n        abc = 1\n    return abc, z", 2, 4),
+        ("def f(x):\n    print(abc)\n    return abc + x where:\n        abc = 1", 3, 2),
+        ("def f(x):\n    z = match x:\n        case 1 = abc\n    where:\n        abc = 5\n    return abc, z", 4, 6),
+        ("def f(x):\n    z = x where:\n        for abc in x:\n            print(abc)\n    y = 1\n    return (=> abc), z, y", 2, 6),
+        ("z = y where:\n    y = abc where:\n        abc = 1\n    v = abc\n    print(v)", 2, 4),
+        ("x = abc where: abc = 1\nprint(x, abc)", 1, 2),
+        ("class A:\n    x = abc where:\n        import abc\n    y = abc", 2, 4),
+    ):
+        assert_raises(=> parse(where_code, "block"), CoconutStyleError, err_has=f"found undefined name 'abc' (what the 'where' block on line {where_ln} defines can only be used in the statement that it's for, so to use 'abc' in others too, define it before them instead) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line {use_ln})")
+    for where_code in (
+        "abc = 1\nx = abc where:\n    abc = 2\nprint(x, abc)",
+        "def f(x):\n    abc = abc + x where:\n        abc = 1\n    return abc",
+        "def f(x):\n    y = abc where:\n        abc = x\n    z = abc where:\n        abc = y\n        abc += 1\n    return y, z",
+        "def f(x):\n    global abc\n    y = abc where:\n        global abc\n        abc = x\n    return y, abc",
+        "def f(x) = match x:\n    case 0 = abc\n    case _ = [abc for _ in x]\nwhere:\n    abc = 1",
+        "case def f:\n    case(0) = abc where:\n        abc = 1\n    case(x) = abc + x where: abc = 2",
+        "def f(x):\n    y = g() where:\n        def g() = abc + x where:\n            abc = 1\n    try:\n        return abc\n    except NameError:\n        return y",
+    ):
+        assert parse(where_code, "block"), where_code
     # (a pattern that starts like a definition doesn't define a name)
     for undefined_code in (
         "data abc(1) = 1",
@@ -4561,6 +4618,13 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         parse("from os import *  # NOQA\nx = 1\n")
     assert not collected, collected
     assert_raises(=> parse_with_state('["abc", "def" "ghi"]'), CoconutStyleError, err_has="implicit string concatenation")
+    # (a mistake gets a warning without --strict too, but a style convention doesn't)
+    setup(line_numbers=False, target="sys")
+    with collect_warnings() as collected:
+        parse('def f(x):\n    return ("a" "b", x)\n    print(x)\n')
+    unreachable_warning, = collected
+    assert unreachable_warning.location[:2] == (2, 4) and "unreachable code" in unreachable_warning.bare_message, unreachable_warning
+    setup(line_numbers=False, strict=True)
     # an error in brackets that span lines shows the comments in them where they were written
     assert_raises(=> parse_with_state(d"""
     x = [
@@ -9406,11 +9470,16 @@ def f[T](x):
     assert len(collected) == 1 and "found undefined name '_' (for a function of its argument, use an implicit lambda, as in '=> _ * 2')" in collected[0].bare_message, collected
     assert collected[0].suggestion == ("_ * 2", "=> _ * 2"), collected
     with collect_warnings() as collected:
-        parse("xs = [3, 1]\nxs |> .sort()\nys = xs |> .sort()\nxs |> .sort(key=abs) |> print\nxs |>= .reverse()\nif xs: xs |> .reverse()\nzs = xs |> .sort('col')\n")
+        parse("xs = [3, 1]\nxs |> list |> .sort()\nys = xs |> list |> .sort()\n[x for x in xs] |> .sort(key=abs) |> print\nzs = sorted(xs) |> .reverse()\n")
     assert len(collected) == 3, collected
     assert "'.sort()' sorts a list in place and returns None, so the pipeline's value is None (use 'sorted' to get a sorted copy instead)" in collected[0].bare_message, collected
     assert "so the rest of the pipeline is None" in collected[1].bare_message, collected
     assert "'.reverse()' reverses a list in place and returns None, so the pipeline's value is None (use 'reversed' to get a reversed copy instead)" in collected[2].bare_message, collected
+    # (not on anything that might not be a list, such as a polars Series, whose methods with these names return a copy)
+    with collect_warnings() as collected:
+        parse("def f(xs, g) = xs |> .sort() |> g\ndef h(xs, g) = xs |> g |> .reverse() |> g\ndef i(xs) = xs |> .sort('col')\n")
+        parse("def list(xs) = xs  # noqa\nxs = list([1]) |> .sort() |> print\n")
+    assert all("in place" not in warn.bare_message for warn in collected), collected
     with collect_warnings() as collected:
         parse("x = 1\nif x:\n\tif x:\n\t        pass\n")
     assert len(collected) == 1 and "found mixing of tabs and spaces" in collected[0].bare_message, collected
@@ -9790,23 +9859,24 @@ def f[T](x):
             parse(code, mode)
         [
             (
-                "nothing" if "this statement does nothing" in warn.bare_message else "dropped",
+                "nothing" if "this statement does nothing" in warn.bare_message else "unreachable" if "unreachable" in warn.bare_message else "dropped",
                 "prev" if "' that it starts with" in warn.bare_message else "' that the next line starts with" in warn.bare_message,
             )
-            for warn in collected if "thrown away" in warn.bare_message
+            for warn in collected if "thrown away" in warn.bare_message or "unreachable" in warn.bare_message
         ]
     in_expr_stmt_func = "def f(x, y, g):\n    {}\n    return y\n".format
     with collect_warnings() as expr_stmt_collected:
-        parse("def g(x) = x\ndef f(x) =\n    [x]\n    + g(x)\ndef h(x) =\n    g(x)\n    - g(x)\ndef i(x):\n    y = x\n    + g(x)\n    return y\n    - 1\n", "package")
+        parse("def g(x) = x\ndef f(x) =\n    [x]\n    + g(x)\ndef h(x) =\n    g(x)\n    - g(x)\n    x\ndef i(x):\n    y = x\n    + g(x)\n    return y\n    - 1\n", "package")
     assert [warn.bare_message for warn in expr_stmt_collected] == [
+        # (just the one warning about a line that's never reached)
+        "found unreachable code after a return, raise, break, or continue statement (the '-' that it starts with doesn't continue the line"
+        + " before it; put parentheses around the whole expression if it's supposed to) (add '# NOQA' to suppress)",
         "this statement does nothing, since it's just an expression whose value is thrown away (the '+' that the next line starts with doesn't"
         + " continue it; put parentheses around the whole expression if it's supposed to) (add '# NOQA' to suppress)",
-        "the value of this expression is thrown away, since the '-' that the next line starts with doesn't continue it (put parentheses around"
-        + " the whole expression if it's supposed to) (add '# NOQA' to suppress)",
+        "the value of this expression is thrown away, since the '-' that it starts with doesn't continue the line before it (put parentheses"
+        + " around the whole expression if it's supposed to) (add '# NOQA' to suppress)",
         "the value of this expression is thrown away, since the '+' that it starts with doesn't continue the line before it (put parentheses"
         + " around the whole expression if it's supposed to) (add '# NOQA' to suppress)",
-        "this statement does nothing, since it's just an expression whose value is thrown away (the '-' that it starts with doesn't"
-        + " continue the line before it; put parentheses around the whole expression if it's supposed to) (add '# NOQA' to suppress)",
     ]
     setup(line_numbers=False, target="sys", strict=True)
     assert_raises(=> parse("def f(x) =\n    [x]\n    + x\n", "package"), CoconutStyleError, err_has="\n  [x]")
@@ -9818,25 +9888,44 @@ def f[T](x):
             "x => y", "=> x", "(=> x)", "def (x) => y", "[\n        x,  # c\n        y\n    ]", "if x: x", "if x:\n        [y]", "g(x); [x]", "x  # c",
         ):
             assert expr_stmt_warnings(in_expr_stmt_func(inert_stmt)) == [("nothing", False)], inert_stmt
-        for inert_stmt in ("[x]\n    + y", "[x]\n    -y", "x  # c\n\n    # d\n    + g(x)", "x\n    .foo(1)", "x\n    + x\n    + g(x)"):
+        for inert_stmt in (
+            "[x]\n    + y", "[x]\n    -y", "x  # c\n\n    # d\n    + g(x)", "x\n    .foo(1)", "x\n    + x\n    + g(x)", "x\n    .foo(g(1))\n    .bar",
+        ):
             assert expr_stmt_warnings(in_expr_stmt_func(inert_stmt)) == [("nothing", True)], inert_stmt
-        for dropped_stmt in ("g(x)\n    + g(y)", "x.y\n    - 1", "x[0]\n    + x[1]\n    + x[2]", "x |> g\n    + 1", "x + y\n    + 1", "x == y\n    + 1"):
-            assert expr_stmt_warnings(in_expr_stmt_func(dropped_stmt)) == [("dropped", True)], dropped_stmt
+        for dropped_stmt in ("g(x)\n    + g(y)", "x.y\n    - y", "x[0]\n    + x[1]\n    + x[2]", "x |> g\n    + y", "x + y\n    + g(x)\n    - 1"):
+            assert expr_stmt_warnings(in_expr_stmt_func(dropped_stmt)) == [("dropped", "prev")], dropped_stmt
+        # (a .name(...) on a line of its own, which only makes a function, or a constant)
+        for partial_stmt in (
+            "g(x)\n    .foo()", "x.y  # c\n\n    # d\n    .foo('a', 1)  # e\n    .bar.baz(g(x))[0]", "x |> g\n    .foo", "g(\n        x,\n    )\n    .foo(\n        y,\n    )",
+            "print(x)\n    .foo()", "g(x)\n    - 1", "x == y\n    + 1", "[g(x)]\n    .foo()", "not x\n    .foo()",
+        ):
+            assert expr_stmt_warnings(in_expr_stmt_func(partial_stmt)) == [("nothing", "prev")], partial_stmt
+        assert expr_stmt_warnings(in_expr_stmt_func("g(x)\n    .foo(g(y))")) == [("dropped", "prev")]
         # (after a statement that isn't just an expression, but ends with one)
         for assigned in (
-            "x = y", "x: int = y", "x.y = x[0] = [y]", "x += y", "x |>= g", "x ::= y", "return x", "raise x", "assert x, y", "yield x", "g(x); x = y",
+            "x = y", "x: int = y", "x.y = x[0] = [y]", "x += y", "x |>= g", "x ::= y", "assert x, y", "yield x", "g(x); x = y",
             "if x: x = y", "x = [\n        x,\n\n        y,\n    ]", "x = \\\n        y", "x = y  # c\n\n    # + d", "def h(x) = x",
         ):
             assert expr_stmt_warnings(in_expr_stmt_func(assigned + "\n    + g(y)")) == [("dropped", "prev")], assigned
+            assert expr_stmt_warnings(in_expr_stmt_func(assigned + "\n    .foo(1, 'a')\n    .bar")) == [("nothing", "prev")], assigned
+            assert expr_stmt_warnings(in_expr_stmt_func(assigned + "\n    .foo(g(y))")) == [("dropped", "prev")], assigned
         assert expr_stmt_warnings(in_expr_stmt_func("x = y\n    - y * 2  # c\n    + y\n    - 1")) == [("dropped", "prev")]
+        for left_stmt in ("return x", "raise x"):
+            for unreached in ("- g(y)", "- 1", ".foo(1)", "g(y)", "-1"):
+                assert expr_stmt_warnings(in_expr_stmt_func(left_stmt + "\n    " + unreached)) == [("unreachable", "prev" if " " in unreached or "." in unreached else False)], unreached
         assert expr_stmt_warnings(in_expr_stmt_func("x = y\n    -1")) == [("nothing", "prev")]
+        assert expr_stmt_warnings(in_expr_stmt_func("pass\n    .foo(1)")) == [("nothing", False)]
+        assert expr_stmt_warnings(in_expr_stmt_func("if y: g(x)\n    .foo()")) == [("nothing", False)]
+        # (what a function returns)
+        assert expr_stmt_warnings("def f(x, g) =\n    g(x)\n    .foo('a')\n    .bar()\n") == [("nothing", "prev")]
         for used_stmt in (
             # (strings, and what stands for doing nothing)
             '"a"', '"""a"""', '"a" + "b" |> g', "...", "None", "pass",
             # (what could do anything else)
             "g(x)", "x |> g", "[g(x)]", "[g(y) for y in x]", "x.y", "x[0]", "x >> y", "x == y", "x + y", "-x", "not x", "x and y", "x if y else x",
-            "1 / 0", "[*x]", "{**x}", "x, g(x)", "x = y", "[x, y] = x", "x: int", "del x", "return x", "raise x",
+            "1 / 0", "[*x]", "{**x}", "x, g(x)", "x = y", "[x, y] = x", "x: int", "del x",
             "x.y = [x]", "x = [y]\n    x = + y", "x = y\n    -y\n    +g(x)", "x = y\n    + y |> g", "x = y\n    (+ g(y))", "g(x)\n    -y", "g(x)\n    +y |> g", "x = y; [x] |> g",
+            "g(x)\n    .foo() |> g", "g(x)\n    (.foo())", "x = y\n    .foo() |> g", "g(x)\n    .5 |> g", "print(x)\n    .foo() |> g",
             # (what the line before can't have been meant to go on with)
             "x = y;\n    + y", "pass\n    + y", "del x\n    + y", "global z\n    + y", "if y:\n        x = y\n    + y", "if y:\n        + y",
             # (what's only there to see whether it raises an error, or for type checkers)
@@ -9847,6 +9936,10 @@ def f[T](x):
         # (what a function returns, what the names of an import, which could be lazy, or of a class body could do, and values
         #  that are used)
         for used_code in (
+            "def f(x) =\n    y = x\n    .foo(y)\n", "def f(x, g) =\n    g(x)\n    .foo('a')\n",
+            "def f(x, y, g) =\n    g(x)\n    - y\n", "def f(x, y, g) =\n    g(x)\n    + y\n", "def f(x, y, g) =\n    x.y\n    - 1\n",
+            "case def f:\n    case(x) =\n        str(x)\n        .foo()\n    case(x, y) = y\n", "def f(x) =\n    print(x)\n    .foo(x)\n", 'def f(x) =\n    """Docs."""\n    .foo(x)\n',
+            "def f(x) =\n    None\n    .foo(x)\n", "def f(x, g) =\n    g(x)\n    (.foo(x))\n",
             "def f(x) = x\n", "def f(x) =\n    x\n", "def f(x) =\n    print(x)\n    -x\n", "def f(x) =\n    y = [x]\n    [y]\n", "def f(x) =\n    y = x\n    + y\n",
             "case def f:\n    case([x]) = x\n    case(x) =\n        [x]\n", "def f(x) = def (y) => print(y); x\n",
             "import os\nos\n", "class A:\n    print\n", "class A:\n    def f(self):\n        __class__\n", "x = 1\nz = match x:\n    case 1 = 2\n    case _ = x\n", "x = where:\n    y = 5\n    [y]\n",
@@ -12134,6 +12227,17 @@ def test_reused_iterators() -> bool:
         ("items = enumerate(xs)\nfor i, x in items:\n    if x:\n        next(items)", 1, 4, 2),
         ("items = reversed(xs)\nfor x in items:\n    if x:\n        for y in items:\n            f(y)\n        break", 1, 4, 2),
         ("items = enumerate(xs)\nfor i, x in items:\n    for (i, x) in items:\n        if x:\n            break", 1, 3, 2),
+        # functions from itertools, etc.
+        ("items = map(f, xs)\nfrom itertools import islice\nx = list(islice(items, 2))\nf(list(islice(items, 2)), x)", 1, 4, 3),
+        ("items = map(f, xs)\nimport itertools as it\nx = list(it.islice(items, 2))\nfor y in items: f(x, y)", 1, 4, 3),
+        ("items = map(f, xs)\nimport itertools\nx = list(itertools.takewhile(bool, items))\nf(x, next(items))", 1, 4, 3),
+        ("items = map(f, xs)\nx = next(items)\nfrom itertools import chain\nf(*chain([x], items))", 1, 4, 2),
+        ("items = map(f, xs)\nx = next(items)\nf(reduce((+), items, x))", 1, 3, 2),
+        ("items = map(f, xs)\nx = next(items)\nfor y, z in zip(ys, items): f(x, y, z)", 1, 3, 2),
+        ("items = map(f, xs)\nx = next(items)\nf(x).writerows(items)", 1, 3, 2),
+        ("items = map(f, xs)\nx = next(items)\nf(x).executemany(ys, items)", 1, 3, 2),
+        # (something that's only sometimes an iterator)
+        ("zs = iter(xs); zs = list(zs); items = map(f, zs)\nx = next(items)\nf(x, *items)", 1, 3, 2),
     ):
         for start in ("xs = ys = [1]\nf = print\n", "def func(xs, ys, f):\n"):
             indent = "    " if start.startswith("def") else ""
@@ -12178,12 +12282,194 @@ def test_reused_iterators() -> bool:
         "def g(x):\n    items = enumerate(xs)\n    if x: return next(items)\n    return list(items)",
         "def g(x):\n    items = enumerate(xs)\n    if x:\n        f(next(items))\n        return 1\n    return list(items)",
         "\\enumerate = f\nitems = enumerate(xs)\nf(next(items), *items)",
+        # (Coconut's own takewhile and dropwhile are for this)
+        "items = map(f, xs)\nf(takewhile(bool, items), dropwhile(bool, items))",
+        "from itertools import islice\nitems = map(f, xs)\nf(*islice(items, 2))",
+        "from itertools import islice\nfor y in ys:\n    items = map(f, xs)\n    f(*islice(items, 2))",
+        "from itertools import islice\nitems = map(f, xs)\nfor y in ys:\n    f(*islice(items, 2))\n    break",
+        "items = map(f, xs)\nfor y in ys:\n    for x in items:\n        if x: break\n    break",
+        "def g():\n    items = map(f, xs)\n    for y in ys:\n        for x in items:\n            if x: break\n        return y",
+        "items = map(f, xs)\nfor y in ys:\n    for x in items: f(x)",
+        "items = map(f, xs)\nx = next(items)\nf(x, map(items, ys))",
+        # names that are only set to iterators
+        "def g(path):\n    with open(path) as file:\n        items = map(f, file)\n        return next(items), list(items)",
+        "def g(path):\n    with path.open() as file, open(path) as other_file:\n        items = zip(file, other_file)\n        return next(items), list(items)",
+        "ys_iter = iter(ys)\nitems = map(f, ys_iter)\nf(next(items), *items)",
+        "items = zip(xs, ys)\nf(*zip(items, ys), *zip(ys, items), *zip(*[ys] * 2))",
+        "items = list(map(f, xs))\nf(*zip(items, items), *zip(*[items] * 2))",
+        "items = map(f, xs)\n\\zip = f\nf(zip(items, items))",
+        # next of what reversed gives for a range
+        "items = iter(reversed(range(5)))\nf(next(items), next(items), next(iter(reversed(range(5)))))",
+        "items = reversed([1, 2])\nf(next(items), next(items), next(reversed(xs)))",
+        "items = reversed(range(5))\nf(*items, *items)",
+        "\\range = f\nitems = reversed(range(5))\nf(next(items), next(reversed(range(5))))",
     ):
         for strict in (False, True):
             setup(target="sys", strict=strict)
             with collect_warnings(strict_errors=True) as collected:
                 parse("xs = ys = [1]\nf = print\n" + code + "\n", "file")
             assert not collected, (code, collected)
+    # what happens again every time that a loop does, and other things that Python's versions do differently
+    for code, ln, message in (
+        (
+            "from itertools import islice\nitems = map(f, xs)\nwhile chunk := list(islice(items, 2)):\n    f(chunk)",
+            2, "'items' starts from its first item again every time that some of its items are taken on line 3, since Coconut's 'map' can be iterated over again",
+        ),
+        (
+            "from itertools import islice\nitems = map(f, xs)\nchunks = [list(islice(items, 2)) for _ in range(2)]",
+            2, "'items' starts from its first item again every time that some of its items are taken on line 3, since",
+        ),
+        (
+            "import itertools\nitems = zip(xs, ys)\nwhile True:\n    chunk = tuple(itertools.islice(items, 2))\n    if not chunk:\n        break\n    f(chunk)",
+            2, "'items' starts from its first item again every time that some of its items are taken on line 4 in the loop on line 3, since",
+        ),
+        (
+            "items = enumerate(xs)\nfor y in ys:\n    for i, x in items:\n        if x == y:\n            break",
+            1, "'items' starts from its first item again every time that the for loop on line 3, which has a 'break', starts in the loop on line 2, since",
+        ),
+        ("items = map(f, xs)\nf(\n    *zip(items, items))", 1, "zipping 'items' with itself on line 2 puts each item together with itself, since Coconut's 'map' can be"),
+        ("items = enumerate(xs)\nfor x, y, z in zip(*[items] * 3, strict=True): f(x, y, z)", 1, "zipping 'items' with itself on line 2 puts"),
+        ("items = enumerate(xs)\nfor x, y in zip(*(items,) * 2): f(x, y)", 1, "zipping 'items' with itself on line 2 puts"),
+        ("items = reversed(range(5))\nf(next(items))", 1, "'next' raises a TypeError for 'items' on line 2, since Coconut's 'reversed' gives another range for a range"),
+        ("f(1)\nf(next(reversed(range(5))))", 2, "'next' raises a TypeError for this, since Coconut's 'reversed' gives another range for a range"),
+    ):
+        for strict in (False, True):
+            setup(target="3.8", strict=strict)
+            with collect_warnings(strict_errors=True) as collected:
+                parse("xs = ys = [1]\nf = print\n" + code + "\n", "file")
+            assert len(collected) == 1 and collected[0].line + 1 == ln + 2, (code, collected)
+            assert re.sub(r"(?<=line )\d+", m => str(int(m.group(0)) - 2), collected[0].bare_message).startswith(message), collected[0].bare_message
+            suggestion = collected[0].suggestion
+            assert suggestion is not None, code
+            lines = code.split("\n")
+            for fixed in (code.replace(suggestion[0], suggestion[1], 1), "\n".join(lines[:ln - 1] + [lines[ln - 1] + "  # NOQA"] + lines[ln:])):
+                with collect_warnings(strict_errors=True) as collected_fixed:
+                    parse("xs = ys = [1]\nf = print\n" + fixed + "\n", "file")
+                assert not collected_fixed, (fixed, collected_fixed)
+    assert_raises(=> next(reversed(range(5))), TypeError)  # NOQA  # type: ignore
+    # __all__ with Coconut's built-ins in it
+    for code in (
+        "__all__ = [name for name in dir() if not name.startswith('_')]",
+        "__all__ = [n for n in globals() if n[:1] != '_']",
+        "__all__ = tuple(n for n in sorted(vars().keys()) if n[0] != '_')",
+        "__all__ = ['x']\n__all__ += [n for n in dir()]",
+    ):
+        for strict in (False, True):
+            setup(target="sys", strict=strict)
+            with collect_warnings(strict_errors=True) as collected:
+                parse("x = 1\n" + code + "\n", "file")
+            assert len(collected) == 1 and "puts all of Coconut's built-ins in __all__" in collected[0].bare_message, (code, collected)
+            with collect_warnings(strict_errors=True) as collected:
+                parse("x = 1\n" + code + "  # NOQA\n", "file")
+            assert not collected, (code, collected)
+    for code in (
+        "__all__ = [n for n in dir() if n.startswith('test_')]",
+        "__all__ = [n for n in dir() if n.isupper() and n not in ('TYPE_CHECKING',)]",
+        "before = set(dir())\n__all__ = [n for n in dir() if n not in before]",
+        "names = [n for n in dir() if not n.startswith('_')]",
+        "class A:\n    __all__ = [n for n in dir() if not n.startswith('_')]",
+    ):
+        setup(target="sys", strict=True)
+        with collect_warnings(strict_errors=True) as collected:
+            parse(code + "\n", "file")
+        assert not collected, (code, collected)
+    setup()
+    return True
+
+
+def test_non_sequences_taken() -> bool:
+    """Test the warnings about sequence patterns that match strings or other iterables that a later case is for, which Python's don't."""
+    import warnings
+    # (the pattern of the first case, that of the second one, what the first one takes, and something that only the second one matches in
+    #  Python, but the first one does in Coconut)
+    for first, second, what, value in (
+        ("[x, y]", "str()", "strings", "ab"),
+        ("[x, y]", "str(z)", "strings", "ab"),
+        ("(x, str(y))", "str() as z", "strings", "ab"),
+        ("[x, *y]", "str()", "strings", "a"),
+        ("[x] + y", "str()", "strings", "a"),
+        ("[*_, 'a' | 'b']", "str()", "strings", "cb"),
+        ("[]", "''", "strings", ""),
+        ("[]", "str()", "strings", ""),
+        ("[x, y]", "'ab'", "strings", "ab"),
+        ("['a', *_]", "'ab'", "strings", "ab"),
+        ("[*_, 'b']", "'ab'", "strings", "ab"),
+        ("[*_]", "'a' + z", "strings", "ab"),
+        ("[[x], *_]", "str()", "strings", "ab"),
+        ("[int(x), 98]", "bytes()", "strings", b"ab"),
+        ("1 | [_, _]", "None | str()", "strings", "ab"),
+        ("[x, *_]", "{'a': y}", "dicts", {"a": 1}),
+        ("[*x]", "{}", "dicts", {"a": 1}),
+        ("x, y", "{'a': z}", "dicts", {"a": 1, "b": 2}),
+        ("x,", "{'a': z, **{}}", "dicts", {"a": 1}),
+        ("(x, *y)", "dict()", "dicts", {"a": 1}),
+        ("x, y", "set()", "sets", {1, 2}),
+        ("[*_]", "frozenset() | set()", "sets", {1, 2}),
+        ("[*_]", "map() | filter()", "iterables", map(bool, [1])),
+        # inside of other patterns
+        ("{'k': [x, *_]}", "{'k': str()}", "strings", {"k": "ab"}),
+        ("('k', [x, y])", "('k', 'ab')", "strings", ("k", "ab")),
+        ("(_, [*_])", "('k', {'a': 1})", "dicts", ("k", {"a": 1})),
+    ):
+        code = f"def f(value):\n    match value:\n        case {first}: return 1\n        case {second}: return 2\n"
+        for strict in (False, True):
+            setup(target="sys", strict=strict)
+            for case_code in (code, f"def f(value) = match value:\n\n    case {first} = 1\n    case {second} = 2\n", f"case def f:\n\n    case({first}) = 1\n    case({second}) = 2\n"):
+                if case_code.startswith("case") and re.match(r"x,|\[int", first):
+                    continue
+                with collect_warnings(strict_errors=True) as collected:
+                    parse(case_code, "file")
+                message = f"the case on line 3 takes {what} that this one matches, since, until Coconut v4, sequence patterns"
+                assert len(collected) == 1 and collected[0].bare_message.startswith(message) and collected[0].line + 1 == 4, (case_code, collected)
+                assert ("match strings too" in collected[0].bare_message) == (what == "strings"), collected
+                with collect_warnings(strict_errors=True) as collected:
+                    parse(case_code.rstrip("\n") + "  # NOQA\n", "file")
+                assert not collected, (case_code, collected)
+        setup()
+        with collect_warnings() as collected:
+            func_vars: dict = {}
+            coconut_exec(code, func_vars)
+            assert len(collected) == 1, (code, collected)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            # (what's in a byte string is another one on Python 2)
+            assert func_vars["f"](value) == (2 if PY2 and first == "[int(x), 98]" else 1), (code, value)
+    # but not when none of what the second one matches is something that the first one does only in Coconut, or might not be
+    for first, second in (
+        ("[x, y]", "'quit'"),
+        ("[x, y]", "'' | 'a' | f'{z}' | 1"),
+        ("[x, y]", "'a' + z + 'b'"),
+        ("['add', x]", "str()"),
+        ("[int(x), y]", "str()"),
+        ("[str(x), y]", "bytes()"),
+        ("[Point(), y]", "str()"),
+        ("[{'a': x}, y]", "str()"),
+        ("['b', *x]", "'ab'"),
+        ("[*x, 'a']", "'ab'"),
+        ("[x, y]", "{'a': x, 'b': y}"),
+        ("[x] + y", "{'a': x}"),
+        ("[x, y]", "dict() | set() | Point()"),
+        ("x, y", "{'a': z, **{}}"),
+        ("x, 1", "{'a': z}"),
+        ("[*_]", "list() | tuple() | range() | int() | None"),
+        ("(| x, *y |)", "str()"),
+        ("[x] :: y", "{}"),
+        ("[x, y] if x", "str()"),
+        ("[x, y]", "str() if x"),
+        ("[x, x]", "str(real=5)"),
+        ("str() | [_, _]", "bytes(real=1)"),
+        ("('k', [x, y])", "('l', 'ab')"),
+        ("('k', [x, y])", "(k, 'abc')"),
+        ("{'k': [x, y]}", "{'l': str()}"),
+    ):
+        setup(target="sys", strict=True)
+        with collect_warnings(strict_errors=True) as collected:
+            parse(f"def f(value, x, y, z, k, Point):\n    match value:\n        case {first}: return 1\n        case {second}: return 2\n", "file")
+        assert not collected, (first, second, collected)
+    # (what the first case handles never gets to the others)
+    with collect_warnings(strict_errors=True) as collected:
+        parse("def f(value):\n    match value:\n        case str(): return 1\n        case [x, y]: return 2\n        case 'ab': return 3\n", "file")
+    assert len(collected) == 1 and "this case never runs, since the one on line 3" in collected[0].bare_message, collected
     setup()
     return True
 
@@ -12549,15 +12835,15 @@ def test_warnings_in_long_statement() -> bool:
         lens = []
         for num_lines in (50, 200):
             del reformatted_lens[:]
-            code = "if x:\n    y = {  # (\n" + "".join(f"        'key {i}': f(  'a' 'b' ),  # comment {i}\n\n" for i in range(num_lines)) + "    }\n"
+            code = "if x:\n    y = {  # (\n" + "".join(f"        'key {i}': f(  f'abcd' ),  # comment {i}\n\n" for i in range(num_lines)) + "    }\n"
             with collect_warnings() as collected:
                 assert parse("x = f = 1\n" + code, "block")
             assert len(collected) == num_lines, collected
             for i, warning in enumerate(collected):
-                assert "implicit string concatenation" in str(warning), warning
+                assert "f-string with no expressions" in str(warning), warning
                 line, start = 3 + 2 * i, len(f"        'key {i}': f(  ")
                 assert (warning.line, warning.col, warning.end_line, warning.end_col) == (line, start, line, start + 7), (i, warning)
-                assert f"'key {i}': f(  'a' 'b' ),  # comment {i}\n" in str(warning), warning
+                assert f"'key {i}': f(  f'abcd' ),  # comment {i}\n" in str(warning), warning
             lens.append(sum(reformatted_lens))
         assert lens[1] < 6 * lens[0], lens
     finally:
@@ -14653,6 +14939,19 @@ def test_typecheck_messages() -> bool:
             """Argument 1 to "must_not_be_text" has incompatible type\n"MatchedText[Literal['a', 'b']]"; expected "MatchedText[object] | None"  [arg-type]""",
             string_pattern("Literal['a', 'b']") + "  [arg-type]",
         ),
+        (
+            """Argument 1 to "must_not_be_text_in_expr" has incompatible type "MatchedText[str]"; expected "MatchedText[object] | None"  [arg-type]""",
+            string_pattern("str") + "  [arg-type]",
+        ),
+        # update sections
+        (
+            'Argument of type "Literal[2]" cannot be assigned to parameter "_coconut_new_value" of type "str" in function "__call__"\n  "Literal[2]" is not assignable to "str"',
+            'update gives something of type "str" a value of type "Literal[2]"\n  "Literal[2]" is not assignable to "str"',
+        ),
+        (
+            'Argument 1 to "__call__" of "_coconut_update_target_t" has\nincompatible type "int"; expected "str"  [arg-type]',
+            'update gives something of type "str" a value of type "int"  [arg-type]',
+        ),
         # (anything else is left alone)
         ('Too many positional patterns for class "Point"; expected 2 but received 3', 'Too many positional patterns for class "Point"; expected 2 but received 3'),
         ('Cannot access attribute "x" for class "int"', 'Cannot access attribute "x" for class "int"'),
@@ -16493,6 +16792,7 @@ def test_extras() -> bool:
     assert test_warnings_in_long_statement() is True
     assert test_match_iterators() is True
     assert test_reused_iterators() is True
+    assert test_non_sequences_taken() is True
     assert test_interpreter_input() is True
     assert test_interpreter_warnings() is True
     assert test_parse_in_threads() is True

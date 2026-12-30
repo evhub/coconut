@@ -1859,6 +1859,10 @@ def consistent_iterators_test() -> bool:
     assert (none, "a") |> map$(. not in count()) |> all
     from_iter = reversed(untyped(iter([1, 2])))
     assert 1 in from_iter and from_iter.count(1) == 1 == from_iter.count(1)
+    # (a class can be reversible without being iterable)
+    class OnlyReversible:
+        def __reversed__(self) = iter([2, 1])
+    assert list(reversed(OnlyReversible())) == [2, 1] and next(reversed(OnlyReversible())) == 2
 
     # nothing that looks at an object changes what it's equal to or its hash
     for made in (map(abs, (1, 2)), zip((1, 2), (3,)), flatten(((1,), (2,))), enumerate((1, 2)), thread_map(abs, (1, 2)), cycle((1, 2), 2)):
@@ -4578,6 +4582,8 @@ def primary_test_2_part_4() -> bool:
     assert zl[1:] |> list == [(2, 0), (3, 0)]
     assert reversed(iter([1, 2, 3]))[0] == 3  # type: ignore
     assert_raises(=> reversed(iter([1, 2])) |> list, TypeError, err_has="not reversible, so reversed() of it can be indexed and sliced but not iterated over")  # type: ignore
+    # (including from str.join, which has its own error for what can't be iterated over)
+    assert_raises(=> reversed(iter(["a", "b"])) |> "".join, TypeError, err_has="use reversed(list(...))")  # type: ignore
     assert_raises(=> reversed(map(abs, iter([-1, -2]))), TypeError, err_has="use reversed(list(...))")
     from copy import copy
     filled_groups = groupsof(2, [1, 2, 3], fillvalue=0)

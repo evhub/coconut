@@ -78,7 +78,8 @@ code_in_str_regex = re.compile(
     re.U,
 )
 
-clause_regex = re.compile(r"(?:(?:elif|else|except|finally|case(?![ \t]+(?:def|data)\b))\b|where[ \t]*:)", re.U)
+# (a 'where' that's missing its ':' is one too)
+clause_regex = re.compile(r"(?:(?:elif|else|except|finally|case(?![ \t]+(?:def|data)\b))\b|where[ \t]*(?::|$|[^\W\d]\w*[ \t]*=(?!=)))", re.U)
 # a line that a custom operator is declared or imported on (and not one that just has something else called operator on it)
 operator_regex = re.compile(r"\boperator[ \t]+(?!(?:import|as)\b|[=,)#](?:[ \t\w]|$))\S", re.U)
 
@@ -683,7 +684,9 @@ class SourceRepairer(object):
         else:
             match = header_regex.match(stmt.text)
             if match is None or re.match(r"[ \t]*(?:[=.,;)]|$)", stmt.text[match.end(2):]) and match.group(2) not in ("else", "try", "finally", "except"):
-                return None if has_block or self.is_decorated(i) else "None"
+                # (without the 'where' of a match expression, what it's for is still one)
+                is_where = stmt.text.startswith("where") and self.is_clause(i) and self.is_after_match_expr(i)
+                return None if has_block or is_where or self.is_decorated(i) else "None"
             is_async, kind, name = match.groups()
             kind = " ".join(kind.split())
             if kind == "else" and name == "if":
