@@ -744,6 +744,19 @@ class Frame(object):
         self.in_lambda_params = False
 
 
+class LambdaFrame(object):
+    """The lambdas that what's inside a pair of brackets (or a statement) is in (see LineWrapper.lambda_levels)."""
+    __slots__ = ("item_level", "level", "open_index", "params_start", "def_start")
+
+    def __init__(self, level, open_index=None):
+        # how many lambdas what's after the last token is in, and how many it's in after a comma
+        self.level = self.item_level = level
+        self.open_index = open_index
+        # where the lambda whose parameters the last token is in starts, if it's in any
+        self.params_start = None
+        self.def_start = None
+
+
 class PhysicalLine(object):
     """A line of the code being formatted (which can span several lines of text, if it has a multi-line string)."""
     __slots__ = (
@@ -1889,6 +1902,9 @@ for _ops, _priority in (
         op_priorities[_op] = _priority
 
 augmented_assign_ops = frozenset(op + "=" for op in _augmentable)
+lambda_arrows = ("=>", "⇒")
+# the most lambdas that can be inside of each other on a line before it gets split like one that's too long
+max_lambda_levels = 2
 # the tokens that can come right before the brackets of lambda parameters and callable types, which can't get a trailing comma
 no_trailing_comma_after = frozenset(("=>", "⇒", "->", "→"))
 # the keywords that an expression can start with
@@ -2198,16 +2214,72 @@ class LineWrapper(object):
             return None
         return isolated_verifier.same(original, wrapped, added_parens=True)
 
-    def fits(self, indent, text):
-        """Whether text fits on a line with the given indentation (in fewer than line_length characters)."""
-        return indent_width(indent) + len(text) < self.line_length
+    def fits(self, indent, tokens, end=""):
+        """Whether tokens, followed by the text in end, fit on a line with the given indentation: in fewer than line_length characters,
+        and without too many lambdas inside of each other to read."""
+        return indent_width(indent) + len(render_tokens(tokens)) + len(end) < self.line_length and self.lambda_levels(tokens) <= max_lambda_levels
 
     def too_long(self, line):
-        """Whether a line is as long as the line length or longer, not counting a comment at its end."""
+        """Whether what's on a line, other than a comment at its end, doesn't fit on it."""
         tokens = line.tokens
         if tokens[-1].kind == COMMENT:
             tokens = tokens[:-1]
-        return bool(tokens) and not self.fits(line.indent, render_tokens(tokens))
+        return bool(tokens) and not self.fits(line.indent, tokens)
+
+    @staticmethod
+    def lambda_levels(tokens):
+        """Get the most lambdas that are inside of each other anywhere in tokens, counting ones like x => y => z or x => (y => z), which
+        are just functions that take their arguments one at a time, as one."""
+        if sum(1 for tok in tokens if tok.text in lambda_arrows or tok.text in lambda_keywords) <= max_lambda_levels:
+            return 0
+        frames = [LambdaFrame(0)]
+        most = 0
+        # where the bodies of lambdas start, including any parentheses around them
+        body_starts = set()
+        last_open = None
+        for i, tok in enumerate(tokens):
+            frame = frames[-1]
+            start = None
+            is_def = False
+            if tok.kind == OPEN:
+                if tok.text == "(" and i in body_starts:
+                    body_starts.add(i + 1)
+                frames.append(LambdaFrame(frame.level, i))
+            elif tok.kind == CLOSE:
+                last_open = frame.open_index
+                if len(frames) > 1:
+                    frames.pop()
+            elif tok.kind in (COMMA, SEMI) or tok.kind == KEYWORD and tok.text == "for":
+                if frame.params_start is None:
+                    frame.level = frame.item_level
+            elif tok.text in lambda_keywords:
+                frame.params_start = i
+            elif tok.kind == COLON and frame.params_start is not None:
+                start, frame.params_start = frame.params_start, None
+            elif tok.kind == KEYWORD and tok.text == "def":
+                frame.def_start = i
+                while frame.def_start and tokens[frame.def_start - 1].text in def_modifiers:
+                    frame.def_start -= 1
+            elif tok.kind == OP and tok.text == "=":
+                # (that was the start of an assignment function)
+                frame.def_start = None
+            elif tok.text in lambda_arrows:
+                is_def = frame.def_start is not None
+                if is_def:
+                    start, frame.def_start = frame.def_start, None
+                elif i and tokens[i - 1].kind == CLOSE:
+                    start = last_open
+                else:
+                    start = i - 1 if i and tokens[i - 1].kind == NAME else i
+            if start is not None:
+                if start not in body_starts:
+                    frame.level += 1
+                    most = max(most, frame.level)
+                # (the body of a statement lambda includes any commas and semicolons after it)
+                if is_def:
+                    frame.item_level = frame.level
+                body_starts.add(i + 1)
+        return most
 
     @staticmethod
     def is_balanced(tokens):
@@ -2407,7 +2479,7 @@ class LineWrapper(object):
         new_lines = []
         for part, part_indent in ((header, indent), (body, indent + indent_unit)):
             text = render_tokens(part)
-            part_lines = None if self.fits(part_indent, text) else self.statement_lines(part, part_indent)
+            part_lines = None if self.fits(part_indent, part) else self.statement_lines(part, part_indent)
             new_lines += [part_indent + text] if part_lines is None else part_lines
         return new_lines
 
@@ -2428,7 +2500,7 @@ class LineWrapper(object):
             assign = self.top_level_indices(tokens, lambda tok: tok.kind == OP and tok.text == "=")
             # (assignment functions, like def f(x) = ..., split their value instead, if the rest fits and the value is
             #  longer than the parameters)
-            if assign and self.fits(indent, render_tokens(tokens[:assign[0] + 1]) + " (") and (
+            if assign and self.fits(indent, tokens[:assign[0] + 1], " (") and (
                 not pairs or pairs[0][0] > assign[0]
                 or len(render_tokens(tokens[assign[0] + 1:])) >= len(render_tokens(tokens[pairs[0][0] + 1:pairs[0][1]]))
             ):
@@ -2462,17 +2534,17 @@ class LineWrapper(object):
             if (
                 rest is None
                 or len(render_tokens(tokens[rest[0]:rest[1]])) < len(render_tokens(tokens[pattern[0]:pattern[1]]))
-                or not self.fits(indent, render_tokens(tokens[:rest[0]]) + " (")
+                or not self.fits(indent, tokens[:rest[0]], " (")
             ):
                 new_lines = self.pattern_lines(tokens, pattern[0], pattern[1], indent)
                 if new_lines is not None:
                     return new_lines
         # the guard of a case, unless there's a longer value after it that can be split instead
         guard = self.guard_range(tokens)
-        if guard is not None and self.fits(indent, render_tokens(tokens[:guard[0]]) + " (") and (
+        if guard is not None and self.fits(indent, tokens[:guard[0]], " (") and (
             value is None
             or len(render_tokens(tokens[value[0]:value[1]])) < len(render_tokens(tokens[guard[0]:guard[1]]))
-            or not self.fits(indent, render_tokens(tokens[:value[0]]) + " (")
+            or not self.fits(indent, tokens[:value[0]], " (")
         ):
             value = guard
         if value is not None:
@@ -2493,7 +2565,7 @@ class LineWrapper(object):
             return None
         open_index, close_index = max(pairs, key=lambda pair: len(render_tokens(pattern[pair[0]:pair[1]])))
         open_index, close_index = start + open_index, start + close_index
-        if not self.fits(indent, render_tokens(tokens[:open_index + 1])):
+        if not self.fits(indent, tokens[:open_index + 1]):
             return None
         return self.bracket_lines(tokens, open_index, close_index, indent)
 
@@ -2585,8 +2657,8 @@ class LineWrapper(object):
             # (if what comes before the value is what's too long, then that gets split instead)
             if (
                 new_lines is None
-                and self.fits(indent + indent_unit, render_tokens(value))
-                and self.fits(indent, render_tokens(tokens[:start]) + " (")
+                and self.fits(indent + indent_unit, value)
+                and self.fits(indent, tokens[:start], " (")
             ):
                 new_lines = self.parenthesized_lines(tokens, start, end, indent)
             return new_lines
@@ -2597,7 +2669,7 @@ class LineWrapper(object):
         if count == 1 and max_priority != comma_priority:
             if pairs and pairs[-1][1] == len(value) - 1:
                 bracket_start, bracket_end = start + pairs[-1][0], start + pairs[-1][1]
-                if self.fits(indent, render_tokens(tokens[:bracket_start + 1])) and self.fits(indent, render_tokens(tokens[bracket_end:])):
+                if self.fits(indent, tokens[:bracket_start + 1]) and self.fits(indent, tokens[bracket_end:]):
                     return self.bracket_lines(tokens, bracket_start, bracket_end, indent)
             # (as are any brackets that fit, for a single method call after a call, as in x = f(a).g(b))
             if max_priority == dot_priority:
@@ -2625,7 +2697,7 @@ class LineWrapper(object):
             if start >= min_start and (end + 1 >= len(tokens) or tokens[end + 1].text not in no_trailing_comma_after)
         ]
         for start, end in reversed(pairs):
-            if self.fits(indent, render_tokens(tokens[:start + 1])) and self.fits(indent, render_tokens(tokens[end:])):
+            if self.fits(indent, tokens[:start + 1]) and self.fits(indent, tokens[end:]):
                 return self.bracket_lines(tokens, start, end, indent)
         if require_fit or not pairs:
             return None
@@ -2684,7 +2756,7 @@ class LineWrapper(object):
         """Get the lines to put tokens on, split at their brackets if they don't fit on one (or, for a pattern with a
         guard, as in the last parameter of case(x, xs if cond), before the guard)."""
         text = render_tokens(tokens)
-        if not self.fits(indent, text):
+        if not self.fits(indent, tokens):
             new_lines = self.clause_lines(tokens, indent)
             if new_lines is not None:
                 return new_lines
@@ -2731,7 +2803,7 @@ class LineWrapper(object):
         comma), or else split at their loosest delimiters (with a trailing comma, if splitting at commas and
         trailing_comma)."""
         text = render_tokens(tokens)
-        if tokens[-1].kind != COMMA and self.fits(indent, text):
+        if tokens[-1].kind != COMMA and self.fits(indent, tokens):
             return [indent + text]
         # (the items of a tuple type or the rows of an array, which each go on their own line, split at their commas if
         #  they don't fit on it)
@@ -2742,7 +2814,7 @@ class LineWrapper(object):
             for a, b in zip(starts, starts[1:] + [len(tokens)]):
                 if b > a:
                     row = render_tokens(tokens[a:b])
-                    new_lines.extend([indent + row] if self.fits(indent, row) else self.comma_item_lines(tokens[a:b], indent, trailing_comma=False))
+                    new_lines.extend([indent + row] if self.fits(indent, tokens[a:b]) else self.comma_item_lines(tokens[a:b], indent, trailing_comma=False))
             return new_lines
         delimiters = self.delimiters(tokens)
         if not delimiters or self.clause_value_start(tokens) is not None:

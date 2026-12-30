@@ -6731,6 +6731,14 @@ Other than replacing deprecated and discouraged syntax and writing nested calls 
   - The parameters of a function definition, a `case` or `type` line of a [`case def`](#case-functions), or a [`data`](#data) type, unlike in Black, always each go on their own line (unless the value after them is longer), with a trailing comma unless they end with a guard or a statement lambda. The items of a tuple type like `(int; str)`, or the rows of an [array](#multidimensional-array-literalconcatenation-syntax) with semicolons, always each go on their own line too.
   - The items in the brackets of a pattern (in a `case`, a `match` statement, a [destructuring assignment](#destructuring-assignment), or after the `for` or `as` of a loop, comprehension, or `with` statement) also each go on their own line, and a pattern made of others with an operator, as in `case <pattern> or <pattern>:`, gets parentheses around it, with each of them on its own line.
   - The value of an assignment, `return`, `yield`, or `assert`, an expression on its own (like the last one in an [assignment function](#assignment-functions)), the condition of an `if`, `elif`, `while`, or `for`, what a `match` matches, the guard of a `case` or `except`, and what a comprehension loops over get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line).
+  - A line with [lambdas](#lambdas) inside of lambdas inside of lambdas is split in the same way even if it's shorter than that, until each line has at most two levels of them (where curried lambdas, like `x => y => z`, only count as one), as in:
+    ```coconut
+    with_connection(
+        conn => rows(conn) |> map$(
+            row => updates |> filter$(update => update.id == row.id)
+        )
+    )
+    ```
   - Parentheses around all of the body of an [assignment function](#assignment-functions) (or of a case like `case(x) = ...`) that are on lines of their own start on the line that ends with the `=` instead, as in `def f(x) = (`.
 
   For example:

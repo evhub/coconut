@@ -16456,6 +16456,40 @@ def f(first_arg, x):
     long_case = "case def rebuild:\n    case(example, ()) = example\n    case(example, xs if len(xs) > 1 and all(isinstance(x, int) for x in xs) and is_sorted_list(xs)) = rebuild(example, ())\n"
     assert format_code(long_case) == "case def rebuild:\n    case(example, ()) = example\n    case(\n        example,\n        xs if len(xs) > 1 and all(isinstance(x, int) for x in xs) and is_sorted_list(xs)\n    ) = rebuild(example, ())\n"
     assert_raises(=> format_code(long_call, line_length=0), CoconutException)
+    # (as are ones with lambdas three or more levels deep, however short they are, only as far as it takes to have two)
+    for code, formatted in [
+        ("def atomically(stm) =\n    IO(() => _masking_state() |> (state => _masked(() => _atomically(stm, state))))\n", "def atomically(stm) =\n    IO(\n        () => _masking_state() |> (\n            state => _masked(() => _atomically(stm, state))\n        )\n    )\n"),
+        ("def f(x) = bind(x, a => bind(a, b => bind(b, c => c + 1)))\n", "def f(x) = bind(\n    x,\n    a => bind(\n        a, b => bind(b, c => c + 1)\n    ),\n)\n"),
+        ("x = f(a => g(b => h(c => i(d => d))))\n", "x = f(\n    a => g(\n        b => h(\n            c => i(d => d)\n        )\n    )\n)\n"),
+        ("x = f(\n    a,\n    b => g(c => h(d => d)),\n)\n", "x = f(\n    a,\n    b => g(\n        c => h(d => d)\n    ),\n)\n"),
+        ("x = f(a, (y, z) => g(b, => h(_, w => w)))\n", "x = f(\n    a,\n    (y, z) => g(\n        b, => h(_, w => w)\n    ),\n)\n"),
+        ("x = f(match def ([y, z]) => g(def (x) => h(w => w, x)))\n", "x = f(\n    match def ([y, z]) => g(\n        def (x) => h(w => w, x)\n    )\n)\n"),
+        ("x = f(def (a) => b = g(c => h(d => d)); b)\n", "x = f(\n    def (a) => b = g(\n        c => h(d => d)\n    );\n    b\n)\n"),
+        ("return_ = {\"a\": b => f(c => g(d => d)), \"b\": 1}\n", "return_ = {\n    \"a\": b => f(\n        c => g(d => d)\n    ),\n    \"b\": 1,\n}\n"),
+        ("x = f(lambda x, y: g(lambda z: h(lambda: 1)))\n", "x = f(\n    (x, y) => g(\n        z => h(() => 1)\n    )\n)\n"),
+    ]:
+        assert format_code(code) == formatted == format_code(formatted), (code, format_code(code), formatted, format_code(formatted))
+    for code in (
+        # (two levels, even with several lambdas at the same one)
+        "x = f(a => g(b => b), c => h(d => d), e => i(j => j, k => k))\n",
+        "x = f(a => g(b => b) + g(b => b)(c => c))\n",
+        "x = f(def (a) => b = g(c => c); d = g(c => c); h(e => e + b + d))\n",
+        "x = f([a => b, c => d], {1: e => f(g => g), 2: h => i})\n",
+        # (curried functions only count once)
+        "x = f(a => b => c => d => g(e => e))\n",
+        "x = f(a => (b => (c => g(d => d))))\n",
+        "x = f(def (a) => (b => def (c) => g(d => d)))\n",
+        # (neither do sections and comprehensions)
+        "x = f(a => g(b => map$(.+1) ..> list <| [c for c in b]))\n",
+        # (nowhere to split, or something that says not to)
+        "x = a => b |> c => d |> e => f\n",
+        "x = f(a => g(b => h(c => c)))  # NOQA\n",
+        "x = f(a => g(b => h(c => c)))  # type: ignore\n",
+        "x = f(a => g(b => h(c => c)))  # fmt: skip\n",
+        "x = f\"{f(a => g(b => h(c => c)))}\"\n",
+        "x = \"f(a => g(b => h(c => c)))\"\n",
+    ):
+        assert format_code(code) == code, (code, format_code(code))
     # lines from a # fmt: off comment to a # fmt: on comment (or the end), and statements with # fmt: skip, are left as they are
     for code, formatted in (
         (
