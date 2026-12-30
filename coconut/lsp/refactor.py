@@ -1199,23 +1199,24 @@ class Refactorer(object):
     def part_effect(self, parent, part):
         return self.callee_effect(parent) if parent is not None and parent.kind in ("call", "partial") and part is parent.callee else self.effect(part)
 
-    def is_changed_by(self, node, effect, other_effect):
-        """Whether something else could change the variables that a Node uses."""
+    def is_changed_by(self, node, other_effect):
+        """Whether something with the given effect could change the variables that a Node uses."""
         return other_effect == ACT and any(item.kind == NAME and item.text in self.facts.shared for item in flatten(node.items))
 
     def is_fixed(self, node):
         """Whether it makes no difference at all when a Node is evaluated."""
-        return self.effect(node) == STABLE and not self.is_changed_by(node, STABLE, ACT)
+        return self.effect(node) == STABLE and not self.is_changed_by(node, ACT)
 
     def commute(self, node, other, parent=None):
         """Whether it makes no difference which of two Nodes is evaluated first (where other is a part of parent)."""
         effect, other_effect = self.effect(node), self.part_effect(parent, other)
         if STABLE not in (effect, other_effect) and ACT in (effect, other_effect):
             return False
-        return not self.is_changed_by(node, effect, other_effect) and not self.is_changed_by(other, other_effect, effect)
+        return not self.is_changed_by(node, other_effect) and not self.is_changed_by(other, effect)
 
     def check_evaluated_first(self, node, region, above):
         """Check that evaluating a Node before anything else in its Region (which it's in above of) makes no difference."""
+        self.check_contents(region.items, (), (":=",))
         for items in region.before:
             check(self.commute(node, self.parser.parse(items)))
         for parent, index in above:
@@ -1796,6 +1797,7 @@ class Refactorer(object):
                 continue
             if self.span(node.items) == selection if selection else len(steps) > 1:
                 check(not above or not (above[-1][0].kind == "pipe" and above[-1][1]))
+                self.check_contents(node.items, (), (":=",))
                 kept = [start.items] + [items for _, kept_items in steps for items in kept_items]
                 self.check_comments(node.start, node.end, kept)
                 source = self.source(start.items)
@@ -1841,6 +1843,7 @@ class Refactorer(object):
         i = next((i for i in range(len(nodes) - 1, -1, -1) if nodes[i][0].kind == "pipe"), None)
         check(i is not None)
         node, above = nodes[i][0], nodes[:i]
+        self.check_contents(node.items, (), (":=",))
         value = node.operands[0]
         source, level = self.source(value.items), value.level
         if value.kind == "literal" and value.items[0].kind == NUMBER:

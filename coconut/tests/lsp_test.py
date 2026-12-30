@@ -727,6 +727,7 @@ def main(xs):
     ("def main(xs):\n    value = 1\n    return f(value + «xs[0]»)", "Extract variable", "def main(xs):\n    value = 1\n    value2 = xs[0]\n    return f(value + value2)"),
     # (but not if it'd be evaluated earlier than something that matters, more or less often, or somewhere else)
     ("def main(xs) = f(g(1), «g(2)»)", "Extract variable", None),
+    ("def main(xs) = f((y := 1), «(y, 2)»)", "Extract variable", None),
     ("def main(xs) = f(1 if xs else «g(2)»)", "Extract variable", None),
     ("def main(xs) = xs and «g(2)»", "Extract variable", None),
     ("def main(xs):\n    while f(«g(xs)») > 100: pass", "Extract variable", None),
