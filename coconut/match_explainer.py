@@ -66,10 +66,16 @@ max_shown_code_len = 60
 max_shown = 4
 # how much compiled code to parse to explain an error
 max_parsed_len = 2000000
+# how many files to keep the syntax trees of, and how much compiled code those can be for (a tree takes up about 25 bytes for each character
+#  of it), though the last one is always kept, so that explaining lots of errors, as when logging them, doesn't parse the same code each time
+max_kept_files = 8
+max_kept_len = 1000000
 # how many objects two things that get compared again can have in them (including nested ones)
 max_compared = 10000
 max_compared_depth = 20
 
+declaration_regex = re.compile(r"\b(?:global|nonlocal)\b([^\n;]*)")
+word_regex = re.compile(r"\w+", re.U)
 simple_name_regex = re.compile(r"[^\W\d]\w*$", re.U)
 check_var_regex = re.compile(r"_coconut_(\w+_)?match_check_\d+$")
 temp_var_regex = re.compile(r"_coconut_(\w+_)?match_(\w+_)?temp_\d+$")
@@ -81,6 +87,8 @@ minified_var_prefix = "_coconut_m_"
 safe_modules = ("builtins", "abc", "_abc", "_py_abc", "_collections_abc", "collections.abc", "collections", "_collections", "enum", "numbers")
 immutable_types = (type(None), bool, int, float, complex, type(b""), type(""), type(Ellipsis), type(NotImplemented))
 container_types = (tuple, list, dict, set, frozenset)
+
+scope_kinds = ("Module", "FunctionDef", "AsyncFunctionDef", "ClassDef")
 
 compare_ops = {
     ast.Eq: lambda x, y: x == y,
@@ -121,6 +129,13 @@ def shorten(text, max_len):
 def shown_value(value, max_len=max_shown_value_len):
     """Get how to show the given value."""
     return shorten(repr(value), max_len)
+
+
+def which_is(needed, value):
+    """Get what to say after the code for something that a value has to be equal to about what that is."""
+    shown = shown_value(needed)
+    # (different objects can look the same)
+    return ", which " + ("isn't equal to it" if shown == shown_value(value) else "is " + shown)
 
 
 def with_article(name):
@@ -477,17 +492,16 @@ def combine(failures):
 class Explainer(object):
     """Goes through the compiled checks before the line that raised a MatchError to find what failed."""
 
-    def __init__(self, exc, frame, compiled_code, raise_stmt, parents, get_source_line, frame_ended):
+    def __init__(self, exc, frame, parsed, raise_stmt, parents, frame_ended):
         self.exc = exc
         self.frame = frame
-        self.compiled_code = compiled_code
-        self.get_source_line = get_source_line
+        self.parsed = parsed
         self.raise_stmt = raise_stmt
         # what the raise statement is in, starting with the innermost
         self.parents = parents
         self.frame_vars = dict(frame.f_locals)
         self.frame_globals = frame.f_globals
-        self.scopes = [parent for parent in parents if hasattr(parent, "body") and type(parent).__name__ in ("Module", "FunctionDef", "AsyncFunctionDef", "ClassDef")]
+        self.scopes = [parent for parent in parents if type(parent).__name__ in scope_kinds]
         inner_scope_ind = parents.index(self.scopes[0])
         # whether the checks can only have run once with this frame's variables, such that what's in them says how far matching got
         inner_kinds = [type(parent).__name__ for parent in parents[:inner_scope_ind]]
@@ -496,8 +510,9 @@ class Explainer(object):
         self.frame_ended = frame_ended and (self.once or not any(kind in ("Try", "TryStar", "With", "AsyncWith") for kind in inner_kinds))
 
         # the statements that assign each of Coconut's variables, and which of those certainly didn't run
-        if minified_var_prefix in compiled_code:
-            self.frame_vars = unminify(self.scopes[0], self.frame_vars)
+        if parsed.new_names is not None:
+            new_names = parsed.new_names[self.scopes[0]]
+            self.frame_vars = dict((new_names.get(name, name), value) for name, value in self.frame_vars.items())
         self.assignments = {}
         self.didnt_run = []
         nodes = run_nodes(self.scopes[0].body)
@@ -527,12 +542,12 @@ class Explainer(object):
             if name not in self.frame_vars:
                 raise Unsure
             return Look(self.frame_vars[name], fixed=True)
-        if re.search(r"\b(?:global|nonlocal)\b[^\n;]*\b" + re.escape(name) + r"\b", self.compiled_code):
+        if name in self.parsed.declared_names:
             raise Unsure
         for i, scope in enumerate(self.scopes):
             if i and isinstance(scope, ast.ClassDef):
                 continue
-            num_bindings = count_bindings(scope, name)
+            num_bindings = self.parsed.count_bindings(scope, name)
             if num_bindings:
                 is_module = isinstance(scope, ast.Module)
                 values = self.frame_globals if is_module else self.frame_vars
@@ -1104,16 +1119,18 @@ class Explainer(object):
 
     def describe_guard(self, conjuncts):
         """Get what to say if the given guard failed."""
-        shown_vars = []
-        for conjunct in conjuncts:
-            for name in names_in(conjunct):
-                var = set_name_prefix + name
-                shown = name + " = "
-                if var in self.env and not any(shown_var.startswith(shown) for shown_var in shown_vars):
-                    shown_vars.append(shown + shown_value(self.env[var].value, max_shown_code_len))
+        shown_vars = OrderedDict()
+        knows_all = True
+        for name in (name for conjunct in conjuncts for name in names_in(conjunct)):
+            var = set_name_prefix + name
+            if var in self.env:
+                shown_vars[name] = name + " = " + shown_value(self.env[var].value, max_shown_code_len)
+            elif var in self.assignments:
+                # (one that's only set once a loop finds something)
+                knows_all = False
         message = " matches, but its 'if' guard failed"
         if 0 < len(shown_vars) <= max_shown:
-            message += " with " + ", ".join(shown_vars)
+            message += " with " + ", ".join(shown_vars.values()) + ("" if knows_all else ", ...")
         return Failure(message=("", message))
 
     def describe(self, node):
@@ -1168,7 +1185,7 @@ class Explainer(object):
             if is_match_var(right):
                 right_look = self.look(right)
                 if isinstance(left, ast.Name) and left.id.startswith(set_name_prefix):
-                    return Failure(right_look.place, "the same as " + code_of(left) + ", which is " + shown_value(look.value), value=right_look.value)
+                    return Failure(right_look.place, "the same as " + code_of(left) + which_is(look.value, right_look.value), value=right_look.value)
                 needs = shown_value(right_look.value)
             else:
                 needs = code_of(right)
@@ -1177,7 +1194,7 @@ class Explainer(object):
             is_literal = is_constant(right) or isinstance(right, ast.Attribute)
             if not is_literal and not is_match_var(right):
                 try:
-                    needs += ", which is " + shown_value(self.look(right).value)
+                    needs += which_is(self.look(right).value, look.value)
                 except Exception:
                     pass
             return Failure(look.place, needs, look.value, is_obvious=look.place.is_root() and is_literal)
@@ -1348,8 +1365,7 @@ class Explainer(object):
             if isinstance(test, ast.UnaryOp):
                 conjuncts = conjuncts_of(test.operand)
             elif isinstance(test, ast.Compare) and isinstance(test.ops[0], ast.Is):
-                test.ops[0] = ast.IsNot()
-                conjuncts = [test]
+                conjuncts = [ast.Compare(test.left, [ast.IsNot()], test.comparators)]
             else:
                 conjuncts = [ast.UnaryOp(ast.Not(), test)]
             self.check(conjuncts, known_failed=True)
@@ -1460,7 +1476,7 @@ class Explainer(object):
                 shown = [str(i + 1) for i in group]
                 lines.append(combine([failures[i] for i in group]).show("cases " + ", ".join(shown[:-1]) + " and " + shown[-1], "need"))
                 continue
-            line = self.get_source_line(cases[group[0]][1])
+            line = self.parsed.get_source_line(cases[group[0]][1])
             lines.append(failures[group[0]].show("case " + str(group[0] + 1) + ("" if line is None else " (line " + str(line) + ")")))
         return lines
 
@@ -1505,8 +1521,8 @@ def is_negated(node, name):
     return isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) and isinstance(node.operand, ast.Name) and node.operand.id == name
 
 
-def unminify(scope, variables):
-    """Give the match variables in the given scope the names that they have without --minify, and get the given variables with those."""
+def unminify(scope):
+    """Give the match variables in the given scope the names that they have without --minify, and get {their old name: their new one}."""
     checks = set()
     others = set()
     for node in run_nodes(scope.body):
@@ -1522,15 +1538,19 @@ def unminify(scope, variables):
             if isinstance(target, ast.Name) and not (is_constant(node.value) and type(constant_value(node.value)) is bool) and not is_negated(node.value, target.id):
                 others.add(target.id)
 
-    def new_name(name):
-        if not name.startswith(minified_var_prefix):
-            return name
-        return "_coconut_match_" + ("check" if name in checks and name not in others else "temp") + "_" + name[len(minified_var_prefix):]
-
-    for node in ast.walk(scope):
-        if isinstance(node, ast.Name):
-            node.id = new_name(node.id)
-    return dict((new_name(name), value) for name, value in variables.items())
+    new_names = {}
+    to_rename = list(scope.body)
+    while to_rename:
+        node = to_rename.pop()
+        # (these have variables of their own)
+        if type(node).__name__ in scope_kinds:
+            continue
+        if isinstance(node, ast.Name) and node.id.startswith(minified_var_prefix):
+            kind = "check" if node.id in checks and node.id not in others else "temp"
+            new_names[node.id] = "_coconut_match_" + kind + "_" + node.id[len(minified_var_prefix):]
+            node.id = new_names[node.id]
+        to_rename += ast.iter_child_nodes(node)
+    return new_names
 
 
 negated = "negated"
@@ -1702,6 +1722,79 @@ def is_running_code_of(namespace):
     return False
 
 
+class ParsedCode(object):
+    """The parsed compiled code of a file, or, if source is given, of code run with the line numbers of that Coconut source. This is kept for
+    the next error, which could be in another thread, so once it's made, it never changes (other than what num_bindings remembers), and it
+    never has anything from an error, such as its frame, in it."""
+
+    def __init__(self, filename, lines, compiled_code, source):
+        self.filename = filename
+        self.lines = lines
+        self.compiled_code = compiled_code
+        self.source = source
+        section = compiled_code_section_regex.search(compiled_code)
+        if section is not None:
+            # (parsing the header would be slow)
+            compiled_code = "\n" * compiled_code.count("\n", 0, section.start()) + compiled_code[section.start():]
+        if len(compiled_code) > max_parsed_len:
+            raise Unsure
+        self.parsed_len = len(compiled_code)
+        self.tree = ast.parse(compiled_code.encode("utf-8"))
+        # every name that anything says is global or nonlocal
+        self.declared_names = frozenset(
+            name for declaration in declaration_regex.findall(compiled_code) for name in word_regex.findall(declaration)
+        )
+        # the scopes in minified code -> what each one's match variables are called without --minify
+        self.new_names = None
+        if minified_var_prefix in compiled_code:
+            self.new_names = dict((node, unminify(node)) for node in ast.walk(self.tree) if type(node).__name__ in scope_kinds)
+        # (scope, name) -> what count_bindings gives for them
+        self.num_bindings = {}
+        self.get_line = None
+        if source is not None:
+            from coconut.debugger import get_source_line_finder
+            self.get_line = get_source_line_finder(compiled_code, source)
+
+    def is_for(self, filename, lines, compiled_code, source):
+        """Whether this is what the given code parses to. (linecache makes a new list of the lines whenever it reads a file again.)"""
+        return self.filename == filename and self.source == source and (self.lines is lines or self.compiled_code == (compiled_code or "".join(lines)))
+
+    def get_source_line(self, ln):
+        """Get the line of the Coconut source that the given line of the compiled code is from, or None if that isn't known."""
+        if self.get_line is not None:
+            return self.get_line(ln)
+        source_info = get_coconut_source_line(self.filename, ln)
+        return None if source_info is None else source_info[1]
+
+    def count_bindings(self, scope, name):
+        """Version of count_bindings that remembers what it's counted."""
+        if (scope, name) not in self.num_bindings:
+            self.num_bindings[scope, name] = count_bindings(scope, name)
+        return self.num_bindings[scope, name]
+
+
+# the last ParsedCodes that were used, with the last one last
+kept_code = ()
+
+
+def parse_compiled(filename, compiled_code=None, source=None):
+    """Get a ParsedCode for the given compiled code, or for what's now in the given file if there isn't any given."""
+    global kept_code
+    lines = linecache.getlines(filename) if compiled_code is None else None
+    # (each of these replaces the tuple rather than changing it, since other threads could be using it)
+    kept = list(kept_code)
+    parsed = next((parsed for parsed in kept if parsed.is_for(filename, lines, compiled_code, source)), None)
+    if parsed is None:
+        parsed = ParsedCode(filename, lines, "".join(lines) if compiled_code is None else compiled_code, source)
+    # (there's no use for what was in a file before it changed)
+    kept = [other for other in kept if other is not parsed and not (source is None and other.source is None and other.filename == filename)]
+    kept = kept[-(max_kept_files - 1):] + [parsed]
+    while len(kept) > 1 and sum(other.parsed_len for other in kept) > max_kept_len:
+        del kept[0]
+    kept_code = tuple(kept)
+    return parsed
+
+
 def find_raise(tree, lineno):
     """Get the statement on the given line that raises a MatchError, and what it's in, starting with the innermost."""
     parents = []
@@ -1729,7 +1822,7 @@ def find_remapped_raise(tree, get_source_line, exc, code, lineno, last_instructi
     to_visit = [(tree, [])]
     while to_visit:
         node, parents = to_visit.pop()
-        scope = next((parent for parent in parents if type(parent).__name__ in ("FunctionDef", "AsyncFunctionDef", "ClassDef", "Module")), node)
+        scope = next((parent for parent in parents if type(parent).__name__ in scope_kinds), node)
         if isinstance(node, (ast.Raise, ast.Assert)):
             is_match = isinstance(node, ast.Raise) and called_name(node.exc) in ("MatchError", "FunctionMatchError")
             scopes.setdefault(scope, []).append((get_source_line(node.lineno) if is_match else None, node))
@@ -1790,28 +1883,17 @@ def get_explanation(exc):
     if frame.f_locals is frame.f_globals and not is_being_handled(exc) and is_running_code_of(frame.f_globals):
         return []
 
+    frame_ended = frame.f_lasti == exc_tb.tb_lasti
+    if not versions:
+        parsed = parse_compiled(filename)
+        raise_stmt, parents = find_raise(parsed.tree, lineno)
+        return Explainer(exc, frame, parsed, raise_stmt, parents, frame_ended).explain()
     explanations = []
-    for compiled_code, source in reversed(versions or [("".join(linecache.getlines(filename)), None)]):
-        section = compiled_code_section_regex.search(compiled_code)
-        if section is not None:
-            # (parsing the header would be slow)
-            compiled_code = "\n" * compiled_code.count("\n", 0, section.start()) + compiled_code[section.start():]
-        if len(compiled_code) > max_parsed_len:
-            return []
-        tree = ast.parse(compiled_code.encode("utf-8"))
-        if source is None:
-            raise_stmt, parents = find_raise(tree, lineno)
-
-            def get_source_line(ln):
-                source_info = get_coconut_source_line(filename, ln)
-                return None if source_info is None else source_info[1]
-        else:
-            from coconut.debugger import get_source_line_finder
-            get_source_line = get_source_line_finder(compiled_code, source)
-            try:
-                raise_stmt, parents = find_remapped_raise(tree, get_source_line, exc, frame.f_code, lineno, exc_tb.tb_lasti)
-            except Unsure:
-                continue
-        explainer = Explainer(exc, frame, compiled_code, raise_stmt, parents, get_source_line, frame_ended=frame.f_lasti == exc_tb.tb_lasti)
-        explanations.append(explainer.explain())
+    for compiled_code, source in reversed(versions):
+        parsed = parse_compiled(filename, compiled_code, source)
+        try:
+            raise_stmt, parents = find_remapped_raise(parsed.tree, parsed.get_source_line, exc, frame.f_code, lineno, exc_tb.tb_lasti)
+        except Unsure:
+            continue
+        explanations.append(Explainer(exc, frame, parsed, raise_stmt, parents, frame_ended).explain())
     return explanations[0] if explanations and all(explanation == explanations[0] for explanation in explanations) else []
