@@ -1210,7 +1210,7 @@ repos:
     -   id: coconut-format
 ```
 
-Other than replacing deprecated and discouraged syntax (see below), the formatter only changes whitespace (and adds parentheses and trailing commas when it splits lines), following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
+Other than replacing deprecated and discouraged syntax and writing nested calls and lambdas more simply (see below), the formatter only changes whitespace (and adds parentheses and trailing commas when it splits lines), following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
 - indentation is four spaces per level, and inside a bracket that ends its line, the contents are indented one more level than that line (or two, as in [PEP 8](https://peps.python.org/pep-0008/#indentation), in a line that opens a block, like a `def`'s parameters, unless the closing bracket is on a line of its own), with a closing bracket that starts a line back at that line's indentation (other lines that continue a statement, like ones lined up with what comes after a bracket, stay lined up);
 - spaces go around binary operators (including Coconut's, like `|>` and `=>`) and after commas and colons, but not inside brackets (other than those of [lazy lists](#lazy-lists), as in `(| x, y |)`), with the same exceptions as in Black for keyword arguments (`f(x=1)`), simple powers (`x**2`), and slices (`xs[1:2]`, but `xs[i + 1 :]`), while Coconut-specific syntax like [operator functions](#operator-functions) and sections (`(+)`, `(.+1)`), [partial application](#partial-application) (`f$(x)`), and equality patterns (`case ==x:`) keeps its usual spacing, [custom operators](#custom-operators) (which are single operators from the line after the one that declares or imports them, as they are to the compiler) get a space on each side when they're between two operands (`x <op> y`, and likewise `x <op>= y`) and otherwise keep the spacing they have (`<op> x`, `x <op>`), and comments get two spaces before them (when they follow code) and a space after the `#` (except for comments like `#!` and `#:`);
 - trailing whitespace is removed, as are blank lines at the start of the file and right after a block opener or decorator, and runs of blank lines are capped at two at the top level and one inside blocks;
@@ -1219,7 +1219,7 @@ Other than replacing deprecated and discouraged syntax (see below), the formatte
   ```coconut
   ys = (
       xs
-      |> map$(x => x + 1)
+      |> map$(.+1)
       |> filter$(.>0)
       |> list
   )
@@ -1280,7 +1280,13 @@ Likewise, where Coconut gives a warning (or an [error with `--strict`](#strict-m
 
 It leaves all other warnings, such as the one for `(.%2==0)`, for you to look at, and any code with a `# NOQA` comment that turns off the warning as it is.
 
-The formatter only makes each of these replacements if the result does the same thing as before: it has to compile to the same Python, apart from messages that show the changed line and the names, `object`s, and `+`s above.
+The formatter also makes two of the [language server's refactorings](#language-server), but only in the cases where the result is clearer nearly every time:
+- nested calls that put some items through [`map`](#enhanced-built-ins), `filter`, `filterfalse`, `takewhile`, `dropwhile`, `starmap`, `reduce`, [`scan`](#scan), [`thread_map`, or `process_map`](#process_map-and-thread_map) and at least two other functions (or one, if the innermost call is on several lines, such as because it's too long for one) become a [pipeline](#pipes), if they're all of a statement or its value, as in `xs |> map$(f) |> set |> sorted` for `sorted(set(map(f, xs)))`, with each step on its own line as above; and
+- lambdas that are given to a built-in like `map`, `filter`, or `sorted` (as its `key`) or are a step of a pipeline become an [operator section, implicit partial](#implicit-partial-application), or just the function that they call, if that's all that they are, as in `(.+1)` for `x => x + 1`, `.name` for `x => x.name`, and `f` for `x => f(x)`. Since a lambda looks up the names in it each time it's called, while an operator section only does so once, the formatter leaves lambdas alone that use anything that could change in between (or, in notebooks, anything from another cell).
+
+It leaves lines with comments for other tools on them (such as `# NOQA` or `# type: ignore`) alone here as well, and only does this when it runs on Python 3.
+
+The formatter only makes each of these replacements if the result does the same thing as before: it has to compile to the same Python, apart from messages that show the changed line and the names, `object`s, `+`s, and lambdas above.
 
 To leave code exactly as you wrote it (a hand-aligned table, say), put it between a `# fmt: off` comment and a `# fmt: on` comment, each on a line of its own (without a `# fmt: on`, the rest of the file is left alone), or end a line with `# fmt: skip` (after any other comment, as in `# NOQA  # fmt: skip`) to leave the whole statement that line is part of alone, as in Black. The formatter then changes nothing in those lines, including deprecated syntax, except that a statement moves along with the block it's in when that block's indentation changes, so that the code still lines up:
 ```coconut
@@ -1307,6 +1313,7 @@ Coconut includes a [language server](https://microsoft.github.io/language-server
 - inlay hints that show the types of names and functions that don't have type annotations, where the source says what they are;
 - quick fixes for undefined names that import them, from the standard library or from other files in the workspace;
 - adding the cases that a [`match`](#match) block or [`case def`](#case-functions) is missing, as a quick fix for [exhaustiveness errors](#exhaustiveness-checking), or, even without type checking, as a refactoring wherever there are any;
+- refactorings, such as rewriting nested calls as a pipeline (and back), extracting a variable or function, and inlining a variable (see below);
 - quick fixes for removing unused imports and unnecessary `from __future__` imports, suppressing warnings with `# NOQA`, and making the changes that Coconut's errors and warnings suggest (e.g. `map(f)` to `map$(f)` in `xs |> map(f)`, `elsif` to `elif`, `"\d"` to `"\\d"`, or removing the `(object)` in `class A(object):`), which can also all be made at once (e.g. on save in VS Code, with `"editor.codeActionsOnSave": {"source.fixAll": "explicit"}`); and
 - [formatting](#formatting).
 
@@ -1359,6 +1366,16 @@ How the server finds what it shows:
 - **Go to definition, find references, rename, and the features like them** work by analyzing the source of the Coconut and Python files in the workspace, so they work in files that have errors in them or have never been compiled. Only what's defined outside of the workspace, such as in Python packages, is found with `jedi`. If there's no way to tell what something is an attribute of (such as a parameter without a type annotation), go to definition shows everything in the workspace with an attribute of that name, as long as there are only a few.
 - **Renaming doesn't guess:** if there's a use that may or may not be of what's being renamed, the server says where it is instead of only changing the others. (It can't know about names in strings, such as in `getattr(x, "name")`, except for the ones in `__all__`, which it does change.)
 - **Adding the missing cases** also works from the source, and is only offered if there's definitely something that the cases don't handle: a variant of a [`union`](#union), a member of an enum, a value of a `Literal` type, `True`, `False`, or `None`. The server has to be able to tell what's being matched, either from its type or from the other cases, and never offers anything for a match that has a case for everything else. The bodies of the new cases are placeholders for you to replace: `raise NotImplementedError`, or [`(raise)(NotImplementedError())`](#operator-functions) in cases that use `=`.
+- **Refactorings** never change what the code does, so they're only offered where the server can tell that from the source. For example, nothing's extracted from the middle of an expression if that would call something earlier than what comes before it, or if it might not be evaluated at all, as on the right of an `and`. These are offered for what's selected or, for those other than extracting, what the cursor is on:
+    - **Rewrite as a pipeline** turns nested calls into a [pipeline](#pipes), as in `sum(map((.*2), xs))` to `xs |> map$((.*2)) |> sum`, and **Rewrite as nested calls** does the reverse.
+    - **Extract variable** assigns the selected expression to a variable just before the statement that it's in.
+    - **Extract function** moves the selected expression or statements to a new function, which gets the variables that they use as its parameters and returns the ones they assign to that are used afterwards. For an expression, it's an [assignment function](#assignment-functions), as in `def new_function(xs) = max(xs) + 1`.
+    - **Inline variable** replaces a local variable that's only assigned to once with its value.
+    - **Rewrite as an operator section or partial** turns lambdas like `x => x + 1`, `x => f(1, x)`, and `x => x.name` into `(. + 1)`, `f$(1)`, and `.name`, and **Rewrite as a lambda** turns [ones like `(. + 1)` and `.name`](#implicit-partial-application) back into lambdas.
+    - **Rewrite as a comprehension** turns a `for` loop that only appends to a new list into a list comprehension.
+    - **Rewrite as an assignment function** turns `def f(x): return x + 1` into `def f(x) = x + 1`, and an `if` and `else` that both return something into a conditional expression.
+
+    New variables and functions get names that aren't used anywhere in the file (like `new_function`), for you to rename.
 - **Inlay hints** only show types that are written in the source: those of the [`data`](#data) fields and tuple items that patterns match, and of what functions that say what they return give. They never run a type checker, and show nothing where they can't tell.
 - **While a file has an error in it,** highlighting, folding, and inlay hints stay as they were on the lines that haven't changed since it last compiled.
 - **Hover, completions, and the other code intelligence features** work by analyzing the compiled Python with `jedi` and mapping the results back to the Coconut source. Compilation happens in a background process that reuses parsing work between edits, and when the current version of a file doesn't compile, the server analyzes it with the broken lines neutralized, so the rest of the file stays analyzable.
@@ -1368,7 +1385,7 @@ The language server also supports [Jupyter notebooks](#ipythonjupyter-support), 
 - An error in one cell is only shown in that cell, and everything keeps working in the others.
 - `%magics`, `!commands`, and `obj?` aren't errors, and neither is what's only normal in notebooks: `await` outside of a function, imports that aren't used yet, names that IPython defines (such as `display` and `Out`), and defining a name again in another cell. An undefined name is only shown as one if no cell defines it, since cells can be run in any order.
 - If a magic or shell command, a Python cell, or a cell with an error in it could be using a name, the server doesn't rename it, and says why.
-- Quick fixes put imports in the cell that needs them, and formatting formats one cell at a time.
+- Quick fixes put imports in the cell that needs them, refactorings only change the cell that they're used in, and formatting formats one cell at a time.
 - As in the [Coconut kernel](#kernel), the [project configuration](#project-configuration) of a notebook's folder isn't used, except for `line-length`.
 - In Python notebooks, that's only for cells that start with `%%coconut`, if their language has been set to Coconut in the editor.
 

@@ -28,6 +28,7 @@ from coconut.root import *  # NOQA
 
 import re
 import sys
+from collections import OrderedDict
 
 # -----------------------------------------------------------------------------------------------------------------------
 # TOKENS:
@@ -120,6 +121,30 @@ _new_statement_regex = re.compile(
 )
 
 _CLOSERS = {"(": ")", "[": "]", "{": "}"}
+
+# the operators at each precedence, from the ones that bind the most loosely up (other than infix calls and custom operators)
+OPERATOR_LEVELS = OrderedDict((
+    ("or", ("or",)),
+    ("and", ("and",)),
+    ("not", ("not",)),
+    ("compare", ("==", "!=", "<", ">", "<=", ">=", "\u2260", "\u2264", "\u2265", "\u2261", "is", "in", "matches")),
+    ("pipe", ("|>", "|*>", "|**>", "|?>", "|?*>", "|?**>", "<|", "<*|", "<**|", "<?|", "<*?|", "<**?|")),
+    ("compose", ("..>", "<..", "..*>", "<*..", "..**>", "<**..", "..?>", "<?..", "..?*>", "<*?..", "..?**>", "<**?..", "\u2218>", "<\u2218")),
+    ("coalesce", ("??",)),
+    ("infix", ("`",)),
+    ("dots", ("..", "\u2218")),
+    ("chain", ("::",)),
+    ("|", ("|",)),
+    ("^", ("^",)),
+    ("&", ("&",)),
+    ("shift", ("<<", ">>")),
+    ("sum", ("+", "-")),
+    ("product", ("*", "/", "//", "%", "@", "\u00d7")),
+    ("power", ("**",)),
+))
+
+# the keywords that start statements that go on with the one before them
+CONTINUATIONS = ("elif", "else", "except", "finally")
 
 
 class Token(object):
@@ -599,6 +624,18 @@ def find_op(items, texts, start=0):
     return None
 
 
+def find_assignments(items, limit, texts=("=",)):
+    """Find the operators before limit that assign something (unlike the one in x `.y = 1`)."""
+    found = []
+    in_backticks = False
+    for i in range(limit):
+        if items[i].is_op("`"):
+            in_backticks = not in_backticks
+        elif not in_backticks and items[i].is_op(*texts):
+            found.append(i)
+    return found
+
+
 def find_name(items, texts, start=0):
     """Find a keyword (which can't be after a dot)."""
     for i in range(start, len(items)):
@@ -641,6 +678,20 @@ def flatten(items):
         if item.items:
             found += flatten(item.items)
     return found
+
+
+def start_of(items):
+    return items[0].line, items[0].col
+
+
+def end_of(items):
+    return max(item.end_position() for item in items)
+
+
+def end_of_statement(statement):
+    while statement.children:
+        statement = statement.children[-1]
+    return end_of(statement.items)
 
 
 def header_end(items, start, texts=(":",)):
@@ -1193,7 +1244,7 @@ class FileScopes(object):
             if item.kind == OP and item.text in LAMBDA_ARROWS or i and item.is_name("def", "lambda", "\u03bb"):
                 limit = i
                 break
-        equals = [i for i in range(limit) if items[i].kind == OP and items[i].text == "="]
+        equals = find_assignments(items, limit)
         value_start = equals[-1] + 1 if equals else 0
         value = items[value_start:]
         # a match expression
@@ -1255,16 +1306,18 @@ class FileScopes(object):
 
     # ------------------------------------------------------------------ definitions
 
-    def function_index(self, items):
+    @classmethod
+    def function_index(cls, items):
         """Where the def of the function definition that a statement is is in its items, or None if it isn't one."""
         def_index = 0
         while def_index < len(items) and items[def_index].is_name(*DEF_MODIFIERS):
             def_index += 1
-        if def_index < len(items) and items[def_index].is_name("def") and self.is_function(items, def_index):
+        if def_index < len(items) and items[def_index].is_name("def") and cls.is_function(items, def_index):
             return def_index
         return None
 
-    def is_function(self, items, def_index):
+    @staticmethod
+    def is_function(items, def_index):
         """Whether what's at def_index starts a function definition rather than a statement lambda."""
         if def_index + 1 >= len(items):
             return False

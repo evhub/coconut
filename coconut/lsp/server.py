@@ -58,6 +58,7 @@ from coconut.lsp.protocol import (
     stdio_connection,
 )
 from coconut.lsp.pyright_server import PyrightServers
+from coconut.lsp.refactor import EXTRACT, INLINE, REWRITE, Refactorer
 from coconut.lsp.resolve import Cancelled, Files
 from coconut.lsp.semantic import TOKEN_MODIFIERS, TOKEN_TYPES, Highlighter, encode_tokens, merged_marks, token_edits
 from coconut.lsp.sourcemap import CompiledDocument, LineDiff, word_at
@@ -426,7 +427,7 @@ class CoconutLanguageServer(object):
                 "documentSymbolProvider": True,
                 "workspaceSymbolProvider": True,
                 "renameProvider": {"prepareProvider": True},
-                "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.rewrite", "source.fixAll"]},
+                "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite", "source.fixAll"]},
                 "foldingRangeProvider": True,
                 "selectionRangeProvider": True,
                 "inlayHintProvider": True,
@@ -1595,8 +1596,9 @@ class CoconutLanguageServer(object):
                 actions.append(action)
         diagnostics = context.get("diagnostics", [])
         actions += self.missing_case_actions(doc, params, diagnostics, only)
+        refactorings = self.refactorings(doc, params, only)
         if only is not None and "quickfix" not in only:
-            return actions
+            return actions + refactorings
         actions += self.import_actions(doc, diagnostics, params.get("cellLines"))
         for diag in diagnostics:
             line = diag["range"]["start"]["line"]
@@ -1635,7 +1637,40 @@ class CoconutLanguageServer(object):
                         "diagnostics": [diag],
                         "edit": {"changes": {doc.uri: [{"range": make_range(line, end, line, end), "newText": "  # NOQA"}]}},
                     })
-        return actions
+        return actions + refactorings
+
+    def refactorings(self, doc, params, only=None):
+        """Actions that change how the code in the request's range is written, but not what it does."""
+
+        def is_wanted(kind):
+            return only is None or any(kind == other or kind.startswith(other + ".") for other in only)
+
+        if not any(is_wanted(kind) for kind in (EXTRACT, INLINE, REWRITE)):
+            return []
+        masked_lines = []
+        with self.cond:
+            text = doc.text
+            # (without knowing what code means, there's no telling what wouldn't change it)
+            if isinstance(doc, NotebookDocument):
+                # (what's wrong in the other cells doesn't matter)
+                cell = doc.layout.find(params["range"]["start"]["line"])
+                is_broken = cell is None or cell in doc.errors
+                if not is_broken:
+                    masked_lines = [doc.layout.firsts[cell] + line for line in doc.layout.cells[cell].masked]
+            else:
+                is_broken = doc.compiled_version == doc.version != doc.good_version
+        if is_broken:
+            return []
+        rng = self.decode_range(params["range"], text.split("\n"))
+        start, end = ((rng[key]["line"], rng[key]["character"]) for key in ("start", "end"))
+        try:
+            files = self.analyzer(doc, wait=False).files
+            refactorer = Refactorer(files.reader(text), lambda: files.get(doc.path), params.get("cellLines"), masked_lines)
+            found = refactorer.actions(start, end, is_wanted)
+        except Exception:
+            log("finding refactorings failed:", traceback.format_exc())
+            return []
+        return [{"title": title, "kind": kind, "edit": {"changes": {doc.uri: to_text_edits(edits)}}} for title, kind, edits in found]
 
     def missing_case_actions(self, doc, params, diagnostics, only=None):
         """Actions that add the cases that are missing from what the request's range is on (which are quick fixes if a type checker
