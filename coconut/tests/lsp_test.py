@@ -808,7 +808,7 @@ def main(xs):
     ("def main(xs):\n    |y = 1\n    y += 1\n    return y", "Inline variable", None),
     ("def main(xs):\n    |y = g(1)\n    return [y for _ in xs]", "Inline variable", None),
     # lambdas, and operator sections and partials
-    ("def main(xs) = xs |> map$(|x => x + 1) |> f", "Rewrite as an operator section or partial", "def main(xs) = xs |> map$((. + 1)) |> f"),
+    ("def main(xs) = xs |> map$(|x => x + 1) |> f", "Rewrite as an operator section or partial", "def main(xs) = xs |> map$(. + 1) |> f"),
     ("def main(xs) = xs |> map$(x => |f(1, x)) |> list", "Rewrite as an operator section or partial", "def main(xs) = xs |> map$(f$(1)) |> list"),
     ("def main(xs) = sorted(xs, key=x => |x.real)", "Rewrite as an operator section or partial", "def main(xs) = sorted(xs, key=.real)"),
     ("def main(xs) = xs |> map$(|x => x + f(1)) |> list", "Rewrite as an operator section or partial", None),

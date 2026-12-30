@@ -1971,8 +1971,8 @@ class Refactorer(object):
                 check(use.name not in self.facts.shared and (now or not found or self.is_constant(found, path)))
 
     def to_section(self, path, nodes):
-        """Turn x => x + 1 into (. + 1), or x => f(y, x) into f$(y)."""
-        node, whole, _, now = self.function_argument(nodes, ("lambda",))
+        """Turn x => x + 1 into (. + 1) (whose parentheses can be a partial's own), or x => f(y, x) into f$(y)."""
+        node, whole, above, now = self.function_argument(nodes, ("lambda",))
         check(node.params is not None and len(node.params) == 1 and node.params[0].kind == NAME)
         self.check_comments(whole.start, whole.end)
         name, body = node.params[0].text, node.inner
@@ -1984,15 +1984,20 @@ class Refactorer(object):
         def is_param(part):
             return part.kind == "name" and part.items[0].text == name
 
+        def section(code):
+            parent = above[-1][0]
+            is_alone = parent.kind == "partial" and len(parent.args) == 1 and parent.args[0].kind == ""
+            return [self.replacement(whole.items, code if is_alone else "(" + code + ")")]
+
         if body.kind in OPERATOR_LEVELS or body.kind == "power":
             check(body.operands is not None and len(body.operands) == 2 and body.ops[0] in _SECTION_OPS + ("in", "not in", "is", "is not"))
             left, right = body.operands
             if is_param(left):
                 self.check_constant_names(right, path, now)
-                return [self.replacement(whole.items, "(. " + body.ops[0] + " " + self.source(right.items) + ")")]
+                return section(". " + body.ops[0] + " " + self.source(right.items))
             check(is_param(right))
             self.check_constant_names(left, path, now)
-            return [self.replacement(whole.items, "(" + self.source(left.items) + " " + body.ops[0] + " .)")]
+            return section(self.source(left.items) + " " + body.ops[0] + " .")
         if body.kind == "call" and any(arg.kind == "" and is_param(arg.node) for arg in body.args):
             callee = body.callee
             check(callee.kind == "name")
