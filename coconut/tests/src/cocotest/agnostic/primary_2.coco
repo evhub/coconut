@@ -1520,7 +1520,8 @@ def eager_calls_test() -> bool:
     assert x == 10
     assert xs |> map$(y => y + x) |> list |> map$(x => x * 2) |> list == [22, 24, 26]
     assert xs |> map$(x => xs |> filter$(y => y < x) |> map$(x => x * 2) |> list) |> list == [[], [2], [2, 4]]
-    assert [xs |> map$(y => x * y) |> list for x in [1, 2]] == [[1, 2, 3], [2, 4, 6]]
+    assert [xs |> map$(y => k * y) |> list for k in [1, 2]] == [[1, 2, 3], [2, 4, 6]]
+    assert list(f() for f in [(def () => k) for k in xs]) == xs
     def shares_names(v):
         def inner():
             added = xs |> map$(v => v + 1) |> list
@@ -1581,6 +1582,8 @@ def direct_calls_test() -> bool:
     assert (got .. noted)(1) == ((1,), [])
     assert (got ..*> got)(1) == (((1,), []), [])
     assert_raises(=> got$(1, ?, 2)(), TypeError)
+    recursive def count_down(n, acc=0) = count_down$(n - 1)(acc + 1) if n else acc
+    assert count_down(10000) == 10000
     return True
 
 

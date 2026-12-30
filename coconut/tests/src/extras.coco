@@ -6182,7 +6182,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         # (and these aren't always a call with one more argument)
         ("x |*> f$(?, y)", "(_coconut_complex_partial(f, {1: y}, 2, ()))(*x)"),
         ("x |> f$(?, ?, y)", "(_coconut_complex_partial(f, {2: y}, 3, ()))(x)"),
-        ("x |> f$(?, y)$(1)", "(_coconut_partial(_coconut_complex_partial(f, {1: y}, 2, ()), 1))(x)"),
+        ("x |> f$(?, y)$(1)", "_coconut_complex_partial(f, {1: y}, 2, ())(1, x)"),
     ):
         assert parse("def h(x, y, z):\n    n = " + placeholder_pipe + "\n    return n", "block") == "def h(x, y, z):\n    n = " + placeholder_call + "\n    return n\n", placeholder_pipe
     for placeholder_pipe, placeholder_call in (
@@ -6414,7 +6414,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         (recursive_func("match [x] + y in f(n - 2):", "    pass", "return f(n - 1) if n else 0"), all_of_recursion + not_tail_call, 2, "f(n - 2)"),
         (recursive_func('x = f"{n}{f(n - 2)}"', "return f(n - 1) if n else 0"), all_of_recursion + not_tail_call, 2, 'x = f"{n}{f(n - 2)}"'),
         (recursive_func("return sum(map(f, xs)) if xs else 0"), all_of_recursion + not_called, 2, "f"),
-        (recursive_func("return f$(n - 1)(xs) if n else 0"), all_of_recursion + not_called, 2, "f"),
+        (recursive_func("return map(f$(n - 1), xs) if n else 0"), all_of_recursion + not_called, 2, "f"),
         (recursive_func("g = f", "return g(n - 1) if n else 0"), all_of_recursion + not_called, 2, "f"),
         (recursive_func("return f.__call__(n - 1) if n else 0"), all_of_recursion + not_called, 2, "f"),
         (recursive_func("def g() = f(n - 1)", "return g() if n else 0"), all_of_recursion + in_inner_func, 2, "f(n - 1)"),
@@ -6710,7 +6710,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         "X", "ys = X", "ys = a and X or b", "ys = X if a else b", "ys = [X for a in b]", "assert X", "f(1, b=X)", "x[X]", "f(1); X", "a = f'{X}'",
         "for a in X:\n    a", "while X:\n    a", "if a:\n    a\nelif X:\n    a", "@f(X)\ndef g():\n    a", "def g():\n    return X", "f(lambda a: X)",
     ):
-        long_code = long_stmt.replace("X", "(" + long_pipe + " |> list)")
+        long_code = long_stmt.replace("X", "(" + long_pipe + " |> enumerate)")
         orig_code = parse(long_code, "block")
         assert orig_code.count(orig_long) == 1, orig_code
         setup(line_numbers=False, target="3.8", use_mypy_types=True)
@@ -6718,16 +6718,18 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         setup(line_numbers=False, target="3.8")
     setup(line_numbers=False, target="3.8", use_mypy_types=True)
     #  (which is only there once for a lambda in something else that it's there for)
-    in_lambda = f"a |> map$(xs => {long_pipe} |> list) |> list"
-    shown_in_lambda = f"(map)(lambda xs: (list)({shown_long}), a)"
-    assert parse(in_lambda, "block") == "(list)(" + only_shown(shown=shown_in_lambda, orig=f"(map)(lambda xs: (list)({orig_long}), a)") + ")\n"
+    in_lambda = f"a |> map$(xs => {long_pipe} |> enumerate) |> enumerate"
+    shown_in_lambda = f"(map)(lambda xs: (enumerate)({shown_long}), a)"
+    assert parse(in_lambda, "block") == "(enumerate)(" + only_shown(shown=shown_in_lambda, orig=f"(map)(lambda xs: (enumerate)({orig_long}), a)") + ")\n"
     #  (assignment expressions can't be in what a generator expression iterates over)
     assert "(((_coconut_stage_0 := (filter)(lambda x: y, (xs := a))), (_coconut_stage_1 := (map)(lambda x: z, _coconut_stage_0)), (filter)(lambda x: y, _coconut_stage_1))[-1]" in parse(
-        "ys = (xs := a)" + long_pipe[len("xs"):] + " |> list", "block"
+        "ys = (xs := a)" + long_pipe[len("xs"):] + " |> enumerate", "block"
     )
     #  (nor can the names in the body of a class be used in one)
-    assert "_coconut_stage" not in parse(f"class A:\n    ys = {long_pipe} |> list", "block")
-    assert "_coconut_stage" in parse(f"class A:\n    def f(xs) = {long_pipe} |> list", "block")
+    assert "_coconut_stage" not in parse(f"class A:\n    ys = {long_pipe} |> enumerate", "block")
+    assert "_coconut_stage" in parse(f"class A:\n    def f(xs) = {long_pipe} |> enumerate", "block")
+    #  (nor does anything that's compiled to a comprehension need it)
+    assert parse(f"ys = {long_pipe} |> list", "block") == "ys = [z for x in xs if y if y]\n"
     #  (in a loop, it gets the same thing as Pyright, but without what's only for Pyright)
     assert parse("while a:\n    " + loop_pipe, "block") == "while a:\n" + (
         indented(split_pipe[:1] + split_pipe[2:], 4).replace("  # pyright: ignore", "").replace("stage_1", "stage_0").replace("stage_2", "stage_1").replace("stage_3", "stage_2")
@@ -10727,7 +10729,7 @@ def f[T](x):
             ("f = (.[0].a)", '_coconut_forward_compose(_coconut_attritemgetter(None, (False, (0))), _coconut.operator.attrgetter("a"))', "_coconut_complex_partial"),
             ("f = (.$[0].a)", '_coconut_forward_compose(_coconut_attritemgetter(None, (True, (0))), _coconut.operator.attrgetter("a"))', "_coconut_complex_partial"),
             ("f = (.$[0].m(1)$[1:])", "_coconut_forward_compose(_coconut_attritemgetter(None, (True, (0))), _coconut.operator.methodcaller(\"m\", 1), _coconut_attritemgetter(None, (True, (_coconut.slice(1, None)))))", "_coconut_complex_partial"),
-            ("g = 1\nf = (.$[0].a)(g)", '_coconut_forward_compose(_coconut_attritemgetter(None, (True, (0))), _coconut.operator.attrgetter("a"))', "_coconut_complex_partial"),
+            ("g = 1\nf = (.$[0].a)(g)", "f = _coconut_iter_getitem((g), (0)).a", "_coconut_forward_compose"),
             ("g = 1\nf = g |> (.$[0].a)", "f = _coconut_iter_getitem((g), (0)).a", "_coconut_complex_partial"),
             ("g = 1\nf = g |> (.a[0].b)", "f = (g).a[0].b", "_coconut_forward_compose"),
             ("g = 1\nf = map((.a[0].b), g)", "_coconut_forward_compose(_coconut_attritemgetter('a', (False, (0))), _coconut.operator.attrgetter(\"b\"))", "_coconut_updater"),
@@ -13213,6 +13215,29 @@ def test_stdlib_asts() -> bool:
             for_runtime = "\n".join(ast.unparse(stmt) for stmt in node.orelse)
             return node.body if ast.unparse(node.test) == "TYPE_CHECKING" and "_coconut" in for_runtime else node
 
+        def visit_Call(self, node: Any):
+            self.generic_visit(node)
+            # (generator expressions that are used up right away are compiled to comprehensions)
+            if len(node.args) == 1 and not node.keywords and isinstance(node.args[0], ast.GeneratorExp):
+                elt, generators = node.args[0].elt, node.args[0].generators
+                match node.func:
+                    case ast.Name(id="list"):
+                        return ast.ListComp(elt, generators)
+                    case ast.Name(id="set"):
+                        return ast.SetComp(elt, generators)
+                    case ast.Attribute(value=ast.Constant(value=str()), attr="join"):
+                        node.args = [ast.ListComp(elt, generators)]
+            return node
+
+        def visit_Attribute(self, node):
+            self.generic_visit(node)
+            # (maps and filters that are used up right away are Python's own)
+            return ast.Name(node.attr, node.ctx) if ast.unparse(node) in ("_coconut.map", "_coconut.filter") else node
+
+        def visit_Name(self, node):
+            node.id = node.id.removeprefix("_coconut_comp_")
+            return node
+
         def visit_Assert(self, node):
             self.generic_visit(node)
             if node.msg is not None and "_coconut_assert_msg(" in ast.unparse(node.msg):
@@ -13941,8 +13966,8 @@ z = 1  #6
 """,
             """def f(text):  #1
     return ((list)(  #5
-        (map)(int,  #4
-        (map)(int,  #3
+        (_coconut.map)(int,  #4
+        (_coconut.map)(int,  #3
         text.split(",")))))  #2
 """,
         ),

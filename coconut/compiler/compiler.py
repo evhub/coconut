@@ -1172,6 +1172,10 @@ class Compiler(Grammar, CompilerSettings):
 
     temp_var_counts = None
     operators = None
+    # whether to leave out function calls and functions that aren't needed (see eager_calls_proc and direct_call), which the formatter
+    #  turns off for comparing what different ways of writing the same calls compile to
+    leave_out_calls = True
+
     # while compiling input for the interpreter, the names that its earlier input defined, and whether it shows the value of
     #  every statement, rather than just that of the last one (see interactive)
     interpreter_names = None
@@ -8796,7 +8800,7 @@ if TYPE_CHECKING:
         """Turn calls that use up a map, filter, or generator expression right away into comprehensions (see
         coconut/compiler/eager_calls.py)."""
         # (inner code, like the expressions of f-strings, is processed before everything has been parsed)
-        if self.outer_ln is not None:
+        if self.outer_ln is not None or not self.leave_out_calls:
             return inputstring
         return convert_eager_calls(self, inputstring)
 
@@ -9986,7 +9990,7 @@ if TYPE_CHECKING:
         else None."""
         func = strip_enclosing_parens(func)
         # (most functions aren't)
-        if not func.startswith(("_coconut", "(lambda _coconut_obj: ")):
+        if not func.startswith(("_coconut", "(lambda _coconut_obj: ")) or not self.leave_out_calls:
             return None
         split_args = self.split_call_args(args)
         if split_args is None:

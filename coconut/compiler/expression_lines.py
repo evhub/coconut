@@ -69,7 +69,8 @@ token_regex = lazy_compile_regex(
     re.VERBOSE | re.U,
 )
 
-comp_var_regex = lazy_compile_regex(re.escape(comp_var_prefix) + r"(?:\d+_)?(\w+)\Z", re.U)
+# (what eager_calls.py puts in place of what's in the source)
+renamed_regex = lazy_compile_regex(r"(?:" + re.escape(comp_var_prefix) + r"(?:\d+_)?|" + re.escape(reserved_prefix) + r"\.(?=(?:map|filter)\Z))(\w+)\Z", re.U)
 
 # keywords that start an expression
 prefix_keywords = frozenset(("lambda", "not", "await", "yield"))
@@ -172,11 +173,11 @@ class Tokens(object):
         elif group == "number":
             kind = weak_kind
         else:
-            comp_var = comp_var_regex.match(text)
-            if comp_var is None:
+            renamed = renamed_regex.match(text)
+            if renamed is None:
                 kind = generated_kind
             else:
-                text, = comp_var.groups()
+                text, = renamed.groups()
                 kind = weak_kind if text in weak_names else name_kind
         self.texts.append(text)
         self.kinds.append(kind)

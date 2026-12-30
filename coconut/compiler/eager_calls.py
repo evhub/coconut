@@ -147,6 +147,8 @@ unsafe_regex = lazy_compile_regex(
     r"\\|:=|\b(?:yield|await|async|locals|vars|dir|eval|exec|execfile|super|breakpoint|next|send|throw|StopIteration|__next__|__class__"
     + r"|_getframe|currentframe|stack|asyncio_From)\b",
 )
+# what can look up variables by their names
+looks_up_names_regex = lazy_compile_regex(r"\b(?:locals|vars|dir|eval|exec|execfile)\b")
 # (what generator expressions can have in them is mostly the same as what comprehensions can)
 unsafe_in_gen_expr_regex = lazy_compile_regex(
     r"\\|:=|\b(?:yield|await|async|locals|vars|dir|eval|exec|execfile|super|breakpoint|next|send|throw|StopIteration|__next__"
@@ -161,8 +163,9 @@ line_end_regex = lazy_compile_regex("[\n#" + openindent + closeindent + lnwrappe
 # where blocks start and end, and what can start them (after what ends the ones before)
 block_regex = lazy_compile_regex("[" + openindent + closeindent + "]")
 def_or_class_regex = lazy_compile_regex("[" + openindent + closeindent + r" \t]*(?:async\s+)?(def|class)\b")
-# the parameters of lambdas and the variables of comprehensions
+# the parameters of lambdas, the names in global and nonlocal statements, and the variables of comprehensions
 lambda_params_regex = lazy_compile_regex(r"lambda\b([^:\n]*)")
+declared_names_regex = lazy_compile_regex(r"(?:global|nonlocal)\b([^\n]*)")
 for_targets_regex = lazy_compile_regex(r"for\b([^\n]*?)\bin\b")
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -307,7 +310,7 @@ class EagerCallConverter(object):
         if self.rebindable_names is None:
             self.rebindable_names = set(
                 rebindable_name
-                for declaration in re.compile(r"\b(?:global|nonlocal)\b([^\n]*)").findall(self.code)
+                for declaration in declared_names_regex.findall(self.code)
                 for rebindable_name in name_regex.findall(declaration)
             )
         return name not in self.rebindable_names and not self.comp.globals_modified and not self.is_in_class_body(loc)
@@ -648,7 +651,7 @@ class EagerCallConverter(object):
             if not name.startswith(reserved_prefix) and (leaks_variables or names_around is not None and (name in names_around or name in outer_names)):
                 new_names[name] = self.new_name(name, comp_code)
         if new_names:
-            if t_str_regex.search(comp_code):
+            if t_str_regex.search(comp_code) or looks_up_names_regex.search(comp_code):
                 return None
             renamer.rename_uses(lambda use: self.scope_binding(use).kind == "comprehension", new_names)
         return "".join([tok.text for tok in toks])
