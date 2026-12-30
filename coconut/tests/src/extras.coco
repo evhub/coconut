@@ -16284,17 +16284,17 @@ def test_formatter() -> bool:
         ("def f(xs) = [x for x in xs if x > limit_value]\n", "def f(xs) = [\n    x for x in xs if x > limit_value\n]\n"),
         # (the cases of a case def split their parameters like a def, rather than a short value after them, with no comma
         #  after a guard, which goes at the end, and a guard that doesn't fit on the line of its pattern on its own line)
-        ("case def f:\n    case(first, rest if rest) = go(first)\n", "case def f:\n    case(\n        first,\n        rest if rest\n    ) = go(first)\n"),
-        ("case def f:\n    case(first, rest if rest and ok(first)):\n        return go(first)\n", "case def f:\n    case(\n        first,\n        rest if rest and ok(first)\n    ):\n        return go(first)\n"),
-        ("case def f:\n    case(first, rest if rest and is_ok(first, rest)) = go(first)\n", "case def f:\n    case(\n        first,\n        rest\n        if rest and is_ok(first, rest)\n    ) = go(first)\n"),
+        ("case def f:\n    case(first, rest if rest) = go(first)\n", "case def f:\n    case(\n        first,\n        rest,\n        if rest\n    ) = go(first)\n"),
+        ("case def f:\n    case(first, rest if rest and ok(first)):\n        return go(first)\n", "case def f:\n    case(\n        first,\n        rest,\n        if rest and ok(first)\n    ):\n        return go(first)\n"),
+        ("case def f:\n    case(first, rest if rest and is_ok(first, rest)) = go(first)\n", "case def f:\n    case(\n        first,\n        rest,\n        if rest and is_ok(first, rest)\n    ) = go(first)\n"),
         ("case def f:\n    case(xs) = [x for x in xs if x > limit_val]\n", "case def f:\n    case(xs) = [\n        x for x in xs if x > limit_val\n    ]\n"),
         # (the parameters of pattern-matching functions and data types are split the same way)
         ("match def f(int(first), (second,), *rest) = 1\n", "match def f(\n    int(first),\n    (second,),\n    *rest,\n) = 1\n"),
         ("def f(int(first), [second], *args, **kws):\n    pass\n", "def f(\n    int(first),\n    [second],\n    *args,\n    **kws,\n):\n    pass\n"),
         ("def f(0) = 1\naddpattern def f(\n    int(x), y\n) = x  # note\n", "def f(0) = 1\n\n\naddpattern def f(\n    int(x),\n    y,\n) = x  # note\n"),
-        ("async match def f(int(x), y, z if x > y) = z\n", "async match def f(\n    int(x),\n    y,\n    z if x > y\n) = z\n"),
-        ("match def f(\n    int(x), y if x > y\n):\n    pass\n", "match def f(\n    int(x),\n    y if x > y\n):\n    pass\n"),
-        ("match def f(int(x), y if x > y and f(x) > some_value and x) = 1\n", "match def f(\n    int(x),\n    y\n    if x > y\n    and f(x) > some_value\n    and x\n) = 1\n"),
+        ("async match def f(int(x), y, z if x > y) = z\n", "async match def f(\n    int(x),\n    y,\n    z,\n    if x > y\n) = z\n"),
+        ("match def f(\n    int(x), y if x > y\n):\n    pass\n", "match def f(\n    int(x),\n    y,\n    if x > y\n):\n    pass\n"),
+        ("match def f(int(x), y if x > y and f(x) > some_value and x) = 1\n", "match def f(\n    int(x),\n    y,\n    if x > y\n    and f(x) > some_value\n    and x\n) = 1\n"),
         ("match def f({'kind': kind, 'width': w}, h) = w * h\n", "match def f(\n    {'kind': kind, 'width': w},\n    h,\n) = w * h\n"),
         ("match def f({'kind': kind, 'widths': [w, *_], **rest}) = w\n", "match def f(\n    {\n        'kind': kind,\n        'widths': [w, *_],\n        **rest,\n    },\n) = w\n"),
         ("match def f(int(x)) = go(x, some_arg)  # note\n", "match def f(int(x)) = go(x, some_arg)  # note\n"),
@@ -16454,8 +16454,36 @@ def f(first_arg, x):
     assert format_code(longer_call, line_length=120) == "result = some_function(\n    argument_number_one, argument_number_two, argument_number_three, argument_number_four, argument_five\n)\n"
     assert format_code(longer_call, line_length=200) == longer_call
     long_case = "case def rebuild:\n    case(example, ()) = example\n    case(example, xs if len(xs) > 1 and all(isinstance(x, int) for x in xs) and is_sorted_list(xs)) = rebuild(example, ())\n"
-    assert format_code(long_case) == "case def rebuild:\n    case(example, ()) = example\n    case(\n        example,\n        xs if len(xs) > 1 and all(isinstance(x, int) for x in xs) and is_sorted_list(xs)\n    ) = rebuild(example, ())\n"
+    assert format_code(long_case) == "case def rebuild:\n    case(example, ()) = example\n    case(\n        example,\n        xs,\n        if len(xs) > 1 and all(isinstance(x, int) for x in xs) and is_sorted_list(xs)\n    ) = rebuild(example, ())\n"
     assert_raises(=> format_code(long_call, line_length=0), CoconutException)
+    # (a guard goes on its own line, after the last parameter's trailing comma, if the parameters are on theirs)
+    for code, formatted in [
+        ("case def f:\n    case(\n        m,\n        g if m\n    ) = m\n    case(m, g if g) = g\n", "case def f:\n    case(\n        m,\n        g,\n        if m\n    ) = m\n    case(m, g if g) = g\n"),
+        ("case def f:\n    case(\n        m\n        if m  # why\n    ) = m\n", "case def f:\n    case(\n        m,\n        if m  # why\n    ) = m\n"),
+        ("case def f:\n    case(\n        m, g  # who\n        if (\n            m\n            or g\n        )\n    ) = m\n", "case def f:\n    case(\n        m,\n        g,  # who\n        if (\n            m\n            or g\n        )\n    ) = m\n"),
+        ("match def f(\n    [\n        x,\n        y,\n    ] if x\n    and y\n):\n    pass\n", "match def f(\n    [\n        x,\n        y,\n    ],\n    if x\n    and y\n):\n    pass\n"),
+        ("addpattern def f(\n    m,\n    x=3 if m\n) = m\n", "addpattern def f(\n    m,\n    x=3,\n    if m\n) = m\n"),
+        ("match def f(\n    m,\n    x=1 if y else 2 if m\n) = m\n", "match def f(\n    m,\n    x=1 if y else 2,\n    if m\n) = m\n"),
+        ("match def f(\n    m,\n    x=1 if y else 2\n) = m\n", "match def f(\n    m,\n    x=1 if y else 2,\n) = m\n"),
+        ("match def f(\n    m,\n    x if a if m else b\n) = m\n", "match def f(\n    m,\n    x,\n    if a if m else b\n) = m\n"),
+        ("match async def f(\n    m,\n    *args if m\n) = m\n", "match async def f(\n    m,\n    *args,\n    if m\n) = m\n"),
+        ("match def f(\n    m,\n    **kwargs if m\n) = m\n", "match def f(\n    m,\n    **kwargs,\n    if m\n) = m\n"),
+        ("match def f(\n    m,\n    *,\n    k if m\n) = m\n", "match def f(\n    m,\n    *,\n    k,\n    if m\n) = m\n"),
+        ("match data D(\n    x,\n    y if x\n)\n", "match data D(\n    x,\n    y,\n    if x\n)\n"),
+        ("class A:\n    match def (%)(\n        self,\n        y if y\n    ) = y\n", "class A:\n    match def (%)(\n        self,\n        y,\n        if y\n    ) = y\n"),
+        ("f = def (\n    x,\n    y if x\n) => y\n", "f = def (\n    x,\n    y,\n    if x\n) => y\n"),
+        ("f = g(\n    match def (\n        x\n        if x\n    ) => x,\n    1,\n)\n", "f = g(\n    match def (\n        x,\n        if x\n    ) => x,\n    1,\n)\n"),
+    ]:
+        assert format_code(code) == formatted == format_code(formatted), (code, format_code(code), formatted, format_code(formatted))
+    for code in (
+        "f = def (\n    x, y if x\n) => y\n",
+        "f = def (x, y if x) => y\n",
+        # (the comma would be part of the lambda)
+        "match def f(\n    m,\n    x=def (y) => y\n    if m\n) = m\n",
+        "match x:\n    case [\n        a,\n        b,\n    ] if a > b:\n        pass\n",
+        "def f(\n    x=[\n        a\n        for a in b\n        if a\n    ],\n) = x\n",
+    ):
+        assert format_code(code) == code, (code, format_code(code))
     # (as are ones with lambdas three or more levels deep, however short they are, only as far as it takes to have two)
     for code, formatted in [
         ("def atomically(stm) =\n    IO(() => _masking_state() |> (state => _masked(() => _atomically(stm, state))))\n", "def atomically(stm) =\n    IO(\n        () => _masking_state() |> (\n            state => _masked(() => _atomically(stm, state))\n        )\n    )\n"),

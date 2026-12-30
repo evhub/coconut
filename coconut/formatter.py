@@ -1979,13 +1979,17 @@ class LineWrapper(object):
             can_have_comma = not self.ends_without_comma([
                 tok for i in statement[params_start + 1:params_end] for tok in self.lines[i].tokens if tok.kind != COMMENT
             ])
+            guards = self.param_guards(statement)
             depth = 0
             # (the last token before the line, other than comments)
             prev = None
             for k, i in enumerate(statement):
                 line = self.lines[i]
                 tokens = [tok for tok in line.tokens if tok.kind != COMMENT]
-                if params_start < k < params_end and tokens:
+                guard = guards.get(k) if tokens else None
+                if guard is not None and not (guard is tokens[0] or tokens[-1].kind == COMMA):
+                    self.add_guard_candidate(i, tokens, guard)
+                elif params_start < k < params_end and tokens:
                     # (whether the line has the last parameter)
                     is_last = all(tok.kind == COMMENT for i2 in statement[k + 1:params_end] for tok in self.lines[i2].tokens)
                     needs_comma = is_last and tokens[-1].kind != COMMA and can_have_comma
@@ -2025,6 +2029,55 @@ class LineWrapper(object):
                     return line_nums[start], line_nums[end]
                 break
         return -1, -1
+
+    def param_guards(self, statement):
+        """Get the if of each guard after the parameters of a definition or statement lambda in the statement whose lines are at the given
+        indices, by the index in it of the line that the last parameter ends on, if they're split so that it can get a comma after
+        it and the guard its own line."""
+        tokens, line_nums = [], []
+        for k, i in enumerate(statement):
+            for tok in self.lines[i].tokens:
+                if tok.kind != COMMENT:
+                    tokens.append(tok)
+                    line_nums.append(k)
+        guards = {}
+        if not any(tok.text == "if" for tok in tokens):
+            return guards
+        top_level_pairs = self.bracket_pairs(tokens)
+        for start, end in Formatter.matching_closes(tokens).items():
+            if not (line_nums[start] < line_nums[start + 1] and line_nums[end - 1] < line_nums[end]):
+                continue
+            is_lambda = end + 1 < len(tokens) and tokens[end + 1].text in lambda_arrows and start and tokens[start - 1].text == "def"
+            if not is_lambda and not ((start, end) in top_level_pairs and self.splits_params(tokens, start, end)):
+                continue
+            guard = self.param_guard_start(tokens[start + 1:end])
+            if not guard:
+                continue
+            params, guard = tokens[start + 1:start + 1 + guard], start + 1 + guard
+            commas = self.top_level_indices(params, lambda tok: tok.kind == COMMA)
+            # (a statement lambda's parameters can be on one line of their own)
+            if is_lambda and any(line_nums[start + 1 + i] == line_nums[start + 2 + i] for i in commas if i + 1 < len(params)):
+                continue
+            # (the comma would be part of a statement lambda that's the default of the last parameter)
+            if not self.top_level_indices(params, lambda tok: tok.text == "def"):
+                guards[line_nums[guard - 1]] = tokens[guard]
+        return guards
+
+    def add_guard_candidate(self, i, tokens, guard):
+        """Add a candidate to put a comma at the end of the line at index i, which has the given tokens, for the parameters on it that have
+        the given guard after them, and if that's on it too, to put it on its own line."""
+        def wrap(tokens, indent):
+            start = next((k for k, tok in enumerate(tokens) if tok is guard), len(tokens))
+            params, guard_tokens = tokens[:start], tokens[start:]
+            if self.is_balanced(params):
+                new_lines = self.comma_item_lines(params, indent, trailing_comma=True)
+            else:
+                new_lines = [indent + render_tokens(params) + ("" if params[-1].kind == COMMA else ",")]
+            if guard_tokens:
+                new_lines += self.body_lines(guard_tokens, indent) if self.is_balanced(guard_tokens) else [indent + render_tokens(guard_tokens)]
+            return new_lines
+
+        self.add_candidate(i, wrap)
 
     def add_params_candidate(self, i, tokens, starts_param, needs_comma):
         """Add a candidate to put each of the parameters on the line at index i, which has the given tokens, on its own
@@ -2357,16 +2410,24 @@ class LineWrapper(object):
         )
 
     @classmethod
-    def has_guard(cls, tokens):
-        """Whether the parameters in tokens end with a guard, as in case(x, xs if cond), which can't have a comma after it."""
-        keywords = [tokens[i].text for i in cls.top_level_indices(tokens, lambda tok: tok.kind == KEYWORD and tok.text in ("if", "else", "for"))]
-        return keywords[-1:] == ["if"] and "for" not in keywords
+    def param_guard_start(cls, tokens):
+        """Get the index of the if of the guard that the parameters in tokens end with, as in case(x, xs if cond), or None. A guard can't
+        have a comma after it, but it can have one before it."""
+        starts = []
+        for i in cls.top_level_indices(tokens, lambda tok: tok.kind == KEYWORD and tok.text in ("if", "else", "for")):
+            if tokens[i].text == "if":
+                starts.append(i)
+            elif tokens[i].text == "for" or not starts:
+                return None
+            else:
+                starts.pop()
+        return starts[0] if starts else None
 
     @classmethod
     def ends_without_comma(cls, tokens):
         """Whether the items in tokens end with something that can't have a comma after it: a guard, or a statement lambda, which would
         take the comma as part of its value."""
-        return cls.has_guard(tokens) or bool(cls.top_level_indices(tokens, lambda tok: tok.text == "def"))
+        return cls.param_guard_start(tokens) is not None or bool(cls.top_level_indices(tokens, lambda tok: tok.text == "def"))
 
     def can_have_trailing_comma(self, tokens, start, end):
         """Whether there can be a comma right before the closing bracket at tokens[end], which tokens[start] opens."""
@@ -2732,7 +2793,13 @@ class LineWrapper(object):
 
     def comma_item_lines(self, tokens, indent, trailing_comma):
         """Get the lines to put each of the comma-separated items in tokens on its own line, with a comma after the last
-        one if trailing_comma."""
+        one if trailing_comma. If they're parameters with a guard, as in case(x, xs if cond), it goes on its own line after that comma."""
+        guard_start = self.param_guard_start(tokens)
+        if guard_start is not None:
+            # (the comma before a guard would be part of a statement lambda that's the default of the last parameter)
+            can_have_comma = not self.top_level_indices(tokens[:guard_start], lambda tok: tok.text == "def")
+            params_lines = self.comma_item_lines(tokens[:guard_start], indent, trailing_comma=can_have_comma) if guard_start else []
+            return params_lines + self.body_lines(tokens[guard_start:], indent)
         if trailing_comma and tokens[-1].kind != COMMA:
             comma = Token(COMMA, ",")
             comma.sep = ""
@@ -2753,17 +2820,12 @@ class LineWrapper(object):
         return self.comma_item_lines(tokens, indent, trailing_comma=False)
 
     def item_lines(self, tokens, indent):
-        """Get the lines to put tokens on, split at their brackets if they don't fit on one (or, for a pattern with a
-        guard, as in the last parameter of case(x, xs if cond), before the guard)."""
+        """Get the lines to put tokens on, split at their brackets if they don't fit on one."""
         text = render_tokens(tokens)
         if not self.fits(indent, tokens):
             new_lines = self.clause_lines(tokens, indent)
             if new_lines is not None:
                 return new_lines
-            # (an if with no else is a guard, unless it's part of a comprehension)
-            guards = self.top_level_indices(tokens, lambda tok: tok.kind == KEYWORD and tok.text in ("if", "else", "for"))
-            if guards and guards[0] > 0 and [tokens[i].text for i in guards] == ["if"]:
-                return self.item_lines(tokens[:guards[0]], indent) + self.body_lines(tokens[guards[0]:], indent)
             new_lines = self.right_hand_lines(tokens, indent)
             if new_lines is not None:
                 return new_lines
@@ -2816,6 +2878,8 @@ class LineWrapper(object):
                     row = render_tokens(tokens[a:b])
                     new_lines.extend([indent + row] if self.fits(indent, tokens[a:b]) else self.comma_item_lines(tokens[a:b], indent, trailing_comma=False))
             return new_lines
+        if self.param_guard_start(tokens):
+            return self.comma_item_lines(tokens, indent, trailing_comma)
         delimiters = self.delimiters(tokens)
         if not delimiters or self.clause_value_start(tokens) is not None:
             return self.item_lines(tokens, indent)
