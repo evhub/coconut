@@ -762,6 +762,10 @@ def main(xs):
     p = P(xs)
     assert xs is xs and new_function(p, P)"""),
     ('def main(xs) = xs |> map$(str) |> filter$(. not matches "1" | «"2" + _») |> list', "Extract function", None),
+    ("operator >>-\ndef x >>- h = h(x)\ndef main(xs) = list«»(xs >>- y => map(f, y))", "Rewrite as a pipeline", None),
+    ("operator >>-\ndef x >>- h = h(x)\ndef main(xs) = «list(sorted(xs >>- y => map(f, y)))»", "Rewrite as a pipeline", "operator >>-\ndef x >>- h = h(x)\ndef main(xs) = (xs >>- y => map(f, y)) |> sorted |> list"),
+    ("def main(xs):\n    |h = def x => x\n    return len([h, 3])", "Inline variable", "def main(xs):\n    return len([(def x => x), 3])"),
+    ("recursive def main(xs) = len(xs |> filter$((|. > 1)) |> list) if len(xs) < 9 else main([])", "Rewrite as a lambda", None),
     ('__all__ = «["main"]»\ndef main(xs) = 1', "Extract function", None),
     # (or from statements)
     ("def main(xs):\n    total = 0\n    «for x in xs:\n        total += f(x)\n        # the last one\n        last = g(x)\n    total *= 2»\n    return total", "Extract function", """\

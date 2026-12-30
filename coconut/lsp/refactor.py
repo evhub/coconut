@@ -1788,6 +1788,11 @@ class Refactorer(object):
         source, level = self.source(value), node.level
         if has_line_break(value):
             source, level = "(" + source + ")", ATOM
+        elif self.parser.lambda_start(value) is not None:
+            # (a lambda goes on for as long as it can, and a statement lambda even past commas)
+            level = LEVEL["lambda"]
+            if targets[0][3] and find_name(value, ("def",)) is not None:
+                source, level = "(" + source + ")", ATOM
         for _, _, target, above, _ in targets:
             if node.kind == "literal" and value[0].kind == NUMBER and above and above[-1][0].kind == "attribute":
                 level = -1
@@ -1825,7 +1830,10 @@ class Refactorer(object):
                 kept = [start.items] + [items for _, kept_items in steps for items in kept_items]
                 self.check_comments(node.start, node.end, kept)
                 source = self.source(start.items)
-                if start.level <= LEVEL["pipe"] and start.kind != "pipe" or start.kind in ("coalesce", "comp", "walrus") or has_line_break(start.items):
+                if (
+                    start.level <= LEVEL["pipe"] and start.kind != "pipe" or start.kind in ("coalesce", "comp", "walrus")
+                    or start.items[-1].is_group("lambda") or has_line_break(start.items)
+                ):
                     source = "(" + source + ")"
                 return [self.replace_node(node, above, " |> ".join([source] + [step for step, _ in steps]), LEVEL["pipe"])]
         return None
@@ -2009,6 +2017,8 @@ class Refactorer(object):
 
     def to_lambda(self, path, nodes):
         """Turn (. + 1) into x => x + 1, or .name into x => x.name."""
+        # (tail calls aren't turned into loops in functions with lambdas in them)
+        check(not any(item.is_name("recursive") for siblings, i in path for item in siblings[i].items[:FileScopes.function_index(siblings[i].items) or 0]))
         node, whole, above, now = self.function_argument(nodes, ("section", "implicit partial"))
         self.check_comments(whole.start, whole.end)
         check(not has_line_break(node.items))
