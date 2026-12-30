@@ -467,7 +467,10 @@ def strip_in_parens_handle(tokens):
 
 
 # the compiled code of a (. matches <pattern>) section (see Compiler.matches_test_handle), whose group is its function
-matches_section_regex = lazy_regex(r"\(*(?:_coconut\.\w+\([^()]*\) if TYPE_CHECKING else )?(_coconut_matches(?:_section)?_[0-9]+)\)*\Z")
+matches_section_regex = lazy_regex(
+    r"\(*(?:_coconut\.\w+\([^()]*\) if TYPE_CHECKING else |not TYPE_CHECKING and \()?(_coconut_matches(?:_section)?_[0-9]+)"
+    r"(?:,\) or \(_coconut\.\w+\([^()]*\),\)\)\[0\])?\)*\Z"
+)
 
 
 def composed_func_code(func):

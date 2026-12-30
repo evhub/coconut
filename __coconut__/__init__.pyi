@@ -1797,6 +1797,16 @@ _coconut_negative_int_literal = _t.Literal[-1, -2, -3, -4, -5, -6, -7, -8, -9, -
 _T_right_section = _t.TypeVar("_T_right_section", bound=__coconut.operator._coconut_right_section[_t.Any])
 _T_left_section = _t.TypeVar("_T_left_section", bound=__coconut.operator._coconut_left_section[_t.Any])
 
+# the get method of a dict, so that d.get$(?, default) isn't seen as maybe giving None (MyPy only uses the first overload of a function
+#  that it matches against a protocol, so it doesn't see this)
+class _coconut_get_func(_t.Protocol[_T]):
+    @_t.overload
+    def __call__(self, key: _t.Any, default: None = None, /) -> _t.Optional[_T]: ...
+    @_t.overload
+    def __call__(self, key: _t.Any, default: _T, /) -> _T: ...
+    @_t.overload
+    def __call__(self, key: _t.Any, default: _U, /) -> _t.Union[_T, _U]: ...
+
 # a right operator section (e.g. (.+1)) of one of Coconut's operator functions compiles to
 #  _coconut_complex_partial(<operator function>, {1: <operand>}, 2, ())
 # (the first overload is only for functions of type Any, which match every overload: since it returns a base class of what the
@@ -1844,6 +1854,14 @@ def _coconut_complex_partial(
     _coconut_arglen: _t.Literal[2],
     _coconut_pos_kwargs: _t.Tuple[()],
 ) -> __coconut.operator._coconut_pow_right_section[_T]: ...
+if not MYPY:
+    @_t.overload
+    def _coconut_complex_partial(
+        _coconut_func: _coconut_get_func[_T],
+        _coconut_argdict: _t.Dict[_t.Literal[1], _U],
+        _coconut_arglen: _t.Literal[2],
+        _coconut_pos_kwargs: _t.Tuple[()],
+    ) -> __coconut.operator._coconut_complex_partial_of[_t.Union[_T, _U]]: ...
 @_t.overload
 def _coconut_complex_partial(
     _coconut_func: _t.Callable[..., _T],

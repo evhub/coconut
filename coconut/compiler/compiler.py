@@ -18450,10 +18450,13 @@ def {name}({params}):{type_comment}
             #  worked out by type checkers from what it is; negated, all that's known is that something doesn't match)
             if in_class_body:
                 return func_name
-            for_type_checkers = None if negate or return_type != "_coconut.bool" else self.get_matches_data_section(pattern)
-            if for_type_checkers is None:
-                section_func = {"TypeIs": "exact_matches_section", "TypeGuard": "matches_section"}.get(return_type.split("[")[0].split(".")[-1], "matches_test_section")
-                for_type_checkers = "_coconut." + section_func + "(" + func_name + ")"
+            data_section = None if negate or return_type != "_coconut.bool" else self.get_matches_data_section(pattern)
+            if data_section is not None:
+                # (MyPy sees the value of a conditional expression as possibly being either one, even if the condition is TYPE_CHECKING,
+                #  and a function that just returns a bool, unlike what the others below are given, would then keep it from narrowing)
+                return "(not TYPE_CHECKING and (" + func_name + ",) or (" + data_section + ",))[0]"
+            section_func = {"TypeIs": "exact_matches_section", "TypeGuard": "matches_section"}.get(return_type.split("[")[0].split(".")[-1], "matches_test_section")
+            for_type_checkers = "_coconut." + section_func + "(" + func_name + ")"
             return "(" + for_type_checkers + " if TYPE_CHECKING else " + func_name + ")"
         test = func_name + "(" + ", ".join([item] + early_names) + ")"
         if implied is not None:
@@ -19183,13 +19186,14 @@ if not TYPE_CHECKING:
         """Get an ellipsis cast to Any type."""
         return "_coconut.typing.cast(_coconut.typing.Any, {ellipsis})".format(ellipsis=self.ellipsis_handle())
 
-    def type_checking_declarations_placeholder(self, matchers, check_var):
+    def type_checking_declarations_placeholder(self, matchers, check_var, default_names=()):
         """If MyPy should see declarations of the names that the given matchers, the cases of one match (or case def) whose
         check_var is check_var, bind (see type_checking_declarations), which go where the first of them would declare its
         own, have that one put a placeholder for them there instead (and the others declare none of their own), which
         fill_type_checking_declarations replaces with them once the code of all of the cases has been made (when all of
-        their type checking shadows have been, which the declarations are made from), and get it (otherwise None)."""
-        if len(matchers) < 2 or not self.use_mypy_types or self.target_info < (3, 10) or not any(matcher.all_names() for matcher in matchers):
+        their type checking shadows have been, which the declarations are made from), and get it (otherwise None).
+        default_names are any of those names that a last case that always matches also binds."""
+        if len(matchers) < 2 and not default_names or not self.use_mypy_types or self.target_info < (3, 10) or not any(matcher.all_names() for matcher in matchers):
             return None
         placeholder = reserved_prefix + "_names_declaration_for" + check_var
         matchers[0].names_declaration = placeholder + "\n"
@@ -19197,17 +19201,20 @@ if not TYPE_CHECKING:
             matching.names_declaration = ""
         return placeholder
 
-    def fill_type_checking_declarations(self, code, placeholder, matchers, lns, same_subject, rename_in_case=None):
+    def fill_type_checking_declarations(self, code, placeholder, matchers, lns, same_subject, rename_in_case=None, default_names=(), default_item=None):
         """Replace the line of the given placeholder (from type_checking_declarations_placeholder, or None for no placeholder)
         in the given code with the declarations of the names that the given matchers, which all match the same thing if
         same_subject (the cases of a match, rather than those of a case def), bind, giving the code for each of them the
-        corresponding line number in lns, and, if given, renaming the names in it with rename_in_case(code, index)."""
+        corresponding line number in lns, and, if given, renaming the names in it with rename_in_case(code, index). See
+        type_checking_declarations for default_names and default_item (whose line number is the last one in lns)."""
         if placeholder is None:
             return code
         declarations = type_checking_declarations(
             matchers,
             lambda case_code, i: self.mark_lines_with_ln(case_code if rename_in_case is None else rename_in_case(case_code, i), lns[i]),
             same_subject=same_subject,
+            default_names=default_names,
+            default_item=default_item,
         )
         ln_markers = "(?:" + ln_marker_pattern + ")*"
         placeholder_line = re.escape(placeholder) + ln_markers + "\n"
@@ -19731,7 +19738,8 @@ if not TYPE_CHECKING:
                 matching.type_checking_setup.append(reset_match_var)
             matching.type_checking_setup += narrowing_lines(narrowing.before[i]) + narrowing.bound[i]
         prefilters = case_prefilters(matchers, lambda: self.get_temp_var("case_fact"))
-        declarations_placeholder = self.type_checking_declarations_placeholder(matchers, check_var)
+        default_names = [name for name in bound_names if any(name in matching.all_names() for matching in matchers)]
+        declarations_placeholder = self.type_checking_declarations_placeholder(matchers, check_var, default_names)
         match_outs = [matching.out() for matching in matchers]
         out = ""
         if shared_iterators is not None:
@@ -19764,8 +19772,10 @@ if not TYPE_CHECKING:
             out,
             declarations_placeholder,
             matchers,
-            [lineno(int(case[0]), original) for case in cases],
+            [lineno(int(case[0]), original) for case in list(cases) + ([] if irrefutable_case is None else [irrefutable_case])],
             same_subject=True,
+            default_names=default_names,
+            default_item=match_var,
         )
 
         # what goes where none of the cases matched

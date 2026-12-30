@@ -606,6 +606,21 @@ def matched_sizes(fig: Fig, sizes: Dict[str, int]?, nums: List[int] | int | None
 # (and with not patterns, which rule out whatever the pattern after the not matches all of)
 data MaybeNum(num: int?)
 
+# a last case that always matches can bind the same name as an earlier one to something of another type
+def shown_float(x: object) -> str = match x:
+    case float(val) = f"{val:.1f}"
+    case val = str(val)
+def upper_or_next(x: int | str | None) -> str = match x:
+    case None as val = repr(val)
+    case int(val) as num = str(val + num)
+    case val as num = val.upper() + num
+def shown_pair(pair: (int; str) | int) -> str:
+    match pair:
+        case (num, val):
+            return val * num
+        case val:
+            return str(val)
+
 def not_pattern_nums(fig: Fig, num: int | str | None, maybe: MaybeNum, pair: (int?; str | int)) -> List[int]:
     match num:
         case not (str() | None) as n:
@@ -1165,6 +1180,10 @@ def enhanced_builtins_typing_test() -> bool:
         assert_type(mixed |> filter$(. matches vec_or_int()) |> list, List[Vec2 | int | str | None])
         assert_type(mixed |> filter$(. matches also_str()) |> list, List[Vec2 | int | str | None])
         assert_type(mixed |> takewhile$(. matches also_vec(_, _)) |> list, List[Vec2])
+    # (including where the type of what's returned or assigned to is known)
+    also_vecs: List[Vec2] = mixed |> filter$(. matches class also_vec()) |> list
+    vecs_iter: Iterable[Vec2] = mixed |> filter$(. matches also_vec(_, _))
+    assert also_vecs == [Vec2(1, 2)] == list(vecs_iter)
     # (but a function that tests something other than what it's given doesn't narrow that)
     segments = [(name="a", end=mixed[0]), (name="b", end=mixed[1])]
     if TYPE_CHECKING:
@@ -1872,6 +1891,8 @@ def match_narrowing_test() -> bool:
     else:
         assert False
     assert total_width([Circ(2), None, Rect(3, 1), Dot()]) == 108
+    assert [shown_float(1.25), shown_float(1), upper_or_next(None), upper_or_next(2), upper_or_next("a")] == ["1.2", "1", "None", "4", "Aa"]
+    assert [shown_pair((2, "a")), shown_pair(1)] == ["aa", "1"]
     assert [is_wide(fig) for fig in (Rect(2, 1), Rect(1, 2), Circ(1))] == [True, False, False]
     assert matched_sizes(Circ(1), {"a": 1}, [2, 3], FigHolder(Rect(5, 6)), Box(7)) == [1, 1, 1, 2, 5, 7, 4]
     assert not_pattern_nums(Rect(1, 2), 7, MaybeNum(3), (1, 2)) == [17, 2, 3, 3]
