@@ -733,6 +733,8 @@ def main(xs):
     ("def main(xs) = [«g(x)» for x in xs]", "Extract variable", None),
     ("def main(xs) = (x => «g(x)»)(1)", "Extract variable", None),
     ("def main(xs) = 1 + «2 + f»(3)", "Extract variable", None),
+    # (or if it's what a comment says to ignore something about)
+    ("def main(xs):\n    return f(«xs[0]»)  # type: ignore[index]", "Extract variable", None),
     # extracting a function from an expression
     ("# main\ndef main(xs):\n    n = f(1)\n    return g(«xs[0] * n - len(xs)»)", "Extract function", """\
 def new_function(xs, n) = xs[0] * n - len(xs)

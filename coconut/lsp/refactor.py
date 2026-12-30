@@ -632,6 +632,7 @@ _ASSERT_NEVER = "assert_never"  # (which makes the compiler check that nothing's
 _SEES_VARIABLES = ("locals", "vars", "eval", "exec", "dir")
 _sees_variables_regex = re.compile(r"\b(?:locals|vars|eval|exec|dir)\b")
 _not_about_code_regex = re.compile(r"# ?%%|#!|#.*coding[:=]")
+_directive_regex = re.compile(r"#.*\b(?:noqa|type: *ignore|pyright:|pragma:|fmt:)", re.I)
 _passthrough_regex = re.compile(r"^([ \t]*)\\\([ \t]*(?:#[^\n]*)?$", re.M)
 _WORD_CHAR = re.compile(r"\w", re.U)
 
@@ -888,19 +889,23 @@ class Refactorer(object):
         return self.text[self.offset(start):self.offset(end)]
 
     def comments_in(self, start, end):
-        """The positions of the comments in a range."""
+        """The (line, column, text) of each comment in a range."""
         comments = self.reader.comments
         first = bisect_left([comment[:2] for comment in comments], start)
         found = []
         while first < len(comments) and comments[first][:2] < end:
-            found.append(comments[first][:2])
+            found.append(comments[first])
             first += 1
         return found
 
     def check_comments(self, start, end, kept=()):
         """Check that there are no comments in a range other than those in the kept items."""
         spans = [self.span(items) for items in kept]
-        check(all(any(kept_start <= comment < kept_end for kept_start, kept_end in spans) for comment in self.comments_in(start, end)))
+        check(all(any(kept_start <= comment[:2] < kept_end for kept_start, kept_end in spans) for comment in self.comments_in(start, end)))
+
+    def check_no_directives(self, start, end):
+        """Check that there are no comments that tell tools to ignore something on the lines of a range, since they might be about it."""
+        check(not any(_directive_regex.match(text) for _, _, text in self.comments_in((start[0], 0), (end[0] + 1, 0))))
 
     def indent_of(self, line):
         text = self.lines[line]
@@ -1374,12 +1379,13 @@ class Refactorer(object):
         check(region.place is not None and node.kind not in ("name", OPAQUE, "commas", "comp", "walrus", "star", "operator"))
         self.check_contents(node.items, ("yield",), (":=",))
         self.check_variables_not_seen(path)
+        self.check_no_directives(node.start, node.end)
         check(not self.is_callee(node, above))
         self.check_evaluated_first(node, region, above)
         is_whole = all(parent.kind == "paren" for parent, _ in above)
         siblings, i = path[-1]
         items = siblings[i].items
-        check(not items[0].is_name("__all__"))  # (which is read without being run)
+        check(not items[0].is_name("__all__", "TYPE_CHECKING"))  # (which are read without being run)
         name = self.new_name("value")
         line, col = self.span(items)[0]
         if is_whole and region.is_statement:
@@ -1429,6 +1435,7 @@ class Refactorer(object):
         # (what's piped into can be evaluated before or after what's piped into it, depending on what it is)
         check(parent is None or parent.kind != "pipe" or not index or self.effect(node) == STABLE)
         check(not self.is_callee(node, above))
+        self.check_no_directives(node.start, node.end)
         self.check_not_recursive(node.items, path)
         params = self.parameters(node, path)
         name = self.new_name("new_function")
