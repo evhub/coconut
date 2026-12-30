@@ -1983,6 +1983,22 @@ def opening_bracket(text, close_index):
     return None
 
 
+def in_comprehension_item(line, index):
+    """Whether the given index in the given line of code is inside of what a comprehension in it evaluates for every item."""
+    # (that's what comes before a for that's in the same brackets, or in ones around those)
+    depth = sum(1 if c in "([{" else -1 for c in line[:index] if c in "([{)]}")
+    outermost_depth = depth
+    for part_match in re.finditer(r"[(\[{]|[)\]}]|\bfor\b", line[index:]):
+        part = part_match.group(0)
+        if part == "for":
+            if 0 < depth == outermost_depth:
+                return True
+        else:
+            depth += 1 if part in "([{" else -1
+            outermost_depth = min(depth, outermost_depth)
+    return False
+
+
 def closing_bracket(text, start, end):
     """Get the index of the first bracket in text[start:end] that closes a bracket opened before start, or None."""
     depth = 0

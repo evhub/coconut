@@ -3788,6 +3788,7 @@ line 6''')
         ("int(y)", "bool()"),
         ("class int()", "int(y) and 1"),
         ("int() | str()", "str(y) if y"),
+        ("str(_)", "'a'"),
         ("class Foo()", "class Foo(a=1)"),
         ("Foo(*_)", "Foo(1, a=2)"),
         ("Foo(y, a=_)", "Foo(1, a=2)"),
@@ -3817,6 +3818,9 @@ line 6''')
         ("y `f` 1", "y `f` 1"),
         ("f'{a}'", "f'{a}'"),
         ("1", "1.0"),
+        ("int()", "1"),
+        ("str(a=1)", "'a'"),
+        ("str()", "f'{a}'"),
     ):
         assert parse_with_state(f"match x:\n    case {case_1}:\n        pass\n    case {case_2}:\n        pass"), (case_1, case_2)
     assert_raises(=> parse_with_state("case def f:\n    case(_, {}, x) = x\n    case(y, {'a': z}, x) = (y, z, x)"), CoconutStyleError, err_has="this case never runs, since the one on line 2 matches everything that it does ('{}' matches any dict; use '{**{}}' to match an empty one)")
@@ -12162,6 +12166,17 @@ def test_reused_iterators() -> bool:
         ("items = enumerate(xs)\nfor i, x in items:\n    if x:\n        next(items)", 1, 4, 2),
         ("items = reversed(xs)\nfor x in items:\n    if x:\n        for y in items:\n            f(y)\n        break", 1, 4, 2),
         ("items = enumerate(xs)\nfor i, x in items:\n    for (i, x) in items:\n        if x:\n            break", 1, 3, 2),
+        # functions from itertools, etc.
+        ("items = map(f, xs)\nfrom itertools import islice\nx = list(islice(items, 2))\nf(list(islice(items, 2)), x)", 1, 4, 3),
+        ("items = map(f, xs)\nimport itertools as it\nx = list(it.islice(items, 2))\nfor y in items: f(x, y)", 1, 4, 3),
+        ("items = map(f, xs)\nimport itertools\nx = list(itertools.takewhile(bool, items))\nf(x, next(items))", 1, 4, 3),
+        ("items = map(f, xs)\nx = next(items)\nfrom itertools import chain\nf(*chain([x], items))", 1, 4, 2),
+        ("items = map(f, xs)\nx = next(items)\nf(reduce((+), items, x))", 1, 3, 2),
+        ("items = map(f, xs)\nx = next(items)\nfor y, z in zip(ys, items): f(x, y, z)", 1, 3, 2),
+        ("items = map(f, xs)\nx = next(items)\nf(x).writerows(items)", 1, 3, 2),
+        ("items = map(f, xs)\nx = next(items)\nf(x).executemany(ys, items)", 1, 3, 2),
+        # (something that's only sometimes an iterator)
+        ("zs = iter(xs); zs = list(zs); items = map(f, zs)\nx = next(items)\nf(x, *items)", 1, 3, 2),
     ):
         for start in ("xs = ys = [1]\nf = print\n", "def func(xs, ys, f):\n"):
             indent = "    " if start.startswith("def") else ""
@@ -12206,12 +12221,192 @@ def test_reused_iterators() -> bool:
         "def g(x):\n    items = enumerate(xs)\n    if x: return next(items)\n    return list(items)",
         "def g(x):\n    items = enumerate(xs)\n    if x:\n        f(next(items))\n        return 1\n    return list(items)",
         "\\enumerate = f\nitems = enumerate(xs)\nf(next(items), *items)",
+        # (Coconut's own takewhile and dropwhile are for this)
+        "items = map(f, xs)\nf(takewhile(bool, items), dropwhile(bool, items))",
+        "from itertools import islice\nitems = map(f, xs)\nf(*islice(items, 2))",
+        "from itertools import islice\nfor y in ys:\n    items = map(f, xs)\n    f(*islice(items, 2))",
+        "from itertools import islice\nitems = map(f, xs)\nfor y in ys:\n    f(*islice(items, 2))\n    break",
+        "items = map(f, xs)\nfor y in ys:\n    for x in items:\n        if x: break\n    break",
+        "def g():\n    items = map(f, xs)\n    for y in ys:\n        for x in items:\n            if x: break\n        return y",
+        "items = map(f, xs)\nfor y in ys:\n    for x in items: f(x)",
+        "items = map(f, xs)\nx = next(items)\nf(x, map(items, ys))",
+        # names that are only set to iterators
+        "def g(path):\n    with open(path) as file:\n        items = map(f, file)\n        return next(items), list(items)",
+        "def g(path):\n    with path.open() as file, open(path) as other_file:\n        items = zip(file, other_file)\n        return next(items), list(items)",
+        "ys_iter = iter(ys)\nitems = map(f, ys_iter)\nf(next(items), *items)",
+        "items = zip(xs, ys)\nf(*zip(items, ys), *zip(ys, items), *zip(*[ys] * 2))",
+        "items = list(map(f, xs))\nf(*zip(items, items), *zip(*[items] * 2))",
+        "items = map(f, xs)\n\\zip = f\nf(zip(items, items))",
+        # next of what reversed gives for a range
+        "items = iter(reversed(range(5)))\nf(next(items), next(items), next(iter(reversed(range(5)))))",
+        "items = reversed([1, 2])\nf(next(items), next(items), next(reversed(xs)))",
+        "items = reversed(range(5))\nf(*items, *items)",
+        "\\range = f\nitems = reversed(range(5))\nf(next(items), next(reversed(range(5))))",
     ):
         for strict in (False, True):
             setup(target="sys", strict=strict)
             with collect_warnings(strict_errors=True) as collected:
                 parse("xs = ys = [1]\nf = print\n" + code + "\n", "file")
             assert not collected, (code, collected)
+    # what happens again every time that a loop does, and other things that Python's versions do differently
+    for code, ln, message in (
+        (
+            "from itertools import islice\nitems = map(f, xs)\nwhile chunk := list(islice(items, 2)):\n    f(chunk)",
+            2, "'items' starts from its first item again every time that some of its items are taken on line 3, since Coconut's 'map' can be iterated over again",
+        ),
+        (
+            "from itertools import islice\nitems = map(f, xs)\nchunks = [list(islice(items, 2)) for _ in range(2)]",
+            2, "'items' starts from its first item again every time that some of its items are taken on line 3, since",
+        ),
+        (
+            "import itertools\nitems = zip(xs, ys)\nwhile True:\n    chunk = tuple(itertools.islice(items, 2))\n    if not chunk:\n        break\n    f(chunk)",
+            2, "'items' starts from its first item again every time that some of its items are taken on line 4 in the loop on line 3, since",
+        ),
+        (
+            "items = enumerate(xs)\nfor y in ys:\n    for i, x in items:\n        if x == y:\n            break",
+            1, "'items' starts from its first item again every time that the for loop on line 3, which has a 'break', starts in the loop on line 2, since",
+        ),
+        ("items = map(f, xs)\nf(\n    *zip(items, items))", 1, "zipping 'items' with itself on line 2 puts each item together with itself, since Coconut's 'map' can be"),
+        ("items = enumerate(xs)\nfor x, y, z in zip(*[items] * 3, strict=True): f(x, y, z)", 1, "zipping 'items' with itself on line 2 puts"),
+        ("items = enumerate(xs)\nfor x, y in zip(*(items,) * 2): f(x, y)", 1, "zipping 'items' with itself on line 2 puts"),
+        ("items = reversed(range(5))\nf(next(items))", 1, "'next' raises a TypeError for 'items' on line 2, since Coconut's 'reversed' gives another range for a range"),
+        ("f(1)\nf(next(reversed(range(5))))", 2, "'next' raises a TypeError for this, since Coconut's 'reversed' gives another range for a range"),
+    ):
+        for strict in (False, True):
+            setup(target="3.8", strict=strict)
+            with collect_warnings(strict_errors=True) as collected:
+                parse("xs = ys = [1]\nf = print\n" + code + "\n", "file")
+            assert len(collected) == 1 and collected[0].line + 1 == ln + 2, (code, collected)
+            assert re.sub(r"(?<=line )\d+", m => str(int(m.group(0)) - 2), collected[0].bare_message).startswith(message), collected[0].bare_message
+            assert collected[0].suggestion is not None, code
+            lines = code.split("\n")
+            for fixed in (code.replace(*collected[0].suggestion, 1), "\n".join(lines[:ln - 1] + [lines[ln - 1] + "  # NOQA"] + lines[ln:])):
+                with collect_warnings(strict_errors=True) as collected_fixed:
+                    parse("xs = ys = [1]\nf = print\n" + fixed + "\n", "file")
+                assert not collected_fixed, (fixed, collected_fixed)
+    assert_raises(=> next(reversed(range(5))), TypeError)  # NOQA  # type: ignore
+    # __all__ with Coconut's built-ins in it
+    for code in (
+        "__all__ = [name for name in dir() if not name.startswith('_')]",
+        "__all__ = [n for n in globals() if n[:1] != '_']",
+        "__all__ = tuple(n for n in sorted(vars().keys()) if n[0] != '_')",
+        "__all__ = ['x']\n__all__ += [n for n in dir()]",
+    ):
+        for strict in (False, True):
+            setup(target="sys", strict=strict)
+            with collect_warnings(strict_errors=True) as collected:
+                parse("x = 1\n" + code + "\n", "file")
+            assert len(collected) == 1 and "puts all of Coconut's built-ins in __all__" in collected[0].bare_message, (code, collected)
+            with collect_warnings(strict_errors=True) as collected:
+                parse("x = 1\n" + code + "  # NOQA\n", "file")
+            assert not collected, (code, collected)
+    for code in (
+        "__all__ = [n for n in dir() if n.startswith('test_')]",
+        "__all__ = [n for n in dir() if n.isupper() and n not in ('TYPE_CHECKING',)]",
+        "before = set(dir())\n__all__ = [n for n in dir() if n not in before]",
+        "names = [n for n in dir() if not n.startswith('_')]",
+        "class A:\n    __all__ = [n for n in dir() if not n.startswith('_')]",
+    ):
+        setup(target="sys", strict=True)
+        with collect_warnings(strict_errors=True) as collected:
+            parse(code + "\n", "file")
+        assert not collected, (code, collected)
+    setup()
+    return True
+
+
+def test_non_sequences_taken() -> bool:
+    """Test the warnings about sequence patterns that match strings or other iterables that a later case is for, which Python's don't."""
+    import warnings
+    # (the pattern of the first case, that of the second one, what the first one takes, and something that only the second one matches in
+    #  Python, but the first one does in Coconut)
+    for first, second, what, value in (
+        ("[x, y]", "str()", "strings", "ab"),
+        ("[x, y]", "str(z)", "strings", "ab"),
+        ("(x, str(y))", "str() as z", "strings", "ab"),
+        ("[x, *y]", "str()", "strings", "a"),
+        ("[x] + y", "str()", "strings", "a"),
+        ("[*_, 'a' | 'b']", "str()", "strings", "cb"),
+        ("[]", "''", "strings", ""),
+        ("[]", "str()", "strings", ""),
+        ("[x, y]", "'ab'", "strings", "ab"),
+        ("['a', *_]", "'ab'", "strings", "ab"),
+        ("[*_, 'b']", "'ab'", "strings", "ab"),
+        ("[*_]", "'a' + z", "strings", "ab"),
+        ("[[x], *_]", "str()", "strings", "ab"),
+        ("[int(x), 98]", "bytes()", "strings", b"ab"),
+        ("1 | [_, _]", "None | str()", "strings", "ab"),
+        ("[x, *_]", "{'a': y}", "dicts", {"a": 1}),
+        ("[*x]", "{}", "dicts", {"a": 1}),
+        ("x, y", "{'a': z}", "dicts", {"a": 1, "b": 2}),
+        ("x,", "{'a': z, **{}}", "dicts", {"a": 1}),
+        ("(x, *y)", "dict()", "dicts", {"a": 1}),
+        ("x, y", "set()", "sets", {1, 2}),
+        ("[*_]", "frozenset() | set()", "sets", {1, 2}),
+        ("[*_]", "map() | filter()", "iterables", map(bool, [1])),
+        # inside of other patterns
+        ("{'k': [x, *_]}", "{'k': str()}", "strings", {"k": "ab"}),
+        ("('k', [x, y])", "('k', 'ab')", "strings", ("k", "ab")),
+        ("(_, [*_])", "('k', {'a': 1})", "dicts", ("k", {"a": 1})),
+    ):
+        code = f"def f(value):\n    match value:\n        case {first}: return 1\n        case {second}: return 2\n"
+        for strict in (False, True):
+            setup(target="sys", strict=strict)
+            for case_code in (code, f"def f(value) = match value:\n\n    case {first} = 1\n    case {second} = 2\n", f"case def f:\n\n    case({first}) = 1\n    case({second}) = 2\n"):
+                if case_code.startswith("case") and re.match(r"x,|\[int", first):
+                    continue
+                with collect_warnings(strict_errors=True) as collected:
+                    parse(case_code, "file")
+                message = f"the case on line 3 takes {what} that this one matches, since, until Coconut v4, sequence patterns"
+                assert len(collected) == 1 and collected[0].bare_message.startswith(message) and collected[0].line + 1 == 4, (case_code, collected)
+                assert ("match strings too" in collected[0].bare_message) == (what == "strings"), collected
+                with collect_warnings(strict_errors=True) as collected:
+                    parse(case_code.rstrip("\n") + "  # NOQA\n", "file")
+                assert not collected, (case_code, collected)
+        setup()
+        with collect_warnings() as collected:
+            func_vars: dict = {}
+            coconut_exec(code, func_vars)
+            assert len(collected) == 1, (code, collected)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            assert func_vars["f"](value) == 1, (code, value)
+    # but not when none of what the second one matches is something that the first one does only in Coconut, or might not be
+    for first, second in (
+        ("[x, y]", "'quit'"),
+        ("[x, y]", "'' | 'a' | f'{z}' | 1"),
+        ("[x, y]", "'a' + z + 'b'"),
+        ("['add', x]", "str()"),
+        ("[int(x), y]", "str()"),
+        ("[str(x), y]", "bytes()"),
+        ("[Point(), y]", "str()"),
+        ("[{'a': x}, y]", "str()"),
+        ("['b', *x]", "'ab'"),
+        ("[*x, 'a']", "'ab'"),
+        ("[x, y]", "{'a': x, 'b': y}"),
+        ("[x] + y", "{'a': x}"),
+        ("[x, y]", "dict() | set() | Point()"),
+        ("x, y", "{'a': z, **{}}"),
+        ("x, 1", "{'a': z}"),
+        ("[*_]", "list() | tuple() | range() | int() | None"),
+        ("(| x, *y |)", "str()"),
+        ("[x] :: y", "{}"),
+        ("[x, y] if x", "str()"),
+        ("[x, y]", "str() if x"),
+        ("[x, x]", "str(real=5)"),
+        ("str() | [_, _]", "bytes(real=1)"),
+        ("('k', [x, y])", "('l', 'ab')"),
+        ("('k', [x, y])", "(k, 'abc')"),
+        ("{'k': [x, y]}", "{'l': str()}"),
+    ):
+        setup(target="sys", strict=True)
+        with collect_warnings(strict_errors=True) as collected:
+            parse(f"def f(value, x, y, z, k, Point):\n    match value:\n        case {first}: return 1\n        case {second}: return 2\n", "file")
+        assert not collected, (first, second, collected)
+    # (what the first case handles never gets to the others)
+    with collect_warnings(strict_errors=True) as collected:
+        parse("def f(value):\n    match value:\n        case str(): return 1\n        case [x, y]: return 2\n        case 'ab': return 3\n", "file")
+    assert len(collected) == 1 and "this case never runs, since the one on line 3" in collected[0].bare_message, collected
     setup()
     return True
 
@@ -16521,6 +16716,7 @@ def test_extras() -> bool:
     assert test_warnings_in_long_statement() is True
     assert test_match_iterators() is True
     assert test_reused_iterators() is True
+    assert test_non_sequences_taken() is True
     assert test_interpreter_input() is True
     assert test_interpreter_warnings() is True
     assert test_parse_in_threads() is True
