@@ -12278,9 +12278,10 @@ def test_reused_iterators() -> bool:
                 parse("xs = ys = [1]\nf = print\n" + code + "\n", "file")
             assert len(collected) == 1 and collected[0].line + 1 == ln + 2, (code, collected)
             assert re.sub(r"(?<=line )\d+", m => str(int(m.group(0)) - 2), collected[0].bare_message).startswith(message), collected[0].bare_message
-            assert collected[0].suggestion is not None, code
+            suggestion = collected[0].suggestion
+            assert suggestion is not None, code
             lines = code.split("\n")
-            for fixed in (code.replace(*collected[0].suggestion, 1), "\n".join(lines[:ln - 1] + [lines[ln - 1] + "  # NOQA"] + lines[ln:])):
+            for fixed in (code.replace(suggestion[0], suggestion[1], 1), "\n".join(lines[:ln - 1] + [lines[ln - 1] + "  # NOQA"] + lines[ln:])):
                 with collect_warnings(strict_errors=True) as collected_fixed:
                     parse("xs = ys = [1]\nf = print\n" + fixed + "\n", "file")
                 assert not collected_fixed, (fixed, collected_fixed)
@@ -12370,7 +12371,8 @@ def test_non_sequences_taken() -> bool:
             assert len(collected) == 1, (code, collected)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            assert func_vars["f"](value) == 1, (code, value)
+            # (what's in a byte string is another one on Python 2)
+            assert func_vars["f"](value) == (2 if PY2 and first == "[int(x), 98]" else 1), (code, value)
     # but not when none of what the second one matches is something that the first one does only in Coconut, or might not be
     for first, second in (
         ("[x, y]", "'quit'"),
