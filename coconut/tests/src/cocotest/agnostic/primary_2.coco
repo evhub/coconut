@@ -1820,7 +1820,7 @@ def consistent_iterators_test() -> bool:
         ("multi_enumerate", multi_enumerate), ("cartesian_product", cartesian_product$([1])),
     ]):
         assert_raises(=> maker(none), TypeError, err_has=name + ": 'NoneType' object is not iterable")
-        assert_raises(=> maker(NotImplementedError()), TypeError)
+        assert_raises(=> maker(object()), TypeError)
         # (what can only be indexed into, as Python allows, is iterable too)
         class Indexable:
             def __getitem__(self, i) = ("ab", "cd")[i]
