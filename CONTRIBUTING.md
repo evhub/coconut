@@ -212,7 +212,7 @@ Pitfalls:
 - **The current directory comes first on `sys.path`.** `python -m coconut` run from the root of another Coconut checkout uses that checkout's `coconut` package, whatever `PYTHONPATH` says.
 - **Don't compile different `--target`s into one directory.** In package mode, every compile rewrites the `__coconut__.py` header in its destination directory, and compiled code depends on the internals of its header, so the last compile breaks any files compiled there earlier with another target.
 - **Don't point pytest at `coconut/tests` while `coconut/tests/dest` exists.** The compiled suite contains files such as `py314_test.py` that match pytest's `*_test.py` pattern, so collection fails with syntax errors. Pass the test file paths, or run `make clean` first (`make test-all` does).
-- **The gates check the interpreter, not what's installed.** For example, the MyPy tests exist on every non-Windows CPython 3.10+, whether or not MyPy is installed. Install `.[tests]` (whose contents follow the same conditions) with the Python you're testing.
+- **The gates check the interpreter, not what's installed.** For example, the MyPy tests exist on every CPython 3.10+, whether or not MyPy is installed. Install `.[tests]` (whose contents follow the same conditions) with the Python you're testing.
 - **Caching.** Without `--force`, Coconut skips files whose source and compiler options haven't changed. That's why the `*-tests` targets miss compiler changes. The parsing cache in `__coconut_cache__` is used unless you pass `--no-cache`, even with `--force`, and `make clean` deletes it. That cache is only thrown away when the Coconut or pyparsing version changes or, on development builds, when the grammar's elements change, not when a handler does. So when you try out a compiler change by hand, pass `--force --no-cache` (as `make test` does). `--pyright` also has a cache, in `$COCONUT_HOME/.coconut_pyright_cache` (see `coconut/command/pyright_cache.py`), which either flag skips.
 - **`make test-all` touches the network and your environment.** `TestExternal` clones projects from GitHub, and on CPython 3.10+ `test_prelude` runs coconut-prelude's `make base-install`, which `pip install`s pytest and coconut-prelude into the active environment. Only run it in a virtual environment.
 - `constants_test.py::test_imports` needs a complete standard library (e.g. `tkinter` and `dbm.gnu` on CPython), so it fails on minimal Python builds.
@@ -225,7 +225,7 @@ These are the conditions that decide which tests run, with the flag definitions 
 
 | Condition | Tests | How to enable | Run by CI? |
 | --- | --- | --- | --- |
-| `COCONUT_TEST_ALL` (on by default except on Windows) | `test_strict_keep_lines`, `test_and`, `test_run_arg`, `test_run_dir`, `test_any_of` (CPython only), `test_jobs_zero` and `test_incremental` (not PyPy), and all of `TestExternal` | `COCONUT_TEST_ALL=TRUE` (or `FALSE` to skip them) | Yes |
+| `COCONUT_TEST_ALL` (on by default) | `test_strict_keep_lines`, `test_and`, `test_run_arg`, `test_run_dir`, `test_any_of` (CPython only), `test_jobs_zero` and `test_incremental` (not PyPy), and all of `TestExternal` | `COCONUT_TEST_ALL=TRUE` (or `FALSE` to skip them) | Yes |
 | Python 3.5+ | `test_no_wrap` (`test_standalone` runs everywhere) | `make test-all`, or `make test-no-wrap` | Every job except Python 2.7 and PyPy 2.7 |
 | Python 3.12+ | `TestExternal.test_bbopt` (compile only, with `COCONUT_TEST_ALL`) | Python 3.12+ | CPython 3.12 to 3.15 |
 | CPython 3.10+ | `TestExternal.test_pyprover` (with `COCONUT_TEST_ALL`), which compiles [pyprover](https://github.com/evhub/pyprover) with `--strict` and runs its tests | CPython 3.10+ | CPython 3.10 to 3.15 |
@@ -234,14 +234,14 @@ These are the conditions that decide which tests run, with the flag definitions 
 | Python 3.5, 3.6, 3.8, 3.11, or 3.14+ | The matching `target_<N>` folder, plus `specific.coco` tests gated on the version. `make test` compiles every folder but only runs those the current Python supports. `target_314` is only MyPy-checked on 3.14+, and `target_2` never is. `test_zipapp` needs 3.5+, and `test_tutorial` needs 3.7+. | The newest Python, plus older ones | 2.7 and 3.7 to 3.15 |
 | `always_sys_versions` (the newest Python 2 and the two newest Python 3 versions: currently 2.7, 3.14, and 3.15) | `test_always_sys` (every folder compiled with `--target sys`) | One of those versions | Yes |
 | Python at least the oldest version the PSF still supports (currently 3.11; set by the dates in `py_vers_with_eols`) | `test_simple_psf` | 3.11+ | 3.11+, including PyPy 3.11 |
-| `MYPY` and `PYRIGHT`: CPython 3.10+, not on Windows | The MyPy and Pyright snippet tests in `TestShell` (`test_*_mypy_snip`, `test_mypy_source_lines`, `test_exhaustiveness`, `test_addpattern_redefinition`, `test_pyright`), `test_mypy_sys` and `test_pyright_sys` (the whole suite type checked with each), and running coconut-prelude's tests in `test_prelude`. The `tests` extra only installs MyPy and Pyright when these hold. | CPython 3.10+ on Linux or macOS | CPython 3.10 to 3.15 |
+| `MYPY` and `PYRIGHT`: CPython 3.10+ | The MyPy and Pyright snippet tests in `TestShell` (`test_*_mypy_snip`, `test_mypy_source_lines`, `test_exhaustiveness`, `test_addpattern_redefinition`, `test_pyright`), `test_mypy_sys` and `test_pyright_sys` (the whole suite type checked with each), and running coconut-prelude's tests in `test_prelude`. The `tests` extra only installs MyPy and Pyright when these hold. | CPython 3.10+ | CPython 3.10 to 3.15 |
 | `LSP`: Python 3.9+ | `test_lsp`. `lsp_test.py` skips itself below 3.8. Some of its checks also need `pyflakes`, `pyright`, or `mypy` installed. | 3.9+ with `.[tests]` | `lsp_test.py`: 3.8+; `test_lsp`: 3.9+ |
 | `IPY`: 3.6+, but not 3.7, not PyPy below 3.11, and not PyPy on Windows | `test_ipython_extension`, `test_kernel_run_cell_kwargs`, `test_kernel_installation`, `test_jupyter_console` (not on Windows or PyPy), and the kernel tests in `extras.coco` | CPython 3.8+ | CPython 3.8 to 3.15, PyPy 3.11 |
-| `XONSH`: 3.5 or 3.8+, excluding PyPy 3.9+, and not on Windows | `test_xontrib` | CPython 3.8+ on Linux or macOS | CPython 3.8 to 3.15 |
+| `XONSH`: 3.5 or 3.8+, excluding PyPy 3.9+ | `test_xontrib` (not on Windows) and `test_xontrib_scripts` | CPython 3.8+ | CPython 3.8 to 3.15 |
 | `NUMPY`: CPython 2.7 or 3.4+ | The numpy tests in `extras.coco`, plus pandas (3.6+) and xarray (3.10+) | CPython | CPython |
 | `CPYTHON` or `PYPY` | cPyparsing is only installed on CPython, so PyPy uses pure-Python `pyparsing` and never uses incremental parsing or the parse cache. PyPy also compiles with `--jobs 2` and takes different branches in the `.coco` tests. | PyPy 2 and 3 | Yes |
 | Free-threaded Python with the GIL disabled | `thread_safety_test.coco` runs everywhere, but only runs its threads truly in parallel here. CI also checks that importing the compiler (and so cPyparsing) doesn't turn the GIL back on. | A free-threaded build, e.g. `python3.14t` | Yes: the free-threaded jobs run `make test-univ` on 3.14t and 3.15t |
-| `WINDOWS` | Turns off `COCONUT_TEST_ALL` (by default), `MYPY`, `test_xontrib`, `test_jupyter_console`, `test_import_hook_preserves_stdin`, and `test_watch` | Windows | **No**: `.appveyor.yml` still exists, but AppVeyor hasn't run a build since March 2024 |
+| `WINDOWS` | Turns off the tests of what Windows doesn't have: the ones that need a pseudo-terminal (`test_xontrib`, `test_jupyter_console`, and the tests of the interactive interpreter that use `spawn_interpreter`), `fork` or signals (`test_kill_children`), or Unix permissions (`test_unwritable_cache`). `test_output_encoding` and `test_windows_command_line` check some of what's different on Windows on every platform. | Windows, or [Wine](https://www.winehq.org/) with Python for Windows, which finds most of what's different (but can't make symlinks) | The `windows-latest` job |
 | `coverage` installed with its C tracer (`coverage.tracer.CTracer` importable, which needs CPython) | `test_coverage_plugin` (`coverage.py` only supports plugins with its C tracer) | `.[tests]` on CPython 3.11+ | CPython 3.11 to 3.15 |
 | `debugpy` importable on CPython | The `debugpy` tests in `debugger_test.py` (the rest of it runs everywhere) | `.[tests]` on CPython 3.8+, since `ipykernel` requires `debugpy` | CPython 3.8 to 3.15 |
 | `markdown_it` importable | The interactive tutorial part of `test_tutorial` (otherwise silently skipped) | `pip install markdown-it-py` (included in `.[docs]` and `.[dev]`) | **No**: `.[tests]` doesn't include it |
@@ -287,22 +287,22 @@ To run versions in parallel, give each one its own worktree and `COCONUT_HOME`. 
 
 #### Full Test Checklist
 
-CI covers every Python version on Linux, so passing CI covers everything above except the rows marked **No**. Before a release, or after a change that could affect one of those configurations, also run:
+CI covers every Python version on Linux (and one on Windows and macOS), so passing CI covers everything above except the rows marked **No**. Before a release, or after a change that could affect one of those configurations, also run:
 
 1. `make test-all` on CI, or locally on Python 3.11 *and* the newest Python, and on PyPy and Python 2.7 if you touched compatibility code. This covers both sides of the version gates above.
 2. `make test-mypy`, `make test-easter-eggs`, `make test-purepy`, `make test-minify`, and `make test-no-wrap`.
 3. `pytest --strict-markers -s "coconut/tests/main_test.py::TestShell::test_tutorial"` with `markdown-it-py` installed.
 4. Set `test_computation_graph_pickling = True` in `coconut/constants.py`, run `make test`, and set it back.
-5. On Windows, if your change could behave differently there, since CI doesn't cover it.
+5. On Windows with a Python version other than the one that CI uses there, if your change could behave differently there.
 
 ### What CI Covers
 
-- **`.github/workflows/run-tests.yml`** runs on every push to `evhub/coconut` (it has no `pull_request` trigger, so for a pull request from a fork, enable Actions on your fork to run it there). Superseded runs on the same branch are cancelled. It runs on Linux with CPython 2.7 and 3.7 to 3.15 and PyPy 2.7, 3.9, 3.10, and 3.11. Each job runs `make install` (`pip install -e .[tests]`), `make test-all` with the default environment (so `COCONUT_TEST_ALL` is on), and `make build`. On `master` and `develop`, it then uploads to PyPI ("Publish to PyPI", `continue-on-error`). Jobs time out after 210 minutes (a normal run takes from 45 minutes to over 2 hours, PyPy being the slowest). The same workflow has more jobs: free-threaded Python 3.14t and 3.15t (`make test-univ`), Pyodide (`make test-pyodide`), and GraalPy (`make test-graalpy`).
+- **`.github/workflows/run-tests.yml`** runs on every push to `evhub/coconut` (it has no `pull_request` trigger, so for a pull request from a fork, enable Actions on your fork to run it there). Superseded runs on the same branch are cancelled. It runs on Linux with CPython 2.7 and 3.7 to 3.15 and PyPy 2.7, 3.9, 3.10, and 3.11. Each job runs `make install` (`pip install -e .[tests]`), `make test-all` with the default environment (so `COCONUT_TEST_ALL` is on), and `make build`. On `master` and `develop`, it then uploads to PyPI ("Publish to PyPI", `continue-on-error`). Jobs time out after 210 minutes (a normal run takes from 45 minutes to over 2 hours, PyPy being the slowest). The same workflow has more jobs: free-threaded Python 3.14t and 3.15t (`make test-univ`), Pyodide (`make test-pyodide`), and GraalPy (`make test-graalpy`). The `windows-latest` and `macos-latest` jobs run what `make test-all` does with Python 3.13, but as separate steps that each run even if one before them failed, and without publishing anything.
 - **`.github/workflows/release.yml`** creates the `vX.Y.Z` tag and GitHub release when `master` gets a release version that isn't tagged yet (see [Release Process](#release-process)).
 - **`.github/workflows/website.yml`** builds the website from `website/` and publishes it to the `gh-pages` branch (which GitHub Pages serves at coconut-lang.org) on each push to `master`, or by hand.
 - **`.github/workflows/codeql-analysis.yml`** runs CodeQL on pushes and pull requests to `master` and `gh-pages`, and weekly.
 - **`.github/workflows/claude.yml`** and **`claude-code-review.yml`** run Claude Code on `@claude` mentions and review pull requests.
-- **`.appveyor.yml`** would run `make test-all` on Windows (Python 2.6, 2.7, 3.5, 3.9, 3.10, and 3.11), but the AppVeyor project hasn't built since March 2024.
+- **`.appveyor.yml`** would run `make test-all` on Windows with older Pythons (2.6, 2.7, 3.5, 3.9, 3.10, and 3.11), but the AppVeyor project hasn't built since March 2024.
 - **readthedocs** builds the documentation from `.readthedocs.yaml` (Python 3.11, `.[docs]`).
 
 To read CI logs from the command line, use the GitHub API (`gh run view --log-failed` doesn't work until the whole run has finished):
@@ -315,7 +315,7 @@ gh api repos/evhub/coconut/actions/jobs/<job_id>/logs                 # a job's 
 
 A push to a branch cancels that branch's run in progress, so avoid pushing minor commits while you're waiting for a run. The compiled suite stops at its first failed `assert`, so after fixing one failure, check the job again for the next. Jobs for end-of-life Pythons occasionally fail while setting up Python (network timeouts, apt errors); re-run those rather than changing code.
 
-CI doesn't catch: anything Windows- or macOS-specific; Python 2.6 and 3.2 to 3.6, which are supported targets but have no CI interpreter; the configurations marked **No** above; and anything that only shows up with a dirty `__coconut_cache__` or `coconut/tests/dest`, since CI always starts clean.
+CI doesn't catch: anything specific to Windows or macOS on a Python other than 3.13; Python 2.6 and 3.2 to 3.6, which are supported targets but have no CI interpreter; the configurations marked **No** above; and anything that only shows up with a dirty `__coconut_cache__` or `coconut/tests/dest`, since CI always starts clean.
 
 ## Release Process
 
