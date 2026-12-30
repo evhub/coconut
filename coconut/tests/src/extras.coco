@@ -710,6 +710,8 @@ duplicate data field 'x' (line 1)
         # (operators from other languages say what to use instead)
         ("x = xs <$ 2", "use 'fmap' and 'const' instead of '<$' (as in 'xs |> fmap$(const(x))')"),
         ("x = xs !! 2", "unknown operator '!!' (to get an item, use 'xs[n]', or 'xs$[n]' for any iterable)"),
+        ("from syntax import *\nx = f @@ y", "unknown operator '@@' (did you mean '@='? if it's a custom operator, import it with 'from syntax import operator @@', as 'import *' doesn't) (line 2)"),
+        ("from syntax import f\nx = f @@ y", "unknown operator '@@' (did you mean '@='?) (line 2)"),
         ("x = a <=> b", "unknown operator '<=>' (to compare two values, use '<', '==', or '>')"),
         ("h = f >=> g", "unknown operator '>=>' (to compose functions, use '..>', as in 'f ..> g', or '..?>' if 'f' can return None)"),
         ("h = f <=< g", "unknown operator '<=<' (to compose functions, use '<..', as in 'g <.. f', or '<?..' if 'f' can return None)"),
@@ -1256,6 +1258,20 @@ duplicate data field 'x' (line 1)
         ("match x:\n    case ==start + rest:\n        pass", "a '==' pattern can't be joined to others with '+' (to match a string that starts with the value of 'start', use a guard, as in 'case s if s.startswith(start)') (line 2)"),
         ("def f(rest + (==end)) = rest", "a '==' pattern can't be joined to others with '+' (to match a string that ends with the value of 'end', use a guard, as in 'def f(s if s.endswith(end))')"),
         ("match x :: rest in xs:\n    print(x)", "use '[x] :: rest') (line 1)"),
+        ("x = reduce(|, [1], 2)", "an operator function needs its own parentheses ('(|)')"),
+        ("x = [1] |> reduce$(|, ?, 0)", "an operator function needs its own parentheses ('(|)')"),
+        ("x = p |> (.x := 2)", "an update section uses '=', not ':=' (as in '(.x = 1)')"),
+        ("x = p |> (.x.y[0]: 2)", "an update section uses '=', not ':' (as in '(.x = 1)')"),
+        ("x = match y:\n    case 1 = z\nwhere\n    z = 1", "expected ':' and then an indented block after 'where' (as in 'where:' followed by 'y = 1') (line 3)"),
+        ("match x:\n    case ('<=' | '>=') + rest:\n        pass", "one side of '+' in a pattern has to be a string or a sequence in brackets, rather than several alternatives in parentheses (give each alternative its own '+', as in '\"a\" + rest | \"b\" + rest') (line 2)"),
+        ("x = match y:\n    case ('a' | 'b') + rest =\n        1", "rather than several alternatives in parentheses (give each alternative its own '+'"),
+        ("x = match y:\n    case z :: rest =\n        1", "the patterns on both sides of '::' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[z] :: rest') (line 2)"),
+        ("def f(rest + ('a' or 'b')) = rest", "rather than several alternatives in parentheses (give each alternative its own '+'"),
+        ("z = match x:\n    case ['a', ('b' | 'c') + rest] = rest", "rather than several alternatives in parentheses (give each alternative its own '+'"),
+        ("([_, x] | [x]) :: rest = xs", "one side of '::' in a pattern has to be a sequence in brackets, rather than several alternatives in parentheses (give each alternative its own '::', as in '[x] :: rest | [_, x] :: rest')"),
+        ("match x:\n    case (('a' | 'b') as op) + rest:\n        pass", "one side of '+' in a pattern has to be a string or a sequence in brackets, without an 'as' (to give a name to the whole pattern, put the 'as' at the end, as in '\"a\" + rest as whole') (line 2)"),
+        ("match x:\n    case [x] as h + rest:\n        pass", "an 'as' in a pattern can't have a '+' after it (to give a name to the whole pattern, put the 'as' at the end, as in '[x] + rest as whole') (line 2)"),
+        ("match x:\n    case 'a' + str(rest):\n        pass", "only names, strings, and sequences in brackets can be next to a '+' in a pattern without parentheses around them (use '+ (str(rest))') (line 2)"),
         ("x :: rest = xs", "use '[x] :: rest')"),
         ("x = [a] + rest = xs", "only names, attributes, indexes, and tuples or lists of them can be chained in an assignment (to bind a name and destructure with a pattern at once, use an 'and' pattern, as in 'x and [a] + rest = ...') (line 1)"),
         ("y = x = {'a': a} = d", "use an 'and' pattern, as in 'x and [a] + rest = ...')"),
@@ -1423,6 +1439,9 @@ duplicate data field 'x' (line 1)
         ("y = f(x?, 1)", "None-coalescing '?' must have something after it"),
         ("y = x?  # a: b", "None-coalescing '?' must have something after it"),
         ("x = y ?: 0", "use '??' instead of '?:' (as in 'x ?? default', which is 'default' when 'x' is None, or 'x or default' for when 'x' is falsy)"),
+        # (likewise for a match statement with the cases of a match expression, whose 'where' is missing its ':')
+        ("def f(y) =\n    match y:\n        case 1 = z\n        case _ = 2\n    where\n        z = 1", "expected ':' and then an indented block after 'where' (as in 'where:' followed by 'y = 1') (line 5)"),
+        ("def f(y) =\n    match y:\n        case 1 = z\n    where z = 1\nx = 1", "expected ':' and then an indented block after 'where' (as in 'where:' followed by 'y = 1') (line 4)"),
     ):
         assert_raises(=> parse_with_state(bad_code), CoconutSyntaxError, err_has=expected_msg)
     # (these only parse in a type annotation)
@@ -2026,6 +2045,13 @@ duplicate data field 'x' (line 1)
         ("def f(x) =\n    z = x\n    match z:\n        case 0 = y\nwhere:\n    y = 1", 5),
     ):
         assert_raises(=> parse_with_state(where_code), CoconutParseError, err_has=f"{match_where_err} (line {where_ln})")
+    # (including where the match expression is inside of the block of the statement before the where)
+    for where_code, where_ln in (
+        ("def f(x):\n    if x:\n        return match x:\n            case 0 = y\n    where:\n        y = 1", 5),
+        ("def f(x):\n    try:\n        return match x:\n            case 0 = y\n    except ValueError:\n        return 2\n    where:\n        y = 1", 7),
+        ("if x:\n    z = match x:\n        case 0 = y\nwhere:\n    y = 1", 4),
+    ):
+        assert_raises(=> parse_with_state(where_code), CoconutParseError, err_has=match_where_err.replace("'match' (and", "'match', which is further in than this (and") + f" (line {where_ln})")
     # (and what goes before the where of a case still has to be its result)
     for case_where_code, case_where_err in (
         ("x = match z:\n    case 0 = return y where:\n        y = 1", "the result of a match expression's case doesn't need a 'return' (leave it off) (line 2)"),
@@ -2449,6 +2475,12 @@ def test_all_syntax_errors() -> bool:
         else:
             assert False, code
 
+    # (a match expression whose where is missing its ':' is still a match expression)
+    for where_block in ("\n        z = 1", " z = 1"):
+        check_errors(
+            "def f(y) =\n    match y:\n        case 1 = 2\n        case _ = z\n    where" + where_block + "\nx = 1 +",
+            [(5, "expected ':' and then an indented block after 'where'"), (6 + where_block.count("\n"), "expected an expression after '+'")],
+        )
     # (one that has everything in the code, since needing a newer target is another error)
     setup(line_numbers=False, target="3.14")
     # brackets and strings are looked at before anything else, so an error in them is what's raised
@@ -4402,6 +4434,27 @@ line 6''')
         "try:\n    abc\nfinally:\n    try: pass\n    except NameError: pass",
     ):
         assert_raises(=> parse(undefined_code, "block"), CoconutStyleError, err_has="found undefined name 'abc'")
+    # what only where blocks define, outside of the statements that they're for
+    for where_code, where_ln, use_ln in (
+        ("def f(x):\n    z = abc + x where:\n        abc = 1\n    return abc, z", 2, 4),
+        ("def f(x):\n    print(abc)\n    return abc + x where:\n        abc = 1", 3, 2),
+        ("def f(x):\n    z = match x:\n        case 1 = abc\n    where:\n        abc = 5\n    return abc, z", 4, 6),
+        ("def f(x):\n    z = x where:\n        for abc in x:\n            print(abc)\n    y = 1\n    return (=> abc), z, y", 2, 6),
+        ("z = y where:\n    y = abc where:\n        abc = 1\n    v = abc\n    print(v)", 2, 4),
+        ("x = abc where: abc = 1\nprint(x, abc)", 1, 2),
+        ("class A:\n    x = abc where:\n        import abc\n    y = abc", 2, 4),
+    ):
+        assert_raises(=> parse(where_code, "block"), CoconutStyleError, err_has=f"found undefined name 'abc' (what the 'where' block on line {where_ln} defines can only be used in the statement that it's for, so to use 'abc' in others too, define it before them instead) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line {use_ln})")
+    for where_code in (
+        "abc = 1\nx = abc where:\n    abc = 2\nprint(x, abc)",
+        "def f(x):\n    abc = abc + x where:\n        abc = 1\n    return abc",
+        "def f(x):\n    y = abc where:\n        abc = x\n    z = abc where:\n        abc = y\n        abc += 1\n    return y, z",
+        "def f(x):\n    global abc\n    y = abc where:\n        global abc\n        abc = x\n    return y, abc",
+        "def f(x) = match x:\n    case 0 = abc\n    case _ = [abc for _ in x]\nwhere:\n    abc = 1",
+        "case def f:\n    case(0) = abc where:\n        abc = 1\n    case(x) = abc + x where: abc = 2",
+        "def f(x):\n    y = g() where:\n        def g() = abc + x where:\n            abc = 1\n    try:\n        return abc\n    except NameError:\n        return y",
+    ):
+        assert parse(where_code, "block"), where_code
     # (a pattern that starts like a definition doesn't define a name)
     for undefined_code in (
         "data abc(1) = 1",
@@ -14684,6 +14737,15 @@ def test_typecheck_messages() -> bool:
         (
             """Argument 1 to "must_not_be_text_in_expr" has incompatible type "MatchedText[str]"; expected "MatchedText[object] | None"  [arg-type]""",
             string_pattern("str") + "  [arg-type]",
+        ),
+        # update sections
+        (
+            'Argument of type "Literal[2]" cannot be assigned to parameter "_coconut_new_value" of type "str" in function "__call__"\n  "Literal[2]" is not assignable to "str"',
+            'update gives something of type "str" a value of type "Literal[2]"\n  "Literal[2]" is not assignable to "str"',
+        ),
+        (
+            'Argument 1 to "__call__" of "_coconut_update_target_t" has\nincompatible type "int"; expected "str"  [arg-type]',
+            'update gives something of type "str" a value of type "int"  [arg-type]',
         ),
         # (anything else is left alone)
         ('Too many positional patterns for class "Point"; expected 2 but received 3', 'Too many positional patterns for class "Point"; expected 2 but received 3'),

@@ -161,6 +161,7 @@ from coconut.compiler.util import (
 from coconut.compiler.parse_errors import (
     misplaced_match_expr_else,
     match_expr_else_message,
+    match_expr_where_without_colon,
     match_expr_stmt_message,
     assign_def_return_message,
     case_block_missing_def,
@@ -467,7 +468,10 @@ def strip_in_parens_handle(tokens):
 
 
 # the compiled code of a (. matches <pattern>) section (see Compiler.matches_test_handle), whose group is its function
-matches_section_regex = lazy_regex(r"\(*(?:_coconut\.\w+\([^()]*\) if TYPE_CHECKING else )?(_coconut_matches(?:_section)?_[0-9]+)\)*\Z")
+matches_section_regex = lazy_regex(
+    r"\(*(?:_coconut\.\w+\([^()]*\) if TYPE_CHECKING else |not TYPE_CHECKING and \()?(_coconut_matches(?:_section)?_[0-9]+)"
+    r"(?:,\) or \(_coconut\.\w+\([^()]*\),\)\)\[0\])?\)*\Z"
+)
 
 
 def composed_func_code(func):
@@ -1290,6 +1294,9 @@ def match_stmt_equals_case_handle(original, loc, tokens):
     else_loc = misplaced_match_expr_else(original, loc)
     if else_loc is not None:
         raise CoconutDeferredSyntaxError(match_expr_else_message, else_loc, r"else\b")
+    where_error = match_expr_where_without_colon(original, loc)
+    if where_error is not None:
+        raise CoconutDeferredSyntaxError(where_error[0], where_error[1], r"where\b")
     raise CoconutDeferredSyntaxError(
         "'case <pattern> = <result>' is only for match expressions, where the match's value is used (as in"
         + " 'x = match ...:', 'return match ...:', or 'def f(...) = match ...:', or at the end of an assignment"
