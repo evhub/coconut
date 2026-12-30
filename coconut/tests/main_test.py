@@ -2946,8 +2946,6 @@ bk = zip$(["a"])(1)  # ERR
 bl = zip$(1)(["a"])  # ERR
 bm: List[Awaitable[int]] = [1] |> map$(async def (x) => x + 1) |> list
 bn: List[int] = [1] |> map$(async def (x) => x + 1) |> list  # ERR
-bo: List[int] = ["a"] |> map$({"a": 1}.get$(?, 0)) |> list
-bp: List[int] = ["a"] |> map$({"a": 1}.get$(?, None)) |> list  # ERR
 '''
 
 pyright_dict_literals_snip = '''

@@ -1263,8 +1263,6 @@ duplicate data field 'x' (line 1)
         ("x = p |> (.x := 2)", "an update section uses '=', not ':=' (as in '(.x = 1)')"),
         ("x = p |> (.x.y[0]: 2)", "an update section uses '=', not ':' (as in '(.x = 1)')"),
         ("x = match y:\n    case 1 = z\nwhere\n    z = 1", "expected ':' and then an indented block after 'where' (as in 'where:' followed by 'y = 1') (line 3)"),
-        ("def f(y) =\n    match y:\n        case 1 = z\n        case _ = 2\n    where\n        z = 1", "expected ':' and then an indented block after 'where' (as in 'where:' followed by 'y = 1') (line 5)"),
-        ("def f(y) =\n    match y:\n        case 1 = z\n    where z = 1\nx = 1", "expected ':' and then an indented block after 'where' (as in 'where:' followed by 'y = 1') (line 4)"),
         ("match x:\n    case ('<=' | '>=') + rest:\n        pass", "one side of '+' in a pattern has to be a string or a sequence in brackets, rather than several alternatives in parentheses (give each alternative its own '+', as in '\"a\" + rest | \"b\" + rest') (line 2)"),
         ("x = match y:\n    case ('a' | 'b') + rest =\n        1", "rather than several alternatives in parentheses (give each alternative its own '+'"),
         ("x = match y:\n    case z :: rest =\n        1", "the patterns on both sides of '::' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[z] :: rest') (line 2)"),
@@ -1441,6 +1439,9 @@ duplicate data field 'x' (line 1)
         ("y = f(x?, 1)", "None-coalescing '?' must have something after it"),
         ("y = x?  # a: b", "None-coalescing '?' must have something after it"),
         ("x = y ?: 0", "use '??' instead of '?:' (as in 'x ?? default', which is 'default' when 'x' is None, or 'x or default' for when 'x' is falsy)"),
+        # (likewise for a match statement with the cases of a match expression, whose 'where' is missing its ':')
+        ("def f(y) =\n    match y:\n        case 1 = z\n        case _ = 2\n    where\n        z = 1", "expected ':' and then an indented block after 'where' (as in 'where:' followed by 'y = 1') (line 5)"),
+        ("def f(y) =\n    match y:\n        case 1 = z\n    where z = 1\nx = 1", "expected ':' and then an indented block after 'where' (as in 'where:' followed by 'y = 1') (line 4)"),
     ):
         assert_raises(=> parse_with_state(bad_code), CoconutSyntaxError, err_has=expected_msg)
     # (these only parse in a type annotation)
