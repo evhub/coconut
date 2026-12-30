@@ -20,6 +20,8 @@ it came from, and that line of the Coconut source, e.g.:
     compiled from "/path/to/demo.coco", line 5:
       pairs |> starmap$(safe_div) |> list |> print
 
+Functions in the header of a compiled file, such as Coconut's built-ins, are left out, as Python's own built-ins are.
+
 Warnings issued by compiled Coconut code show where in the Coconut source they came from the same way.
 
 Importing coconut.api turns this on (see use_coconut_tracebacks).
@@ -37,6 +39,7 @@ import os
 import io
 import re
 import sys
+import dis
 import linecache
 import traceback
 import threading
@@ -64,9 +67,20 @@ keep_lines_comment_regex = re.compile(r"\s#(\d+): (.*?)\s*$")
 raise_match_error_regex = re.compile(r"\s*raise _coconut_(Function)?MatchError\(")
 
 # the comment that starts the compiled code (after the header) in compiled Coconut files
-compiled_code_section_regex = re.compile(r"^# Compiled Coconut: -+[ \t]*$", re.MULTILINE)
+#  (with another # at the start with --minify)
+compiled_code_section_regex = re.compile(r"^##? Compiled Coconut: -+[ \t]*$", re.MULTILINE)
 
-frame_line_regex = re.compile(r'^  File "(.*)", line (\d+)')
+# the name of the function in the header that makes the tail calls of a tail call optimized function (see _coconut_tco)
+tail_call_optimized_func_name = "tail_call_optimized_func"
+missing_tail_calls_note = "  [Functions that had already made a tail call aren't shown here; compile with --no-tco to show them]\n"
+
+# the name that a statement lambda is compiled to a function with
+lambda_name_regex = re.compile(r"\b_coconut_lambda_\d+\b")
+# what marks where in a line the error is, if colors have been removed from it with ansi_color_regex
+marker_line_regex = re.compile(r"\s*[~^][~^ ]*$")
+ansi_color_regex = re.compile(r"\x1b\[[\d;]*m")
+
+frame_line_regex = re.compile(r'^  File "(.*)", line (\d+)(?:, in (.*))?')
 
 source_indent = " " * 4
 
@@ -143,11 +157,21 @@ def get_compiled_file_source(filename, header_lines=None):
     return "" if is_compiled else None
 
 
+def get_header_end(filename):
+    """Get the last line of the given file that's part of the header that Coconut puts at the start of compiled files, or 0 if it doesn't
+    have one."""
+    if get_compiled_file_source(filename) is None:
+        return 0
+    lines = linecache.getlines(filename)
+    for ln, line in enumerate(lines, 1):
+        if compiled_code_section_regex.match(to_text(line)):
+            return ln - 1
+    return len(lines)
+
+
 def is_in_coconut_header(filename, lineno):
     """Whether the given line of the given file is part of the header that Coconut puts at the start of compiled files."""
-    return get_compiled_file_source(filename) is not None and not any(
-        compiled_code_section_regex.match(getline(filename, ln)) for ln in range(1, lineno + 1)
-    )
+    return lineno <= get_header_end(filename)
 
 
 def get_line_number_comment(compiled_line):
@@ -434,13 +458,79 @@ def with_source_line_number(frame_str, filename, lineno):
         return None
 
 
-def show_coconut_source(frame_str, filename, lineno):
-    """Get the given frame formatted by the traceback module with where in the Coconut source it came from (or "" for one in the header
-    that the interpreter runs, which isn't in any file, and so has nothing to show)."""
+def makes_later_tail_call(filename, lineno, name):
+    """Whether the given frame is of a tail call optimized function making a tail call that it was returned, rather than calling the
+    function that it wraps, in which case the function that made that tail call (at least) isn't in the traceback."""
+    if name != tail_call_optimized_func_name:
+        return False
     if filename == header_code_filename:
-        return ""
-    simplified = with_source_line_number(frame_str, filename, lineno)
-    return frame_str + coconut_source_lines_for(filename, lineno) if simplified is None else simplified
+        # (which isn't in any file, but is what coconut.__coconut__ runs, in which the wrapped function is called first)
+        code = getattr(sys.modules.get("coconut.__coconut__"), "_coconut_tco_code", None)
+        call_linenos = [] if code is None else [ln for _, ln in dis.findlinestarts(code) if ln is not None and ln > code.co_firstlineno]
+        return bool(call_linenos) and lineno > min(call_linenos)
+    return "call_func(*args" in getline(filename, lineno)
+
+
+def without_header_frames(frames, get_frame_info):
+    """Get the given list of the frames of a traceback without the ones of functions in Coconut's header, such as built-ins, other than
+    any that makes_later_tail_call, or only without the ones in the header that the interpreter runs, which isn't in any file, if there
+    would be none left. get_frame_info should get the (filename, line number, function name) of a frame."""
+    header_ends = {}
+    shown, in_files, any_left = [], [], False
+    for frame in frames:
+        filename, lineno, name = get_frame_info(frame)
+        filename = to_text(filename)
+        in_file = filename != header_code_filename
+        if in_file:
+            in_files.append(frame)
+            if filename not in header_ends:
+                header_ends[filename] = get_header_end(filename)
+        # (an error while running the header itself, rather than a function in it, should show where)
+        if in_file and (lineno is None or lineno > header_ends[filename] or name == "<module>"):
+            shown.append(frame)
+            any_left = True
+        elif makes_later_tail_call(filename, lineno, name):
+            shown.append(frame)
+    return shown if any_left else in_files
+
+
+def without_header_frame_summaries(stack_summary):
+    """Get the given StackSummary without_header_frames."""
+    try:
+        shown = without_header_frames(stack_summary, lambda frame_summary: (frame_summary.filename, frame_summary.lineno, frame_summary.name))
+    except Exception:
+        # (showing a traceback should never fail because of this)
+        return stack_summary
+    return stack_summary if len(shown) == len(stack_summary) else traceback.StackSummary.from_list(shown)
+
+
+def show_coconut_source(frame_str, filename, lineno, name, only_code=False):
+    """Get the given frame formatted by the traceback module with where in the Coconut source it came from (or, for a frame in the header
+    that makes_later_tail_call, just that there are functions missing). If only_code, there's nothing in the formatted frame but code (and
+    what marks where in it the error is), which can be more than one line."""
+    try:
+        if makes_later_tail_call(to_text(filename), lineno, name):
+            return to_native(missing_tail_calls_note)
+        location, sep, code = to_text(frame_str).partition("\n")
+        location = lambda_name_regex.sub("<lambda>", location)
+        frame_str = to_native(location + sep + code)
+        simplified = with_source_line_number(frame_str, filename, lineno)
+        if simplified is not None:
+            return simplified
+        source_lines = to_text(coconut_source_lines_for(filename, lineno))
+        if source_lines.count("\n") > 1:  # (if we have the line of the Coconut source)
+            code_lines = code.split("\n")
+            code_len = 2 if marker_line_regex.match(ansi_color_regex.sub("", code_lines[1])) else 1
+            if raise_match_error_regex.match(getline(to_text(filename), lineno)):
+                code_lines[:code_len] = []
+            elif only_code:
+                # (the rest of the compiled statement would come between the line that the error is on and the Coconut line it came from)
+                code_lines[code_len:] = [""]
+            code = "\n".join(code_lines)
+        return to_native(location + sep + code + source_lines)
+    except Exception:
+        # (showing a traceback should never fail because of this)
+        return frame_str
 
 
 def add_coconut_source_lines(formatted_frames):
@@ -449,7 +539,7 @@ def add_coconut_source_lines(formatted_frames):
     for frame_str in formatted_frames:
         match = frame_line_regex.match(frame_str)
         if match is not None:
-            frame_str = show_coconut_source(frame_str, match.group(1), int(match.group(2)))
+            frame_str = show_coconut_source(frame_str, match.group(1), int(match.group(2)), match.group(3))
         out.append(frame_str)
     return out
 
@@ -458,31 +548,36 @@ def format_frame_summary(self, frame_summary, *args, **kwargs):
     """StackSummary.format_frame_summary that also shows where in the Coconut source the frame came from."""
     out = original_functions["format_frame_summary"](self, frame_summary, *args, **kwargs)
     if out is not None and frame_summary.lineno is not None:
-        out = show_coconut_source(out, frame_summary.filename, frame_summary.lineno)
+        out = show_coconut_source(out, frame_summary.filename, frame_summary.lineno, frame_summary.name, only_code=not frame_summary.locals)
     return out
 
 
-def without_header_frames(stack_summary):
-    """Get the given StackSummary without any frames in the header that the interpreter runs, which have nothing to show."""
-    if all(frame_summary.filename != header_code_filename for frame_summary in stack_summary):
-        return stack_summary
-    return traceback.StackSummary.from_list([frame_summary for frame_summary in stack_summary if frame_summary.filename != header_code_filename])
-
-
 def format_stack_summary(self, *args, **kwargs):
-    """StackSummary.format that leaves out frames that have nothing to show, for when format_frame_summary does the rest."""
+    """StackSummary.format that leaves out frames in the header, for when format_frame_summary does the rest."""
     # (rather than having format_frame_summary return None for them, since formatting a traceback with one failed on PyPy 3.11)
-    return original_functions["format"](without_header_frames(self), *args, **kwargs)
+    return original_functions["format"](without_header_frame_summaries(self), *args, **kwargs)
 
 
 def format_stack_summary_with_source(self, *args, **kwargs):
     """StackSummary.format that also shows where in the Coconut source each frame came from."""
-    return add_coconut_source_lines(original_functions["format"](without_header_frames(self), *args, **kwargs))
+    return add_coconut_source_lines(original_functions["format"](without_header_frame_summaries(self), *args, **kwargs))
 
 
 def format_list(extracted_list):
     """traceback.format_list that also shows where in the Coconut source each frame came from."""
+    try:
+        extracted_list = without_header_frames(extracted_list, lambda frame: frame[:3])
+    except Exception:
+        # (showing a traceback should never fail because of this)
+        pass
     return add_coconut_source_lines(original_functions["format_list"](extracted_list))
+
+
+def format_exception_only(self, *args, **kwargs):
+    """TracebackException.format_exception_only that calls statement lambdas what Python calls lambdas, as in the TypeError for calling
+    one with the wrong arguments."""
+    for line in original_functions["format_exception_only"](self, *args, **kwargs):
+        yield lambda_name_regex.sub("<lambda>", line)
 
 
 def print_tb(tb, limit=None, file=None):
@@ -578,6 +673,10 @@ def use_coconut_tracebacks(on=True):
             traceback.format_list = format_list
             original_functions["print_tb"] = traceback.print_tb
             traceback.print_tb = print_tb
+        TracebackException = getattr(traceback, "TracebackException", None)
+        if TracebackException is not None:
+            original_functions["format_exception_only"] = TracebackException.format_exception_only
+            TracebackException.format_exception_only = format_exception_only
         # (Python's own sys.excepthook and threading.excepthook only use the traceback module on Python 3.13+,
         #  so we replace them below that, unless something else has replaced them already)
         if sys.version_info < (3, 13) and sys.excepthook is sys.__excepthook__:
@@ -616,6 +715,9 @@ def use_coconut_tracebacks(on=True):
                     warnings.formatwarning = func
             elif name in ("format_frame_summary", "format"):
                 setattr(StackSummary, name, func)
+            elif name == "format_exception_only":
+                if traceback.TracebackException.format_exception_only is format_exception_only:
+                    traceback.TracebackException.format_exception_only = func
             else:
                 setattr(traceback, name, func)
         original_functions = None

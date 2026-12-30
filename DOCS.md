@@ -404,6 +404,11 @@ Likewise, when a call to a [pattern-matching function](#pattern-matching-functio
 
 The exceptions are statements with a comment on them that says something about all of the line that it's on, like `# type: ignore`, `# noqa`, or `# pragma: no cover`, which are always compiled to one line, so that the comment still applies to all of the statement. Below Python 3.8, Python doesn't keep track of what line each part of an expression is on as precisely, so an error can point to another line of the same statement instead.
 
+As with Python's own built-ins, the functions that Coconut's built-ins and operators are implemented with, which are in the header of the compiled code, aren't shown, unless there's nothing else in the traceback. Neither is the compiled code that raises a [`MatchError`](#matcherror), since the error itself says what it does. Since [tail calls](#tail-call-optimization) are only run once the function that made them has returned, functions that ended in one aren't in tracebacks either, so there's a line in their place that says so:
+```
+  [Functions that had already made a tail call aren't shown here; compile with --no-tco to show them]
+```
+
 Warnings issued by compiled Coconut code show where in the Coconut source they came from the same way, e.g.:
 ```
 /path/to/demo.py:4920: UserWarning: careful

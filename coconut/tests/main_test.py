@@ -4939,6 +4939,20 @@ ignore_atexit_errors_with = (
     "OSError: handle is closed",
 )
 
+# a file for test_traceback_lines
+traceback_hidden_snip = """import traceback
+only_ints = def (int() as x) => x + 1
+no_args = def () => 1
+def three(x) = [x] |> map$(only_ints ..> str) |> list
+def two(x) = three(x)
+def one(x) = two(x)
+try:
+    no_args(1)
+except TypeError:
+    traceback.print_exc()
+one("a")
+"""
+
 ignore_last_lines_with = (
     "DeprecationWarning: The distutils package is deprecated",
     "from distutils.version import LooseVersion",
@@ -6519,6 +6533,29 @@ for i in range(20):
                     assert_output='compiled from "' + string_file + '", line 2:',
                     assert_output_only_at_end=False,
                 )
+            # (without any functions in the header, the code that raises a MatchError, or the names that statement lambdas are compiled to,
+            #  but with a note where functions that made tail calls are missing)
+            hidden_file = os.path.join(temp_dir, "hidden_test.coco")
+            with univ_open(hidden_file, "w") as opened:
+                opened.write(traceback_hidden_snip)
+            for args in ([], ["--minify"]):
+                call_coconut([hidden_file, dest_dir, "--force"] + args)
+                stdout, stderr, retcode = call_output(
+                    [sys.executable, "-c", "import coconut.api, runpy; runpy.run_path(" + repr(os.path.join(dest_dir, "hidden_test.py")) + ", run_name='__main__')"],
+                    color=False,
+                )
+                hidden_traceback = "".join(stdout + stderr).replace("\r\n", "\n")
+                assert retcode == 1, hidden_traceback
+                for not_shown in ("in __call__", "in tail_call_optimized_func", "in __iter__", "_coconut_lambda_"):
+                    assert not_shown not in hidden_traceback, hidden_traceback
+                assert "TypeError: <lambda>() " in hidden_traceback or PY2, hidden_traceback
+                assert hidden_traceback.count("  [Functions that had already made a tail call aren't shown here; compile with --no-tco to show them]\n") == 1, hidden_traceback
+                if not args:
+                    assert "raise _coconut_FunctionMatchError" not in hidden_traceback, hidden_traceback
+                    assert re.search(
+                        r", in <lambda>\n" + re.escape(compiled_from_prefix + hidden_file + '", line 2:\n      only_ints = def (int() as x) => x + 1\n'),
+                        hidden_traceback,
+                    ), hidden_traceback
             # (and the same for warnings, which the warnings module formats differently below Python 3.6)
             warning_file = os.path.join(temp_dir, "warning_test.coco")
             with univ_open(warning_file, "w") as opened:
