@@ -378,6 +378,12 @@ class CoconutImporter(object):
                 self.cmd(path, *extra_args)
             path = os.path.join(path, "__init__" + self.ext)
         destpath, = self.cmd(path, *extra_args)
+        # (as in Python, if the file was found through a link, its __file__ says so)
+        source_dir = os.path.abspath(os.path.dirname(path))
+        for destdir in (source_dir, os.path.join(source_dir, self.cache_dir or "")):
+            linked_destpath = os.path.join(destdir, os.path.basename(destpath))
+            if fixpath(linked_destpath) == destpath:
+                return linked_destpath
         return destpath
 
     def find_coconut(self, fullname, path=None):

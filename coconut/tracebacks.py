@@ -45,7 +45,10 @@ import traceback
 import threading
 import warnings
 
-from coconut.util import get_source_encoding
+from coconut.util import (
+    get_source_encoding,
+    to_text,
+)
 from coconut.constants import header_code_filename
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -87,13 +90,6 @@ source_indent = " " * 4
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
 # -----------------------------------------------------------------------------------------------------------------------
-
-
-def to_text(s):
-    """Convert a native string (bytes on Python 2) to text."""
-    if isinstance(s, py_bytes):
-        return s.decode("utf-8", "replace")
-    return s
 
 
 def to_native(s):

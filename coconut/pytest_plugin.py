@@ -95,14 +95,17 @@ class InPlaceCommand(Command):
 
     def submit_comp_job(self, path, callback, syntax_err_callback, handling_exceptions_kwargs, method, code, **kwargs):
         """Compile the given code, and then give the warnings about it."""
+        # (relative to where pytest is running, so that it can tell that that's where the file is even if it's there under another name)
+        shown_path = os.path.abspath(relative_path(path))
+
         def warning_callback(compiled):
             # (before anything's written, since something that's been compiled doesn't give any warnings)
             for warning in collected:
                 if isinstance(warning, CoconutSyntaxWarning):
                     try:
-                        warnings.warn_explicit(warning.bare_message, SyntaxWarning, path, warning.kwargs["ln"] or 1)
+                        warnings.warn_explicit(warning.bare_message, SyntaxWarning, shown_path, warning.kwargs["ln"] or 1)
                     except SyntaxWarning:
-                        err = warning.python_syntax_err(os.path.abspath(path), code)
+                        err = warning.python_syntax_err(shown_path, code)
                     else:
                         continue
                     # (as in Python, when the filters for warnings make this an error)

@@ -1570,9 +1570,9 @@ windows_interrupted_retcode = 0xc000013a
 kilobyte = 1024
 min_stack_size_kbs = 160
 
-# (how many times, and how many seconds apart, to try to replace a file that something has open on Windows)
-max_windows_replace_tries = 100
-windows_replace_interval = 0.01
+# (how many times, and how many seconds apart, to try to open or replace a file that something else is using on Windows)
+max_windows_file_tries = 100
+windows_file_retry_interval = 0.01
 
 # (WebAssembly platforms, e.g. Pyodide, have no processes)
 base_default_jobs = "sys" if not PY26 and not WASM else 0

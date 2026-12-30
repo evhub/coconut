@@ -12298,6 +12298,7 @@ def test_reused_iterators() -> bool:
         "items = zip(xs, ys)\nf(*zip(items, ys), *zip(ys, items), *zip(*[ys] * 2))",
         "items = list(map(f, xs))\nf(*zip(items, items), *zip(*[items] * 2))",
         "items = map(f, xs)\n\\zip = f\nf(zip(items, items))",
+        "items = map(f, xs)\nf(zip(*[items]), f.zip_longest(items, items))",
         # next of what reversed gives for a range
         "items = iter(reversed(range(5)))\nf(next(items), next(items), next(iter(reversed(range(5)))))",
         "items = reversed([1, 2])\nf(next(items), next(items), next(reversed(xs)))",
@@ -12330,6 +12331,8 @@ def test_reused_iterators() -> bool:
         ("items = map(f, xs)\nf(\n    *zip(items, items))", 1, "zipping 'items' with itself on line 2 puts each item together with itself, since Coconut's 'map' can be"),
         ("items = enumerate(xs)\nfor x, y, z in zip(*[items] * 3, strict=True): f(x, y, z)", 1, "zipping 'items' with itself on line 2 puts"),
         ("items = enumerate(xs)\nfor x, y in zip(*(items,) * 2): f(x, y)", 1, "zipping 'items' with itself on line 2 puts"),
+        ("import itertools as it\nitems = map(f, xs)\nf(it.zip_longest(*[items] * 2, fillvalue=0))", 2, "zipping 'items' with itself on line 3 puts"),
+        ("items = map(f, xs)\nf(zip_longest(items, items))", 1, "zipping 'items' with itself on line 2 puts"),
         ("items = reversed(range(5))\nf(next(items))", 1, "'next' raises a TypeError for 'items' on line 2, since Coconut's 'reversed' gives another range for a range"),
         ("f(1)\nf(next(reversed(range(5))))", 2, "'next' raises a TypeError for this, since Coconut's 'reversed' gives another range for a range"),
     ):
@@ -12347,6 +12350,21 @@ def test_reused_iterators() -> bool:
                     parse("xs = ys = [1]\nf = print\n" + fixed + "\n", "file")
                 assert not collected_fixed, (fixed, collected_fixed)
     assert_raises(=> next(reversed(range(5))), TypeError)  # NOQA  # type: ignore
+    # what to use for groups of items
+    for code, hint in (
+        ("f(zip(items, items))", "(use 'groupsof(2, items)' for that, 'iter(map(...))' to also leave out a last group that's shorter, or 'list("),
+        ("f(zip(*[items] * 3, strict=True))", "(use 'groupsof(3, items)' for that, "),
+        ("f(zip(*(n * [items])))", "(use 'groupsof(n, items)' for that, "),
+        ("f(zip(items, items, ys))", "(use 'iter(map(...))' for that, or 'list("),
+        ("f(zip_longest(items, items))", "(use 'groupsof(2, items, fillvalue=None)' for that, or 'list("),
+        ("f(zip_longest(*[items] * n, fillvalue=0))", "(use 'groupsof(n, items, fillvalue=0)' for that, or 'list("),
+        ("while chunk := list(itertools.islice(items, 10)): f(chunk)", "(use 'groupsof(10, items)' for groups of its items, 'iter(map(...))' to carry on"),
+        ("f(list(itertools.islice(items, 10)), list(items))", "(use 'iter(map(...))' to carry on"),
+    ):
+        setup(target="sys")
+        with collect_warnings() as collected:
+            parse("import itertools  # NOQA\nxs = ys = [1]\nn = 2\nf = print\nitems = map(f, xs)\n" + code + "\n", "file")
+        assert len(collected) == 1 and hint in collected[0].bare_message, (code, collected)
     # __all__ with Coconut's built-ins in it
     for code in (
         "__all__ = [name for name in dir() if not name.startswith('_')]",

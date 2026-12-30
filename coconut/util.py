@@ -72,8 +72,8 @@ from coconut.constants import (
     newest_py3_ver_str,
     coconut_cache_dir,
     user_cache_subdirs,
-    max_windows_replace_tries,
-    windows_replace_interval,
+    max_windows_file_tries,
+    windows_file_retry_interval,
 )
 
 
@@ -117,6 +117,25 @@ def exiting_on_closed_output():
         sys.exit(1)
 
 
+def to_text(s):
+    """Convert a native string (bytes on Python 2) to text."""
+    if isinstance(s, py_bytes):
+        return s.decode("utf-8", "replace")
+    return s
+
+
+def retry_if_in_use(func, could_be_in_use=lambda: True):
+    """Call the given function, which does something to a file. On Windows, it's an error to replace a file while anything has it open,
+    or to open one while it's being replaced, so try again if that could be why it failed, since that usually only lasts for a moment."""
+    for tries_left in reversed(range(max_windows_file_tries if WINDOWS else 1)):
+        try:
+            return func()
+        except OSError as err:
+            if not tries_left or err.errno != errno.EACCES or not could_be_in_use():
+                raise
+            time.sleep(windows_file_retry_interval)
+
+
 def univ_open(filename, opentype="r+", encoding=None, **kwargs):
     """Open a file using default_encoding."""
     if encoding is None:
@@ -124,7 +143,9 @@ def univ_open(filename, opentype="r+", encoding=None, **kwargs):
     if "b" not in opentype:
         kwargs["encoding"] = encoding
     # we use io.open from coconut.root here
-    return open(filename, opentype, **kwargs)
+    if opentype != "r":
+        return open(filename, opentype, **kwargs)
+    return retry_if_in_use(lambda: open(filename, opentype, **kwargs), lambda: os.path.isfile(filename))
 
 
 # the lines at the start of a file that can have a coding line (see PEP 263): one of the first two, after nothing but a comment
@@ -578,9 +599,20 @@ def relative_path(path, start=os.curdir):
     """Get the path to path from the directory start, or path's absolute path if there isn't one (on Windows, there's no relative
     path from one drive to another)."""
     try:
-        return os.path.relpath(path, start)
+        rel_path = os.path.relpath(path, start)
     except ValueError:
-        return os.path.abspath(path)
+        rel_path = None
+    if rel_path is None or rel_path.split(os.path.sep)[0] == os.path.pardir:
+        # (path could still be in start if one of them goes through a link or, on Windows, another name for the same directory,
+        #  such as RUNNER~1, which is what os.getcwd() gives if that's what it was changed to)
+        try:
+            real_rel_path = os.path.relpath(os.path.realpath(path), os.path.realpath(start))
+        except ValueError:
+            pass
+        else:
+            if real_rel_path.split(os.path.sep)[0] != os.path.pardir:
+                return real_rel_path
+    return os.path.abspath(path) if rel_path is None else rel_path
 
 
 def ensure_dir(dirpath, logger=None, required=False):
@@ -761,16 +793,8 @@ def write_atomically(path, contents):
                     opened.write(contents)
                 if os.path.exists(real_path):
                     shutil.copymode(real_path, temp_path)
-                # (on Windows, a file can't be replaced while anything has it open, which is usually only for a moment)
-                for tries_left in reversed(range(max_windows_replace_tries if WINDOWS else 1)):
-                    try:
-                        # (Python 2 doesn't have os.replace, and its os.rename doesn't replace files on Windows)
-                        getattr(os, "replace", os.rename)(temp_path, real_path)
-                        break
-                    except OSError:
-                        if not tries_left or not hasattr(os, "replace"):
-                            raise
-                        time.sleep(windows_replace_interval)
+                # (Python 2 doesn't have os.replace, and its os.rename doesn't replace files on Windows)
+                retry_if_in_use(lambda: getattr(os, "replace", os.rename)(temp_path, real_path), lambda: hasattr(os, "replace"))
             except BaseException:
                 if os.path.exists(temp_path):
                     os.remove(temp_path)
