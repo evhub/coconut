@@ -1266,6 +1266,8 @@ duplicate data field 'x' (line 1)
         ("def f(y) =\n    match y:\n        case 1 = z\n        case _ = 2\n    where\n        z = 1", "expected ':' and then an indented block after 'where' (as in 'where:' followed by 'y = 1') (line 5)"),
         ("def f(y) =\n    match y:\n        case 1 = z\n    where z = 1\nx = 1", "expected ':' and then an indented block after 'where' (as in 'where:' followed by 'y = 1') (line 4)"),
         ("match x:\n    case ('<=' | '>=') + rest:\n        pass", "one side of '+' in a pattern has to be a string or a sequence in brackets, rather than several alternatives in parentheses (give each alternative its own '+', as in '\"a\" + rest | \"b\" + rest') (line 2)"),
+        ("x = match y:\n    case ('a' | 'b') + rest =\n        1", "rather than several alternatives in parentheses (give each alternative its own '+'"),
+        ("x = match y:\n    case z :: rest =\n        1", "the patterns on both sides of '::' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[z] :: rest') (line 2)"),
         ("def f(rest + ('a' or 'b')) = rest", "rather than several alternatives in parentheses (give each alternative its own '+'"),
         ("z = match x:\n    case ['a', ('b' | 'c') + rest] = rest", "rather than several alternatives in parentheses (give each alternative its own '+'"),
         ("([_, x] | [x]) :: rest = xs", "one side of '::' in a pattern has to be a sequence in brackets, rather than several alternatives in parentheses (give each alternative its own '::', as in '[x] :: rest | [_, x] :: rest')"),

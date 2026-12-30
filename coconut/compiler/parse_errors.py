@@ -8383,6 +8383,13 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 return ("expected a type annotation after ':'", False)
             if open_index is not None and original[open_index] == "{":
                 return ("expected an expression after ':'", False)
+        # (where what's wrong with a case whose result is a block is the pattern before the '=', as in 'case x :: rest =')
+        case_start, case_end = line_loc_of(original, endpoint), line_bounds(original, endpoint)[1]
+        case_equals = None if case_start is None else case_equals_index(original[case_start:case_end])
+        if case_equals is not None and endpoint <= case_start + case_equals:
+            message_and_loc = bare_split_message(original, case_start + len("case"), case_start + case_equals, endpoint)
+            if message_and_loc is not None:
+                return message_and_loc
         message = missing_operand_message(stripped_before, original)
         # (including at the end of a chained assignment, as in 'x = 1 =')
         if message is None and no_operand_re.match(stripped_after[1:]):
