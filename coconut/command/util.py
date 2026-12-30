@@ -612,18 +612,23 @@ def run_file(path):
             "__package__": "",
             "__spec__": None,
         })
-        old_main = sys.modules.get("__main__")
+        # (if it's already been imported, as it has been if we compiled in parallel, multiprocessing has its own name for the main module,
+        #  which is what's in the pickles of anything from it that processes that weren't forked send back)
+        main_names = ["__main__"] + ["__mp_main__"] * ("__mp_main__" in sys.modules)
+        old_mains = [(name, sys.modules.get(name)) for name in main_names]
         old_argv0 = sys.argv[0] if sys.argv else None
-        sys.modules["__main__"] = module
+        for name in main_names:
+            sys.modules[name] = module
         if sys.argv:
             sys.argv[0] = path
         try:
             exec(code, module.__dict__)
         finally:
-            if old_main is None:
-                sys.modules.pop("__main__", None)
-            else:
-                sys.modules["__main__"] = old_main
+            for name, old_main in old_mains:
+                if old_main is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = old_main
             if sys.argv:
                 sys.argv[0] = old_argv0
         return module.__dict__.copy()

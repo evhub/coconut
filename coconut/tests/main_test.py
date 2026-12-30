@@ -7728,6 +7728,22 @@ print('{"generalDiagnostics": ["no threads"]}')
                 finally:
                     shutil.rmtree(watch_dir)
 
+        def test_mypy_long_paths(self):
+            # when the path is long (as those of temporary files on macOS always are), MyPy puts the message on the line after it
+            long_dir = "long_directory_name_" * 5
+            with using_temp_files({
+                os.path.join(long_dir, "long_test.coco"): "def sign(x: int | str) -> int:\n    match x:\n        case int(y) if y > 0: return 1\n",
+            }) as temp_dir:
+                stdout, stderr, retcode = call_output(
+                    ["coconut", os.path.join(temp_dir, long_dir, "long_test.coco"), "--force", "--no-cache", "--mypy", "--cache-dir", os.path.join(temp_dir, ".mypy_cache")],
+                    color=False,
+                )
+                output = "".join(stdout + stderr)
+                assert retcode, output
+                assert (
+                    "long_test.coco:1: error: Missing return statement (when no case of the match on line 2 matches, the function ends without returning anything, "
+                ) in " ".join(output.split()), output
+
         def test_type_checker_messages(self):
             messages_dir = tempfile.mkdtemp()
             try:
@@ -11328,6 +11344,8 @@ if __name__ == "__main__":
                     ["coconut-run", "-m", "main_file"],
                     ["coconut-run", "-m", "main_pkg.main_module"],
                     ["coconut", "--quiet", "--run", "main_file.coco"],
+                    # (compiling in parallel has already imported multiprocessing once the program runs)
+                    ["coconut", "--quiet", "--force", "--jobs", "2", "--run", "main_dir"],
                     [sys.executable, "from_python.py"],
                 ]:
                     stdout, stderr, retcode = call_output(cmd, cwd=temp_dir, color=False)

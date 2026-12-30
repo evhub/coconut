@@ -191,6 +191,8 @@ mypy_error_count_regex = re.compile(r"^Found (?P<errors>\d+) errors? in (?P<file
 
 # matches where the message starts in a MyPy error line (after the location and severity)
 mypy_message_start_regex = re.compile(r": (?:error|note|warning):\s+")
+# (with --pretty, MyPy can wrap the message right after the infix, which it does whenever the path is long)
+mypy_wrapped_message_start_regex = re.compile(r"^(.*: (?:error|note|warning):)\n\s*")
 
 # matches the error code of a MyPy message when --pretty puts it on a line of its own
 mypy_wrapped_code_regex = re.compile(r"^ ?\[[\w-]+\]$")
@@ -2050,6 +2052,7 @@ class Command(object):
             for line, is_err in mypy_run(args):
                 line = line.rstrip()
                 if code is None:  # file
+                    line = mypy_wrapped_message_start_regex.sub(r"\1 ", line)
                     # (unused type: ignore reports have to wait until we've seen them all; see filter_unused_ignore_reports)
                     location = mypy_location_regex.match(line.split("\n", 1)[0])
                     if location and unused_ignore_comment_regex(line) is not None:
@@ -2107,8 +2110,7 @@ class Command(object):
                 else:
                     if code is None:  # file
                         logger.printerr(line)
-                        # (with --pretty, MyPy can wrap the message right after the infix)
-                        if any(infix in line or infix.rstrip() + "\n" in line or line.endswith(infix.rstrip()) for infix in mypy_err_infixes):
+                        if any(infix in line or line.endswith(infix.rstrip()) for infix in mypy_err_infixes):
                             self.register_exit_code(errmsg="MyPy error")
                     if line not in self.mypy_errs:
                         if code is not None:  # interpreter
