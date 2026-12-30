@@ -4847,7 +4847,7 @@ def describe(text: str) -> str:
         case Expected(error=ValueError()):
             return "has something that isn't a number"
 ```
-Since it could catch any error, `safe_call` gives an `Expected[T]`, which `.expect_error` then narrows down to the errors that it's given (raising any others). `and_then` and `join` can give either of the two errors, and `or_else` and `map_error` only the new one. An `Expected` that's made with a result can be used as one with any type of error, so for type checkers to check the errors of a variable that starts out as one, annotate it, as in `total: Expected[int, ParseError] = Expected(0)`.
+Since it could catch any `Exception`, `safe_call` gives an `Expected[T, Exception]`, which `.expect_error` then narrows down to the errors that it's given (raising any others). `and_then` and `join` can give either of the two errors, and `or_else` and `map_error` only the new one. An `Expected` that's made with a result can be used as one with any type of error, so for type checkers to check the errors of a variable that starts out as one, annotate it, as in `total: Expected[int, ParseError] = Expected(0)`.
 
 An `Expected`'s error has to be an exception. If the errors in your code are data instead, use a [`union`](#union) of your own:
 ```coconut
@@ -5011,7 +5011,7 @@ _Deprecated: `of` is available as a deprecated alias for `call`. Note that depre
 
 **safe_call**(_func_, /, *_args_, \*\*_kwargs_)
 
-Coconut's `safe_call` is a version of [`call`](#call) that catches any `Exception`s and returns an [`Expected`](#expected) containing either the result or the error.
+Coconut's `safe_call` is a version of [`call`](#call) that catches any `Exception`s and returns an [`Expected`](#expected) (an `Expected[T, Exception]`, for type checkers) containing either the result or the error.
 
 `safe_call` is effectively equivalent to:
 ```coconut

@@ -1963,8 +1963,15 @@ def expected_typing_test() -> bool:
         assert_type(good.or_else(recover), Expected[Union[int, str]])
         assert_type(good.result_or_else(neg_err), int)
         assert_type(good.result_or("s"), Union[int, str])
-        assert_type(safe_call(safe_div, 1, 0), Expected[float])
-        assert_type(safe_call(int, "11", base=2), Expected[int])
+        assert_type(safe_call(safe_div, 1, 0), Expected[float, Exception])
+        assert_type(safe_call(int, "11", base=2), Expected[int, Exception])
+        def describe_call(func: str -> int, x: str) -> str:
+            match safe_call(func, x):
+                case Expected(result):
+                    return str(result)
+                # (safe_call only catches Exceptions, so this handles every error)
+                case Expected(error=Exception() as err):
+                    return str(err)
         # (a partial application of safe_call is a function of however many arguments, for and_then or map)
         shown_exp: Expected[str] = good.and_then(safe_call$(show))
         inc_exp: Expected[int] = good.and_then(safe_call$(.+1))
