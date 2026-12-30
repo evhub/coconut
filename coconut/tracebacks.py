@@ -586,15 +586,25 @@ def is_match_error(exc_value):
     return MatchError is not None and isinstance(exc_value, MatchError)
 
 
+# whether each thread is in explain_match_error
+explaining = threading.local()
+
+
 def explain_match_error(exc_value):
     """Get text that says which part of the pattern didn't match which part of the value for the given MatchError, or "" if there isn't
     anything (that's certain) to say."""
+    if getattr(explaining, "is_explaining", False):
+        # (this shows the values that didn't match, whose __repr__s could themselves get the traceback that's being shown)
+        return ""
+    explaining.is_explaining = True
     try:
         from coconut.match_explainer import get_explanation
         return "".join("  " + " ".join(line.split("\n")) + "\n" for line in get_explanation(exc_value))
     except Exception:
         # (showing a traceback should never fail because of this)
         return ""
+    finally:
+        explaining.is_explaining = False
 
 
 def format_frame_summary(self, frame_summary, *args, **kwargs):

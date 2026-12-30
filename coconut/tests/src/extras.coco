@@ -13316,12 +13316,13 @@ def test_match_explanations() -> bool:
 
     setup(line_numbers=True, target="sys")
     temp_dir = tempfile.mkdtemp()
-    def run(name: str, code: str, is_cell: bool) -> dict[str, Any]:
+    def run(name: str, code: str, is_cell: bool, var_num: str = "") -> dict[str, Any]:
         """Run the given code from a file, like compiled code normally is, or with the line numbers of its source, like the Jupyter
-        kernel and the debugger do."""
+        kernel and the debugger do. var_num is for what the match variables have in their names when a cell is run again."""
         path = os.path.join(temp_dir, name + ".py")
         with collect_warnings():
             compiled = parse(code, "sys")
+        compiled = re.sub(r"\b(_coconut_match_[a-z]+_)(\d+)\b", r"\g<1>" + var_num + r"\2", compiled)
         module: dict[str, Any] = {"__name__": "explained", "__file__": path}
         if is_cell:
             tree = ast.parse(compiled)
@@ -13563,6 +13564,19 @@ changed = 5
         for i in range(10):
             assert explain(run("kept{}".format(i), "def f([x, 1]) = x", False)["f"]$([1, 2])) == ["[1] is 2, but the pattern needs 1"]
         assert len(match_explainer.kept_code) == 8
+        for var_num in ("", "1", "2"):
+            cell = run("again", "def f(xs):\n    (x, 1) = xs", True, var_num)
+            for _ in range(2):
+                assert explain(=> cell["f"]([1, 2])) == ["[1] is 2, but the pattern needs 1"], var_num
+
+        # a value that gets the traceback that's being shown to show itself isn't shown over and over again
+        class ShowsTraceback:
+            num_shown = 0
+            def __repr__(self) =
+                ShowsTraceback.num_shown += 1
+                "<" + str(len(traceback.format_exc()) > 0) + ">"
+        assert explain(=> cell["f"]([1, ShowsTraceback()])) == ["[1] is <True>, but the pattern needs 1"]
+        assert ShowsTraceback.num_shown < 10
     finally:
         shutil.rmtree(temp_dir)
     return True

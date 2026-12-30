@@ -1775,7 +1775,12 @@ class ParsedCode(object):
 
     def is_for(self, filename, lines, compiled_code, source):
         """Whether this is what the given code parses to. (linecache makes a new list of the lines whenever it reads a file again.)"""
-        return self.filename == filename and self.source == source and (self.lines is lines or self.compiled_code == (compiled_code or "".join(lines)))
+        if self.filename != filename or self.source != source:
+            return False
+        if compiled_code is None:
+            return self.lines is lines or self.compiled_code == "".join(lines)
+        # (running the same cell again gives its variables other names)
+        return self.compiled_code == compiled_code
 
     def get_source_line(self, ln):
         """Get the line of the Coconut source that the given line of the compiled code is from, or None if that isn't known."""
