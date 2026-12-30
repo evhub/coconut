@@ -11987,6 +11987,37 @@ print("<vals>" + repr(shell.user_ns["vals"]))
 
         # (older Pythons only have versions of ipykernel without a debugger)
         if CPYTHON and sys.version_info >= (3, 8) and not WINDOWS:
+            def test_kernel_garbage_collection(self):
+                # what ipykernel does when garbage collection starts shouldn't wait forever if that's in the middle of listing the threads,
+                #  as it did below Python 3.10, where the same thread can't take the lock for that twice
+                import threading
+                from coconut.icoconut.root import CoconutKernel
+                if not hasattr(CoconutKernel, "_clean_thread_parent_frames"):
+                    # (ipykernel 7 doesn't do anything then)
+                    return
+
+                class FakeKernel(CoconutKernel):
+                    _stdout = _stderr = None
+
+                    def __init__(self):
+                        """Don't set up a real kernel."""
+
+                def collect_garbage_while_listing():
+                    with threading._active_limbo_lock:
+                        FakeKernel()._clean_thread_parent_frames("start", {})
+
+                old_lock = threading._active_limbo_lock
+                threading._active_limbo_lock = threading.Lock()
+                try:
+                    FakeKernel()._clean_thread_parent_frames("start", {})
+                    collecting = threading.Thread(target=collect_garbage_while_listing)
+                    collecting.daemon = True
+                    collecting.start()
+                    collecting.join(30)
+                    assert not collecting.is_alive()
+                finally:
+                    threading._active_limbo_lock = old_lock
+
             def test_kernel_debugger(self):
                 # JupyterLab's debugger should work with the Coconut code of cells and of what they import
                 kernel_dict = get_kernel_dict(sys.executable, "Test")
