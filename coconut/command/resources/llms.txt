@@ -322,8 +322,8 @@ A `union` (`union Name[T] from Base:`, where `from` and the type parameters, whi
 ```coconut
 def describe(obj):
     match obj:
-        case Point(x, y) if x == y:          # data type patterns, with guards
-            return "diagonal point"
+        case Point(x, y) if x > y:           # data type patterns, with guards
+            return "point below the diagonal"
         case {"type": "point", "x": x}:      # dict patterns, which allow extra keys (**rest gets them, and **{} doesn't allow them)
             return f"point at {x}"
         case []:                             # (while {} matches any dict, so use {**{}} for an empty one)
