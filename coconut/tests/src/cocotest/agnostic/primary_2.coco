@@ -1859,6 +1859,10 @@ def consistent_iterators_test() -> bool:
     assert (none, "a") |> map$(. not in count()) |> all
     from_iter = reversed(untyped(iter([1, 2])))
     assert 1 in from_iter and from_iter.count(1) == 1 == from_iter.count(1)
+    # (a class can be reversible without being iterable)
+    class OnlyReversible:
+        def __reversed__(self) = iter([2, 1])
+    assert list(reversed(OnlyReversible())) == [2, 1] and next(reversed(OnlyReversible())) == 2
 
     # nothing that looks at an object changes what it's equal to or its hash
     for made in (map(abs, (1, 2)), zip((1, 2), (3,)), flatten(((1,), (2,))), enumerate((1, 2)), thread_map(abs, (1, 2)), cycle((1, 2), 2)):
