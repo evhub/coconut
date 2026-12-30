@@ -1195,9 +1195,9 @@ def _coconut_reverse_for_iter(iterable):
     except _coconut.TypeError:
         if _coconut.getattr(iterable, "__reversed__", None) is not None:
             raise
-        if _coconut.isinstance(iterable, (_coconut.dict,) + _coconut_dict_view_types):{COMMENT.which_only_have_reversed_on_Python_3_8_and_above}
-            return _coconut.reversed(_coconut.list(iterable))
-        raise _coconut.TypeError("'%s' object is not reversible, so reversed() of it can be indexed and sliced but not iterated over (use reversed(list(...)) to iterate over it in reverse)" % (iterable.__class__.__name__,))
+    if _coconut.isinstance(iterable, (_coconut.dict,) + _coconut_dict_view_types):{COMMENT.which_only_have_reversed_on_Python_3_8_and_above}
+        return _coconut.reversed(_coconut.list(iterable))
+    raise _coconut.TypeError("'%s' object is not reversible, so reversed() of it can be indexed and sliced but not iterated over (use reversed(list(...)) to iterate over it in reverse)" % (iterable.__class__.__name__,))
 def _coconut_reversed_arg(iterable):
     """Coconut's reversed() of iterable, for passing to a built-in like map that iterates over its arguments right away: if it can't be iterated over, raise the error explaining why now, since PyPy's built-ins replace it with their own."""
     reversed_iterable = {_coconut_}reversed(iterable)
@@ -1484,12 +1484,19 @@ class _coconut_base_compose(_coconut_compostion_baseclass):
         arg = _coconut_self._coconut_func(*args, **kwargs) if kwargs else _coconut_self._coconut_func(*args)
         plain_funcs = _coconut_self._coconut_plain_funcs
         if plain_funcs is None:
-            plain_funcs = _coconut_self._coconut_plain_funcs = _coconut.tuple([_coconut_unary_func(f_info[0]) for f_info in _coconut_self._coconut_func_infos]) if _coconut_self._coconut_is_plain() else ()
+            plain_funcs = _coconut_self._coconut_plain_funcs = _coconut_self._coconut_get_plain_funcs() if _coconut_self._coconut_is_plain() else ()
         if plain_funcs:{COMMENT.fast_path_for_compositions_without_star_or_none_aware_pipes}
             for f in plain_funcs:
                 arg = f(arg)
             return arg
         return _coconut_self._coconut_call_funcs(_coconut_self._coconut_func_infos, arg)
+    def _coconut_get_plain_funcs(self):{COMMENT.in_a_method_since_a_comprehension_that_uses_self_would_make_all_of_call_slower_below_Python_3_12}
+        return _coconut.tuple([_coconut_unary_func(f_info[0]) if _coconut.callable(f_info[0]) else self._coconut_not_callable(f_info[0]) for f_info in self._coconut_func_infos])
+    def _coconut_not_callable(self, func):
+        """Get what to call in place of func, which isn't callable, which raises an error that says what composition func is in, since that can have been made far from where it's called."""
+        def not_callable(arg):
+            raise _coconut.TypeError("'" + _coconut_type(func).__name__ + "' object is not callable (in the composition " + _coconut.repr(self) + ")")
+        return not_callable
     def _coconut_tail_caller(_coconut_self, *args, **kwargs):{COMMENT.what_a_tail_call_of_this_composition_calls_see_coconut_tail_call_of}
         func_infos = _coconut_self._coconut_func_infos
         last_func, stars, none_aware = func_infos[-1]
@@ -4315,7 +4322,7 @@ class _coconut_complex_partial(_coconut_base_callable):
             if i in _coconut_self._argdict:
                 callargs.append(_coconut_self._argdict[i])
             elif argind >= _coconut.len(args):
-                raise _coconut.TypeError("expected at least " + _coconut.str(_coconut_self.required_nargs) + " argument(s) to " + _coconut.repr(_coconut_self))
+                raise _coconut_self._coconut_missing_args_error(args)
             else:
                 callargs.append(args[argind])
                 argind += 1
@@ -4323,7 +4330,7 @@ class _coconut_complex_partial(_coconut_base_callable):
             if k in kwargs:
                 raise _coconut.TypeError(_coconut.repr(k) + " is an invalid keyword argument for " + _coconut.repr(_coconut_self))
             elif argind >= _coconut.len(args):
-                raise _coconut.TypeError("expected at least " + _coconut.str(_coconut_self.required_nargs) + " argument(s) to " + _coconut.repr(_coconut_self))
+                raise _coconut_self._coconut_missing_args_error(args)
             else:
                 kwargs[k] = args[argind]
                 argind += 1
@@ -4332,6 +4339,14 @@ class _coconut_complex_partial(_coconut_base_callable):
         callkwargs = _coconut_self.keywords.copy()
         callkwargs.update(kwargs)
         return callargs, callkwargs
+    def _coconut_missing_args_error(self, args):
+        """The TypeError for calling this with only the given arguments, which calls the function by its name, if it has one, as Python's own errors do."""
+        func_repr, func_name = _coconut.repr(self.func), _coconut.getattr(self.func, "__name__", None)
+        if not _coconut.isinstance(func_name, _coconut_py_str):
+            func_name = func_repr
+        elif func_name.startswith("_coconut_"):{COMMENT.like__coconut_minus_for__dot_minus_1}
+            func_name = func_name[_coconut.len("_coconut_"):]
+        return _coconut.TypeError("expected at least " + _coconut.str(self.required_nargs) + " argument(s) to " + func_name + _coconut.repr(self)[_coconut.len(func_repr):] + ", but got " + _coconut.str(_coconut.len(args)))
     def __repr__(self):
         args = []
         for i in _coconut.range(self._arglen):
@@ -4651,7 +4666,14 @@ def fmap(func, obj, **kwargs):
                 return obj.__class__._make(_coconut_map_iter(func, fields))
             mapped_obj = _coconut_map(func, fields)
         else:
-            mapped_obj = _coconut_map(func, obj)
+            try:
+                mapped_obj = _coconut_map(func, obj)
+            except _coconut.TypeError:
+                if _coconut.hasattr(obj, "__iter__") or _coconut.hasattr(obj, "__getitem__"):
+                    raise
+                mapped_obj = None
+            if mapped_obj is None:
+                raise _coconut.TypeError("fmap doesn't support '" + obj_type.__name__ + "' objects, which aren't iterable and don't have an __fmap__ method" + (" (fmap takes the function first)" if _coconut.callable(obj) else ""))
         if _coconut.isinstance(obj, _coconut.collections.deque):{COMMENT.deques_keep_their_maxlen}
             return obj.__class__(mapped_obj, obj.maxlen)
         if not _coconut.isinstance(obj, _coconut.fmappables):
@@ -4924,7 +4946,7 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")),
                 return self
             result = func(self.result)
             if not _coconut.isinstance(result, {_coconut_}Expected):
-                raise _coconut.TypeError("Expected.join() requires an Expected[Expected[_]]")
+                raise _coconut.TypeError("Expected.and_then() requires a function that returns an Expected, but it returned an object of type '" + _coconut_type(result).__name__ + "' (for a function that doesn't return an Expected, use fmap)")
             return result
         return self.__fmap__(func).join()
     def join(self):
@@ -5078,6 +5100,13 @@ class lift_apart(lift):
     lift_apart also supports a shortcut form such that lift_apart(f, *func_args, **func_kwargs) is equivalent to lift_apart(f)(*func_args, **func_kwargs).
     """
     _apart = True
+if _coconut_sys.version_info >= (3, 4):{COMMENT.where_pickle_goes_by_the_qualified_name__which_stays_the_same}
+    # (what Python's errors call these, as in "unsupported operand type(s) for +: 'partial' and 'int'")
+    _coconut_partial.__name__ = _coconut_complex_partial.__name__ = "partial"
+    _coconut_base_compose.__name__ = _coconut_async_compose.__name__ = "compose"
+    _coconut_lazy_slice.__name__ = _coconut_sized_lazy_slice.__name__ = "lazy_slice"
+    _coconut_base_pattern_func.__name__ = "function"
+    _coconut_lifted.__name__ = "lift"
 def all_equal(iterable, to=_coconut_sentinel):
     """For a given iterable, check whether all elements in that iterable are equal to each other.
     If 'to' is passed, check that all the elements are equal to that value.

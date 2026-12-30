@@ -1748,6 +1748,59 @@ def safe_call_test() -> bool:
     return True
 
 
+def error_messages_test() -> bool:
+    """Test that the errors for using built-ins wrong say what's wrong in terms of the Coconut code."""
+    # calling a partial with too few arguments says how many it got, and names the function
+    def add_all(x, y, z) = x + y + z
+    assert_raises(=> add_all$(?, 1, ?)(5), TypeError, err_has="expected at least 2 argument(s) to add_all$(?, 1, ?), but got 1")
+    assert_raises(=> add_all$(?, 1, z=?)(5), TypeError, err_has="expected at least 2 argument(s) to add_all$(?, 1, z=?), but got 1")
+    assert_raises(=> (. - 1)(), TypeError, err_has="expected at least 1 argument(s) to minus$(?, 1), but got 0")  # type: ignore
+    assert_raises(=> (flip(max)$(?, 1))(), TypeError, err_has=["to flip(", ")$(?, 1), but got 0"])
+
+    # calling a composition says which one it is if one of the functions isn't callable, but not until it gets there
+    calls: list = []
+    not_callable: Any = None
+    composed = calls.append ..> not_callable ..> str
+    for i in range(1, 3):
+        assert_raises(=> composed(1), TypeError, err_has=["'NoneType' object is not callable (in the composition ", " ..> None ..> "])
+        assert calls == [1] * i
+    assert_raises(=> (add_all$(1, 2) ..> str ..> int)("a"), TypeError)  # type: ignore
+
+    # fmap says when it doesn't support a type, but leaves errors from iterating over ones that it does as they are
+    class NotIterable
+    assert_raises(=> fmap(abs, NotIterable()), TypeError, err_has="fmap doesn't support 'NotIterable' objects")  # type: ignore
+    assert_raises(=> fmap([1, 2], abs), TypeError, err_has="(fmap takes the function first)")  # type: ignore
+    class FailsToIterate:
+        def __iter__(self):
+            raise TypeError("failed to iterate")
+    assert_raises(=> fmap(abs, FailsToIterate()), TypeError, err_has="failed to iterate")  # type: ignore
+
+    # reversed's error doesn't come from another one
+    try:
+        reversed(iter([1])) |> list  # type: ignore
+    except TypeError as err:
+        assert getattr(err, "__context__", None) is None
+    else:
+        assert False
+
+    # Python's own errors don't use the internal names of the functions that Coconut makes, which can still be pickled
+    if sys.version_info >= (3, 4):
+        not_a_number: Any
+        for not_a_number, name in [
+            (abs$(1), "partial"),
+            ((. + 1), "partial"),
+            (abs ..> str, "compose"),
+            (iter([1, 2])$[1:] |> reiterable |> .$[1:], "lazy_slice"),
+            (lift(max)(abs, abs), "lift"),
+        ]:
+            assert type(not_a_number).__name__ == name
+            assert_raises(=> not_a_number - 1, TypeError, err_has="'" + name + "'")
+        func: Any
+        for func in (max$(1), (. + 1), abs ..> str, lift(max)(abs, abs)):
+            assert pickle_round_trip(func)(-2) == func(-2)
+    return True
+
+
 data UpdatedChecked(low, high):
     def _replace(self, **changes):  # type: ignore
         low = changes.pop("low", self.low)
@@ -2071,7 +2124,8 @@ def lazy_fmap_and_zip_test() -> bool:
     assert Expected(1).and_then(const(inner)) is inner and Expected(1).and_then(const(failed)) is failed
     assert Expected(None).and_then(x => Expected((x, 1))) == Expected((None, 1))
     assert failed.and_then(noted) is failed  # type: ignore
-    assert_raises(=> Expected(1).and_then(const(5)), TypeError, err_has="Expected.join() requires an Expected[Expected[_]]")  # type: ignore
+    assert_raises(=> Expected(1).and_then(const(5)), TypeError, err_has="Expected.and_then() requires a function that returns an Expected, but it returned an object of type 'int'")  # type: ignore
+    assert_raises(=> Expected(1).join(), TypeError, err_has="Expected.join() requires an Expected[Expected[_]]")  # type: ignore
     assert_raises(=> Expected(1).and_then(x => (raise)(KeyError(x))), KeyError)
     assert JoinsToSelf(1).and_then(const(5)) == JoinsToSelf(5)  # type: ignore
     assert NeverMaps(inner).and_then(noted) is inner  # type: ignore
@@ -6059,6 +6113,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert iter_getitem_fast_paths_test()
     assert pipe_into_starred_partial_test()
     assert safe_call_test()
+    assert error_messages_test()
     assert single_updates_test()
     assert partial_attrs_test()
     assert data_comparisons_test()
