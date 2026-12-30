@@ -3349,7 +3349,7 @@ which is equivalent to
 ```
 such that the last statement in the block must be an expression, which is assigned to `<var>`.
 
-The variables defined in `<body>` are the ones that its own statements assign to, import, or define, other than any that it declares `global` or `nonlocal`. As usual in Python, the parameters and local variables of functions defined in `<body>` are separate variables, even if they have the same names. Since the variables of `<body>` are new variables, they never change ones with the same names outside of the `where` statement. If `<stmt>` is an assignment to such a name, it assigns to the variable outside, though it uses the one from `<body>` everywhere else, so `x = x + 1 where:` with `x = 2` as its `<body>` sets `x` to `3`.
+The variables defined in `<body>` are the ones that its own statements assign to, import, or define, other than any that it declares `global` or `nonlocal`. As usual in Python, the parameters and local variables of functions defined in `<body>` are separate variables, even if they have the same names. Since the variables of `<body>` are new variables, they never change ones with the same names outside of the `where` statement. If `<stmt>` is an assignment to such a name, it assigns to the variable outside, though it uses the one from `<body>` everywhere else, so `x = x + 1 where:` with `x = 2` as its `<body>` sets `x` to `3`. As they're only available in the `where` statement itself, Coconut warns about using one anywhere else as an undefined name.
 
 The `where:` for a [`match` expression](#match-expressions) goes on a line of its own after the `match` block instead, at the same indentation as the statement, while one for just one of its cases goes after the case's result:
 ```coconut

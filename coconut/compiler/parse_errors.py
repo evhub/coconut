@@ -995,6 +995,51 @@ where_line_re = lazy_regex(r"where[ \t]*:\Z")
 ends_with_where_re = lazy_regex(r"(?<![\w.])where[ \t]*:\Z")
 
 
+# a 'where:' with (the start of) its block after it on the same line
+where_colon_re = lazy_regex(r"(?<![\w.])where[ \t]*:(?!=)")
+
+
+def enclosing_where(original, loc):
+    """Get (where the statement that it's for starts, where its block ends, where the line with the 'where:' starts) for the innermost
+    'where:' block that loc is in, or None."""
+    line_start, line_end = line_bounds(original, loc)
+    where_match = where_colon_re.search(top_level_text(original[line_start:loc]))
+    if where_match:
+        header = (line_start, original[line_start:line_end])
+        block_end = line_end
+    else:
+        header = enclosing_header(original, loc)
+        while header is not None and not ends_with_where_re.search(strip_comment(strip_line(header[1])).rstrip()):
+            header = enclosing_header(original, header[0])
+        if header is None:
+            return None
+        block_end = next(lines_after_block(original, header), (len(original), None))[0]
+    stmt_start = header[0]
+    # (one on a line of its own is for the match expression lined up with it)
+    if strip_line(header[1]).startswith("where"):
+        header_indent = indentation_of(header[1])
+        for prev_start, prev_line in previous_lines(original, header[0]):
+            if indentation_of(prev_line) <= header_indent:
+                stmt_start = prev_start
+                break
+    return stmt_start, block_end, header[0]
+
+
+def match_expr_where_without_colon(original, loc):
+    """Get (message, where it points) if what makes the 'match' block whose case is at loc not a match expression is that the 'where:' after
+    it is missing its ':', or None."""
+    header = enclosing_header(original, loc)
+    if header is None or not in_match_expr(original, loc):
+        return None
+    after = next(lines_after_block(original, header), None)
+    if after is None or not re.match(r"where\b(?![ \t]*:)", strip_line(after[1])):
+        return None
+    return (missing_where_colon_message, after[0] + len(after[1]) - len(strip_line(after[1])))
+
+
+missing_where_colon_message = "expected ':' and then an indented block after 'where' (as in 'where:' followed by 'y = 1')"
+
+
 def is_last_in_block(original, header):
     """Whether the block of header, the (start index, line) of a processed line, is the last thing in the block that header is
     in, other than a 'where:' for it."""

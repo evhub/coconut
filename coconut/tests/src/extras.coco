@@ -4402,6 +4402,27 @@ line 6''')
         "try:\n    abc\nfinally:\n    try: pass\n    except NameError: pass",
     ):
         assert_raises(=> parse(undefined_code, "block"), CoconutStyleError, err_has="found undefined name 'abc'")
+    # what only where blocks define, outside of the statements that they're for
+    for where_code, where_ln, use_ln in (
+        ("def f(x):\n    z = abc + x where:\n        abc = 1\n    return abc, z", 2, 4),
+        ("def f(x):\n    print(abc)\n    return abc + x where:\n        abc = 1", 3, 2),
+        ("def f(x):\n    z = match x:\n        case 1 = abc\n    where:\n        abc = 5\n    return abc, z", 4, 6),
+        ("def f(x):\n    z = x where:\n        for abc in x:\n            print(abc)\n    y = 1\n    return (=> abc), z, y", 2, 6),
+        ("z = y where:\n    y = abc where:\n        abc = 1\n    v = abc\n    print(v)", 2, 4),
+        ("x = abc where: abc = 1\nprint(x, abc)", 1, 2),
+        ("class A:\n    x = abc where:\n        import abc\n    y = abc", 2, 4),
+    ):
+        assert_raises(=> parse(where_code, "block"), CoconutStyleError, err_has=f"found undefined name 'abc' (what the 'where' block on line {where_ln} defines can only be used in the statement that it's for, so to use 'abc' in others too, define it before them instead) (add '# NOQA' to suppress) (remove --strict to downgrade to a warning) (line {use_ln})")
+    for where_code in (
+        "abc = 1\nx = abc where:\n    abc = 2\nprint(x, abc)",
+        "def f(x):\n    abc = abc + x where:\n        abc = 1\n    return abc",
+        "def f(x):\n    y = abc where:\n        abc = x\n    z = abc where:\n        abc = y\n        abc += 1\n    return y, z",
+        "def f(x):\n    global abc\n    y = abc where:\n        global abc\n        abc = x\n    return y, abc",
+        "def f(x) = match x:\n    case 0 = abc\n    case _ = [abc for _ in x]\nwhere:\n    abc = 1",
+        "case def f:\n    case(0) = abc where:\n        abc = 1\n    case(x) = abc + x where: abc = 2",
+        "def f(x):\n    y = g() where:\n        def g() = abc + x where:\n            abc = 1\n    try:\n        return abc\n    except NameError:\n        return y",
+    ):
+        assert parse(where_code, "block"), where_code
     # (a pattern that starts like a definition doesn't define a name)
     for undefined_code in (
         "data abc(1) = 1",

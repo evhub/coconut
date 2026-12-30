@@ -317,6 +317,7 @@ from coconut.compiler.parse_errors import (
     why_no_colon_in_op,
     line_bounds,
     enclosing_header,
+    enclosing_where,
     indentation_of,
     strip_line,
     strip_comment,
@@ -1332,6 +1333,8 @@ class Compiler(Grammar, CompilerSettings):
         self.missing_defs = defaultdict(list)
         self.explained_mistakes = set()
         self.undefined_name_locs = set()
+        # the names that where blocks bind (see other_where_with)
+        self.where_names = set()
         # the names of the imports that got a warning about being shadowed
         self.shadowed_import_names = set()
         # pipes into (or compositions of) calls of built-ins like xs |> map(f), to warn about if the built-in isn't shadowed,
@@ -23045,6 +23048,7 @@ else:
             for where_context in self.parsing_context["where"]:
                 if where_context["assigns"] is not None:
                     where_context["assigns"].add(name)
+                    self.where_names.add(name)
 
         cls_context = self.current_parsing_context("class")
         expr_setnames_context = self.current_parsing_context("expr_setnames")
@@ -23886,7 +23890,7 @@ else:
             current_context = current_context["parent"]
         current_scope = scope
         while current_scope is not None:
-            if current_scope["all_vars"] is None or name in current_scope["all_vars"]:
+            if current_scope["all_vars"] is None or name in current_scope["all_vars"] and self.other_where_with(original, loc, name, current_scope) is None:
                 return False
             # (Python itself defines these in the body of a class, and this in the methods of one)
             if current_scope.get("is_class") and name in (("__module__", "__qualname__") if current_scope is scope else ("__class__",)):
@@ -23930,6 +23934,39 @@ else:
         if in_try_for_name_error(*outer_text(original, loc)):
             return False
         return True
+
+    def other_where_with(self, original, loc, name, scope):
+        """If all that binds the given name in the given scope is in where blocks that aren't for the statement that loc is in, so that
+        name isn't defined at loc, get where the line with the 'where:' of the last one before loc (or else the first one after it)
+        starts, otherwise None."""
+        if name not in self.where_names:
+            return None
+        bind_locs = scope["bindings"].get(name)
+        if not bind_locs:
+            return None
+        outer_original, outer_loc = outer_text(original, loc)
+        # (the names are all bound by now, so this only has to be done once for each of them)
+        where_spans = scope.setdefault("where_spans", {})
+        cache_key = (outer_original, name, len(bind_locs))
+        if cache_key not in where_spans:
+            spans = set()
+            for bind_loc in bind_locs:
+                # (what's bound somewhere else, such as in an f-string, isn't something that this can tell anything about)
+                is_outer = outer_original.startswith(name, bind_loc) and not outer_original.startswith("\\", bind_loc - 1)
+                span = enclosing_where(outer_original, bind_loc) if is_outer else None
+                if span is None or self.declares_nonlocal(outer_original[span[2]:span[1]], name):
+                    spans = None
+                    break
+                spans.add(span)
+            where_spans[cache_key] = spans
+        spans = where_spans[cache_key]
+        if spans is None or any(stmt_start <= outer_loc < block_end for stmt_start, block_end, _ in spans):
+            return None
+        return max((where_start for _, _, where_start in spans), key=lambda where_start: (where_start <= outer_loc, -abs(where_start - outer_loc)))
+
+    def declares_nonlocal(self, code, name):
+        """Determine whether the given processed source might declare name global or nonlocal."""
+        return any(name in name_regex.findall(names) for names in re.findall(r"(?<![\w.])(?:global|nonlocal)[ \t]+([^\n;#]*)", code))
 
     def is_matches_var(self, name, scope):
         """Determine whether a not pattern or the pattern of a matches test in the scope chain binds the given name."""
@@ -24422,6 +24459,18 @@ else:
                 )
             ).format(name=name)
             suggestion = None
+        # a name that only the where blocks of other statements bind
+        where_scope = scope
+        while where_scope is not None:
+            where_start = self.other_where_with(original, loc, name, where_scope)
+            if where_start is not None:
+                message = (
+                    "found undefined name '{name}' (what the 'where' block on line {ln} defines can only be used in the statement that it's"
+                    + " for, so to use '{name}' in others too, define it before them instead)"
+                ).format(name=name, ln=self.adjust(lineno(where_start, outer_text(original, loc)[0])))
+                suggestion = None
+                break
+            where_scope = where_scope["parent"]
         # (the interpreter shows a NameError for an undefined name when it runs the code anyway, so it only warns when
         #  there's more to say about it, as in 'square(n) = n * n')
         if self.interpreter_names is not None and message == generic_message and name not in self.interpreter_names:
