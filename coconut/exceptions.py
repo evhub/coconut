@@ -43,6 +43,7 @@ from coconut.util import (
     get_displayable_target,
     normalize_newlines,
     highlight,
+    to_text,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -256,7 +257,7 @@ class CoconutSyntaxError(CoconutException):
         if ln is not None:
             message_parts += [" (line ", str(ln)]
             if filename is not None:
-                message_parts += [" in ", repr(filename)]
+                message_parts += [" in '", to_text(filename), "'"]
             message_parts += [")"]
         if source:
             if point is None:

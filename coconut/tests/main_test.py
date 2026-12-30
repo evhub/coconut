@@ -53,6 +53,7 @@ else:
     coverage_ctracer_installed = True
 
 from coconut.util import (
+    relative_path,
     noop_ctx,
     get_target_info,
     univ_open,
@@ -5598,7 +5599,8 @@ def running_watch(args, log_path):
     with open(log_path, "w") as log_file:
         # (in a session of its own so that it and everything it starts can all be killed if anything goes wrong)
         new_session_kwargs = {} if WINDOWS else dict(preexec_fn=os.setsid) if PY2 else dict(start_new_session=True)
-        with using_env_vars({"COCONUT_USE_COLOR": "FALSE"}):
+        # (read_log reads it as UTF-8, which isn't what Python writes to files on Windows by default)
+        with using_env_vars({"COCONUT_USE_COLOR": "FALSE", "PYTHONIOENCODING": "utf-8"}):
             proc = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, **new_session_kwargs)
         try:
             watch = WatchProcess(proc, log_path)
@@ -11330,6 +11332,48 @@ print(sub_mod.data, read_text("app_pkg.sub", "data.txt"), app_mod.x, os.path.rel
                 assert contents == formatted, (contents, formatted)
                 stdout, stderr, retcode = call_output(["coconut-run", path], cwd=temp_dir, color=False)
                 assert retcode == 0 and "".join(stdout).strip() == str(list(map(ord, text))), (formatted, stdout, stderr)
+
+    if PY35 and not WINDOWS:  # (making links needs special permission on Windows, where RUNNER~1 in CI's temporary directory tests the same thing)
+        def test_linked_folders(self):
+            # as in Python, what's found through a link is shown to be where it was found
+            with using_temp_files({
+                "real/linked_pkg/__init__.coco": "from .sub import double\n",
+                "real/linked_pkg/sub.coco": "def double(x) = x * 2\n",
+                "real/linked_mod.coco": "import linked_pkg\nx = linked_pkg.double <| 2\n",
+                "real/test_linked.coco": "from linked_mod import x\ndef test_x():\n    assert x == 5\n",
+                "try_import.py": """
+import os, sys
+if sys.argv[1] == "cache":
+    import coconut.api
+else:
+    import coconut.pytest_plugin
+    sys.meta_path.insert(0, coconut.pytest_plugin.in_place_importer)
+link = os.path.join(os.getcwd(), "link")
+sys.path.append(link)
+import linked_pkg, linked_mod
+from linked_pkg import sub
+assert linked_mod.x == 4
+assert linked_pkg.__file__ == os.path.join(link, "linked_pkg", "__init__.py"), linked_pkg.__file__
+assert linked_pkg.__path__[0] == os.path.join(link, "linked_pkg"), linked_pkg.__path__
+assert sub.__file__ == os.path.join(link, "linked_pkg", "sub.py"), sub.__file__
+assert linked_mod.__file__ == os.path.join(link, "linked_mod.py"), linked_mod.__file__
+print("<success>")
+""",
+            }) as temp_dir:
+                link = os.path.join(temp_dir, "link")
+                os.symlink(os.path.join(temp_dir, "real"), link)
+                for mode in "cache", "cache", "in place", "in place":
+                    call_python(["try_import.py", mode], cwd=temp_dir, assert_output=True)
+                if PY37:
+                    stdout, stderr, retcode = call_output(
+                        [sys.executable, "-m", "pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider", os.path.join(link, "test_linked.coco")],
+                        cwd=temp_dir,
+                        color=False,
+                    )
+                    assert retcode == 1 and ">       assert x == 5\n" in "".join(stdout), (stdout, stderr)
+                assert relative_path(os.path.join(temp_dir, "real", "a.coco"), link) == "a.coco"
+                assert relative_path(os.path.join(link, "a.coco"), os.path.join(temp_dir, "real")) == "a.coco"
+                assert relative_path(os.path.join(temp_dir, "a.coco"), link) == os.path.join("..", "a.coco")
 
     def test_import_hook_packages(self):
         with using_temp_files({
