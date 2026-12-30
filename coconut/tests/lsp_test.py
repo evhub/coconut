@@ -724,6 +724,7 @@ def main(xs):
             xs[1])
         return f(1, value)  # why"""),
     ("def main(xs) = f(«g(xs)», 2)", "Extract variable", "def main(xs) =\n    value = g(xs)\n    f(value, 2)"),
+    ("def main(xs) = f((«x => g(x)»)(1))", "Extract variable", "def main(xs) =\n    value = x => g(x)\n    f((value)(1))"),
     ("def main(xs):\n    value = 1\n    return f(value + «xs[0]»)", "Extract variable", "def main(xs):\n    value = 1\n    value2 = xs[0]\n    return f(value + value2)"),
     # (but not if it'd be evaluated earlier than something that matters, more or less often, or somewhere else)
     ("def main(xs) = f(g(1), «g(2)»)", "Extract variable", None),
@@ -750,6 +751,7 @@ def main(xs):
     ("def main(xs) = [«f(x, xs[0])» for x in xs]", "Extract function", "def new_function(x, xs) = f(x, xs[0])\n\n\ndef main(xs) = [new_function(x, xs) for x in xs]"),
     ("def main(xs) = f(sum(x + i for i, x in «enumerate(xs)»), 2)", "Extract function", "def new_function(xs) = enumerate(xs)\n\n\ndef main(xs) = f(sum(x + i for i, x in new_function(xs)), 2)"),
     ("def main(xs) = f(sum(x + i for i, «x in enumerate(xs)»), 2)", "Extract function", None),
+    ("def main(xs):\n    y = f(z) where:\n        «z = g(xs)»\n    return y", "Extract function", None),
     ('__all__ = «["main"]»\ndef main(xs) = 1', "Extract function", None),
     # (or from statements)
     ("def main(xs):\n    total = 0\n    «for x in xs:\n        total += f(x)\n        # the last one\n        last = g(x)\n    total *= 2»\n    return total", "Extract function", """\

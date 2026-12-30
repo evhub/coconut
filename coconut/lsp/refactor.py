@@ -1429,7 +1429,7 @@ class Refactorer(object):
         indent = self.indent_of(line) + self.indent_unit()
         end = end_of([equals])
         head = "\n" + indent + new + "\n" + indent
-        if is_whole or self.span(node.items)[0] == (start_line, start_col):
+        if self.span(node.items)[0] == (start_line, start_col):
             edit = self.replacement(node.items, name)
             return [end + edit[2:4] + (head + edit[4],)]
         return [end + (start_line, start_col, head), self.replacement(node.items, name)]
@@ -1580,6 +1580,8 @@ class Refactorer(object):
         check(real_end <= end or not self.text[self.offset(end):self.offset(real_end)].strip())
         check(not after or after.startswith("#"))
         selected = siblings[i:last + 1]
+        # (what a where block assigns is used by the statement above it)
+        check(not self.is_in_where(path))
         # (what's in a match block or a case def are its cases)
         check(not selected[0].items[0].is_name(*_CONTINUATIONS) and not FileScopes.has_cases(siblings) and not self.is_old_case(path) and (len(path) < 2 or not self.is_case_def(path[-2])))
         following = siblings[last + 1] if last + 1 < len(siblings) else None
