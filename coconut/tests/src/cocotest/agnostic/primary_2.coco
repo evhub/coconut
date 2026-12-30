@@ -1928,6 +1928,7 @@ def reiterable_errors_test() -> bool:
     """Test that an error in something reiterable is raised every time rather than the items stopping there or it being skipped."""
     import copy as copy_module
     import gc
+    import itertools
     import threading
     def untyped(x: Any) -> Any = x
     def fails(at: int = 2):
@@ -1941,12 +1942,13 @@ def reiterable_errors_test() -> bool:
         def __iter__(self) = fails()
         def __copy__(self):
             raise TypeError
+    lazy_py_map = getattr(itertools, "imap", py_map)  # (Python 2's own map isn't lazy)
     def make_all() = [
         reiterable(fails()),
         recursive_generator(fails)(2),
         (| 0, 1, 1 // 0, 3 |),
         (| 0, 1 |) :: (| 1 // 0 |) :: [3],
-        reiterable(py_map(invert, iter([1, 1, 0, 1]))),
+        reiterable(lazy_py_map(invert, iter([1, 1, 0, 1]))),
         reiterable(map(invert, iter([1, 1, 0, 1]))),
         reiterable(untyped(FailsToCopy())),
         reiterable(fails())$[0:],
