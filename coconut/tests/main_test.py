@@ -32,6 +32,10 @@ import time
 import json
 from io import StringIO
 from contextlib import contextmanager
+if sys.version_info >= (3,):
+    import queue
+else:
+    import Queue as queue
 if sys.version_info >= (2, 7):
     import importlib
 else:
@@ -5618,6 +5622,31 @@ class KernelDebugger(object):
         self.num_requests = 0
         self.cells = {}
         self.output = ""
+        self.stacks_file = None
+
+    def save_stacks_to(self, stacks_file):
+        """Have the kernel write its process ID and, when it's sent SIGUSR1, what each of its threads is doing to the given file."""
+        self.stacks_file = stacks_file
+        # (leaving no variables behind, since the debugger would show them)
+        assert self.run_cell("""
+import faulthandler, os, signal
+stacks_file = open(%r, "w")
+stacks_file.write(str(os.getpid()) + "\\n")
+stacks_file.flush()
+faulthandler.register(signal.SIGUSR1, file=stacks_file, all_threads=True)
+del faulthandler, os, signal, stacks_file
+""" % (stacks_file,)) is None
+
+    def get_stacks(self):
+        """Get what each of the kernel's threads is doing."""
+        if self.stacks_file is None:
+            return "(unknown)"
+        with univ_open(self.stacks_file) as opened:
+            pid = int(opened.readline())
+        os.kill(pid, signal.SIGUSR1)
+        time.sleep(1)
+        with univ_open(self.stacks_file) as opened:
+            return opened.read()
 
     def request(self, command, **arguments):
         """Send a request to the debugger and get the body of the reply to it."""
@@ -5630,7 +5659,10 @@ class KernelDebugger(object):
         })
         self.client.control_channel.send(request)
         while True:
-            reply = self.client.get_control_msg(timeout=120)
+            try:
+                reply = self.client.get_control_msg(timeout=120)
+            except queue.Empty:
+                raise AssertionError("no reply to %r with %r from the kernel, whose threads are at:\n%s" % (command, arguments, self.get_stacks()))
             if reply["parent_header"].get("msg_id") == request["header"]["msg_id"]:
                 # (not every successful reply says that it is)
                 assert reply["content"] and reply["content"].get("success", True), (command, arguments, reply["content"])
@@ -11963,6 +11995,7 @@ def describe(shape):
                 with using_temp_files({"debug_helper.coco": helper}) as temp_dir:
                     with using_kernel(kernel_dict, temp_dir, cwd=temp_dir) as client:
                         debugger = KernelDebugger(client)
+                        debugger.save_stacks_to(os.path.join(temp_dir, "stacks.txt"))
 
                         # only the user's variables should be shown, whether or not the debugger has been turned on
                         assert debugger.run_cell("xs = [1, 2] |> map$(.+1) |> list\ndef f(0) = 0") is None
