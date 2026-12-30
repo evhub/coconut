@@ -14,7 +14,7 @@ depth: 2
 
 ## Overview
 
-This documentation covers all the features of the [Coconut Programming Language](http://coconut-lang.org/), and is intended as a reference/specification, not a tutorialized introduction. For an introduction to and tutorial of Coconut, see [the tutorial](./HELP.md).
+This documentation covers all the features of the [Coconut Programming Language](http://coconut-lang.org/), and is intended as a reference/specification, not a tutorialized introduction. For an introduction to and tutorial of Coconut, see [the tutorial](./HELP.md). After how to install and compile Coconut, the sections from [Operators](#operators) to [Built-Ins](#built-ins) cover the language itself, and the ones after that cover using it with [other tools](#integrations), in [your projects](#working-on-projects), and [from Python code](#coconut-api).
 
 Coconut is a **functional programming language** that **compiles to [Python](https://www.python.org/)**. Since **all valid Python is valid Coconut**, Coconut is a strict extension of Python meant to bring modern functional programming features to Python.
 
@@ -29,7 +29,6 @@ Though Coconut syntax is primarily based on that of Python, other languages that
 #### Try It Out
 
 If you want to try Coconut in your browser, use the playground on [Coconut's website](http://coconut-lang.org/#playground), which runs the latest released version of Coconut (see [In the Browser](#in-the-browser) for how to do the same on your own page).
-
 
 #### Coming from Another Functional Language
 
@@ -69,6 +68,7 @@ Some things that work differently from most of those languages:
 - All [custom operators](#precedence) have the same precedence, so chains that mix them may need parentheses.
 - `f >> g` shifts bits and `f . g` looks up an attribute, so neither composes functions.
 - Tail calls [don't use up the stack](#tail-call-optimization). In an `async` function, that's only the function's calls of itself (as in `return await loop(...)`), not its calls of other `async` functions.
+
 
 ## Installation
 
@@ -117,27 +117,6 @@ brew install coconut
 
 _Note: Coconut's Homebrew formula may not always be up-to-date with the latest version of Coconut._
 
-#### In the Browser
-
-Coconut runs in the browser using [Pyodide](https://pyodide.org/), where it can be installed with Pyodide's [`micropip`](https://micropip.pyodide.org/). Install Coconut's parser, [`cPyparsing`](https://github.com/evhub/cpyparsing), first where you can, since otherwise Coconut uses the pure-Python [`pyparsing`](https://github.com/pyparsing/pyparsing) version 2 instead, which compiles about three times slower:
-```coconut_python
-import micropip
-try:
-    await micropip.install("cpyparsing")
-except ValueError:  # there's no cPyparsing wheel for this version of Pyodide
-    pass
-await micropip.install("coconut")
-```
-`cPyparsing` has WebAssembly wheels for Pyodide 0.29.4 and later 0.29 releases (Python 3.13), Pyodide 314 (Python 3.14), and the prereleases of Pyodide 315 (Python 3.15). Other versions of Pyodide can't install it (including Pyodide 0.28.0 through 0.29.3, whose `micropip` doesn't recognize those wheels), so there Coconut falls back to `pyparsing`.
-
-Once Coconut is installed, [`coconut.api`](#coconut-api) works as usual, including [`coconut_exec`](#coconut_exec) and [`coconut_eval`](#coconut_eval) for running Coconut code, [`parse`](#parse) for compiling it, [`cmd`](#cmd) for compiling files in Pyodide's file system, and [automatic compilation](#automatic-compilation) for importing `.coco` files. Code that was compiled ahead of time runs there too, without needing Coconut to be installed.
-
-Some things to be aware of:
-
-- Coconut's requirements install `pyparsing` version 2 in the browser (even when `cPyparsing` is installed), which can't be installed alongside the newer `pyparsing` that some of Pyodide's packages (such as `matplotlib`) require: `micropip` refuses to install Coconut once a newer `pyparsing` has been loaded, and if Coconut is installed first, those packages fail to import. `cPyparsing` has a name of its own, so it doesn't conflict with them: with `cPyparsing` installed, you can install Coconut without its requirements instead, with `await micropip.install("coconut", deps=False)`, along with whichever of them your code needs (such as `anyio`, which [`async_map`](#async_map) uses). Without `cPyparsing`, to use such a package from Coconut code in the browser, compile the code ahead of time instead, since running compiled code doesn't need `pyparsing` (or Coconut).
-- Browsers have no terminals or subprocesses, so the interpreter and anything that runs another program (such as [`--mypy` and `--pyright`](#type-checking)) aren't available, and `--jobs` is ignored.
-- There are no processes or threads either, so [`process_map` and `thread_map`](#process_map-and-thread_map) (and everything based on them, such as `collectby.using_threads`) call the function in the calling thread instead, one item at a time.
-
 #### Optional Dependencies
 
 Coconut also has optional dependencies, which can be installed by entering
@@ -172,6 +151,27 @@ pip install coconut-develop
 which will install the most recent working version from Coconut's [`develop` branch](https://github.com/evhub/coconut/tree/develop). Optional dependency installation is supported in the same manner as above. For more information on the current development build, check out the [development version of this documentation](https://coconut.readthedocs.io/en/develop/DOCS.html). Be warned: `coconut-develop` is likely to be unstable—if you find a bug, please report it by [creating a new issue](https://github.com/evhub/coconut/issues/new).
 
 _Note: if you have an existing release version of `coconut` installed, you'll need to `pip uninstall coconut` before installing `coconut-develop`._
+
+#### In the Browser
+
+Coconut runs in the browser using [Pyodide](https://pyodide.org/), where it can be installed with Pyodide's [`micropip`](https://micropip.pyodide.org/). Install Coconut's parser, [`cPyparsing`](https://github.com/evhub/cpyparsing), first where you can, since otherwise Coconut uses the pure-Python [`pyparsing`](https://github.com/pyparsing/pyparsing) version 2 instead, which compiles about three times slower:
+```coconut_python
+import micropip
+try:
+    await micropip.install("cpyparsing")
+except ValueError:  # there's no cPyparsing wheel for this version of Pyodide
+    pass
+await micropip.install("coconut")
+```
+`cPyparsing` has WebAssembly wheels for Pyodide 0.29.4 and later 0.29 releases (Python 3.13), Pyodide 314 (Python 3.14), and the prereleases of Pyodide 315 (Python 3.15). Other versions of Pyodide can't install it (including Pyodide 0.28.0 through 0.29.3, whose `micropip` doesn't recognize those wheels), so there Coconut falls back to `pyparsing`.
+
+Once Coconut is installed, [`coconut.api`](#coconut-api) works as usual, including [`coconut_exec`](#coconut_exec) and [`coconut_eval`](#coconut_eval) for running Coconut code, [`parse`](#parse) for compiling it, [`cmd`](#cmd) for compiling files in Pyodide's file system, and [automatic compilation](#automatic-compilation) for importing `.coco` files. Code that was compiled ahead of time runs there too, without needing Coconut to be installed.
+
+Some things to be aware of:
+
+- Coconut's requirements install `pyparsing` version 2 in the browser (even when `cPyparsing` is installed), which can't be installed alongside the newer `pyparsing` that some of Pyodide's packages (such as `matplotlib`) require: `micropip` refuses to install Coconut once a newer `pyparsing` has been loaded, and if Coconut is installed first, those packages fail to import. `cPyparsing` has a name of its own, so it doesn't conflict with them: with `cPyparsing` installed, you can install Coconut without its requirements instead, with `await micropip.install("coconut", deps=False)`, along with whichever of them your code needs (such as `anyio`, which [`async_map`](#async_map) uses). Without `cPyparsing`, to use such a package from Coconut code in the browser, compile the code ahead of time instead, since running compiled code doesn't need `pyparsing` (or Coconut).
+- Browsers have no terminals or subprocesses, so the interpreter and anything that runs another program (such as [`--mypy` and `--pyright`](#type-checking)) aren't available, and `--jobs` is ignored.
+- There are no processes or threads either, so [`process_map` and `thread_map`](#process_map-and-thread_map) (and everything based on them, such as `collectby.using_threads`) call the function in the calling thread instead, one item at a time.
 
 
 ## Compilation
@@ -351,155 +351,6 @@ On Python 3.4+, `coconut-run` will use a `__coconut_cache__` directory to cache 
 
 Tracebacks from code that Coconut runs without writing it to a file still show each line of the compiled Python that raised, as they would if the compiled Python had been written to a file. That includes a source file run with `--run --no-write`, code passed with `-c` or piped in, and code entered at the interpreter, whose lines are shown under the filenames `<compiled from <source>>`, `<coconut -c>`, `<stdin>`, and `<coconut-input-N>`, respectively. As for all [compiled Coconut code](#tracebacks), unless `--no-line-numbers` is passed, the line of the Coconut source that each of those lines came from is shown under it. For code passed with `-c`, piped in, or entered at the interpreter, if the two lines are the same (other than spaces), or the compiled one only raises a `MatchError`, only the line and its number in the Coconut source are shown, as Python would. As with `python -c`, an uncaught exception in code passed with `-c` or piped in also makes Coconut's exit status 1 (after running the interpreter, if `--interact` is passed).
 
-#### Syntax Errors
-
-If a file has several syntax errors, Coconut shows all of the ones that it can find (up to 20) at once, in the order that they come in, so that they can all be fixed together:
-```
-CoconutParseError: expected an expression after '+' (line 1 in 'shapes.coco')
-  def double(x) = x +
-                    ~^
-CoconutParseError: expected ':' (line 4 in 'shapes.coco')
-  if side > 0
-            ^
-CoconutSyntaxError: unclosed open '(' (line 10 in 'shapes.coco')
-  print(area(3)
-       ^
-```
-
-Since one error can change what the code around it means, Coconut only shows an error if it's still there without the ones before it. Thus, there can be more errors once the ones that it did show are fixed. In particular, it only looks for one error in each statement, for none that come after a triple-quoted string that isn't closed, and for none in what uses a [custom operator](#custom-operators) that a statement with an error might have declared.
-
-#### Tracebacks
-
-Whenever [`coconut.api`](#coconut-api) has been imported, which includes running code with the `coconut` command or `coconut-run`, using [automatic compilation](#automatic-compilation), and anything run after `coconut --site-install`, tracebacks show where in the Coconut source each line of compiled Coconut code in them came from, and that line of the Coconut source, under the usual file, line number, and line of the compiled Python. For example:
-```
-Traceback (most recent call last):
-  File "/path/to/demo.py", line 4488, in <module>
-    (print)((list)((starmap)(safe_div, pairs)))
-    compiled from "/path/to/demo.coco", line 5:
-      pairs |> starmap$(safe_div) |> list |> print
-  File "/path/to/demo.py", line 4483, in safe_div
-    return a / b
-    compiled from "/path/to/demo.coco", line 1:
-      def safe_div(a, b) = a / b
-ZeroDivisionError: division by zero
-```
-
-When a statement spans multiple lines of Coconut code, its compiled code is split inside of its brackets (where newlines don't mean anything in Python) such that each of those lines that does something, such as call a function, gets a line of its own there too. So, an error points to the line of the statement that it came from, rather than just to the start of it. For example, if the pipeline above were instead
-```coconut
-(
-    pairs
-    |> starmap$(safe_div)
-    |> list
-    |> print
-)
-```
-then the first frame would be the `|> list`, since going through the `starmap` is what called `safe_div`:
-```
-  File "/path/to/demo.py", line 4490, in <module>
-    (list)(
-    compiled from "/path/to/demo.coco", line 8:
-      |> list
-```
-Likewise, when a call to a [pattern-matching function](#pattern-matching-functions) whose parameters are on several lines raises a [`MatchError`](#matcherror) because one of them didn't match its pattern (or because of the function's `if <cond>` guard), the error points to the line of that parameter (or of the guard).
-
-The exceptions are statements with a comment on them that says something about all of the line that it's on, like `# type: ignore`, `# noqa`, or `# pragma: no cover`, which are always compiled to one line, so that the comment still applies to all of the statement. Below Python 3.8, Python doesn't keep track of what line each part of an expression is on as precisely, so an error can point to another line of the same statement instead.
-
-As with Python's own built-ins, the functions that Coconut's built-ins and operators are implemented with, which are in the header of the compiled code, aren't shown, unless there's nothing else in the traceback. Neither is the compiled code that raises a [`MatchError`](#matcherror), since the error itself says what it does. Since [tail calls](#tail-call-optimization) are only run once the function that made them has returned, functions that ended in one aren't in tracebacks either, so there's a line in their place that says so:
-```
-  [Functions that had already made a tail call aren't shown here; compile with --no-tco to show them]
-```
-
-Warnings issued by compiled Coconut code show where in the Coconut source they came from the same way, e.g.:
-```
-/path/to/demo.py:4920: UserWarning: careful
-  warnings.warn("careful")
-    compiled from "/path/to/demo.coco", line 3:
-      warnings.warn("careful")
-```
-
-To find where each line came from, Coconut uses the `#N (line in Coconut source)` comments that it adds to compiled code unless `--no-line-numbers` is passed, along with the path to the Coconut source that the header of each compiled file gives. That path is relative to the compiled file, so it still works if the Coconut source and the compiled code are moved together. If the Coconut source can't be found, the line from the comment that `--keep-lines` adds is shown instead, if there is one. Those comments aren't shown in the traceback themselves, since they'd only repeat what's under them, except for one that `--keep-lines` added with a line that isn't what's there in the Coconut source now (e.g. since the source was changed after compiling it).
-
-Below Python 3.13, where Python's own `sys.excepthook` and `threading.excepthook` don't use the `traceback` module, importing `coconut.api` also replaces them, unless something else already has. To turn all of this off, call [`coconut.api.use_coconut_tracebacks(False)`](#use_coconut_tracebacks).
-
-#### Debugging
-
-To debug Coconut code by the lines of its Coconut source rather than those of the compiled Python, run it with
-```
-python -m coconut.debugger <source> <args>
-```
-where `<source>` is a Coconut file, a directory with a `__main__.coco` in it, or a Python file that Coconut compiled (`-m <module>` works too). As with [`coconut-run`](#coconut-scripts), any Coconut arguments (e.g. `--no-tco`) go before the `<source>`. This opens Python's debugger, [`pdb`](https://docs.python.org/3/library/pdb.html), with all of its usual commands, e.g.:
-```
-$ python -m coconut.debugger demo.coco
-> /path/to/demo.coco(1)<module>()
--> def safe_div(a, b) = a / b
-(Pdb) break 8
-Breakpoint 1 at /path/to/demo.coco:8
-(Pdb) continue
-> /path/to/demo.coco(8)<module>()
--> |> list
-(Pdb) p pairs |> map$(.[1]) |> list
-[2, 0]
-(Pdb) continue
-Traceback (most recent call last):
-  ...
-ZeroDivisionError: division by zero
-Uncaught exception. Entering post mortem debugging
-Running 'cont' or 'step' will restart the program
-> /path/to/demo.coco(1)safe_div()
--> def safe_div(a, b) = a / b
-(Pdb) p a, b
-(3, 0)
-```
-
-In the debugger:
-- Each Coconut statement is one step, however much Python it compiles to, except that when a statement spans multiple lines of Coconut code, each of them that does something, such as call a function, is a step of its own, in the order that they're run in (so a pipeline goes from top to bottom). Breakpoints can be put on any of those lines too, including in lambdas, while one on any other line of a statement is put on the last line before it that does something. (Below Python 3.8, or on implementations of Python other than CPython, all of a statement is one step, on its first line.)
-- `break <function>` sets a breakpoint in every definition of a function that has more than one (with [`addpattern`](#addpattern)), and `args` shows the arguments that a pattern-matching function was called with.
-- Expressions, statements, and the conditions of breakpoints can be written in Coconut or Python (if something is valid as both, it's Python, except on Python 2). Something that starts with the name of a `pdb` command needs a `!` in front of it (e.g. `!n = 5`), unless what follows is a Coconut operator (e.g. `n |> f`).
-- Code that Coconut generates, such as the header, isn't shown or stepped into.
-- `breakpoint()` stops in the debugger, rather than calling [`coconut.embed`](#coconutembed).
-- Coconut modules that the program imports can be debugged the same way, whether they've been compiled already or are compiled when they're imported.
-
-Since [tail calls](#tail-call-optimization) are only run once the function that made them has returned, a function that ended in a tail call isn't in the stack (which `where` shows) while what it called is running. To see the full stack, pass `--no-tco`.
-
-`coconut.debugger` also has versions of [`pdb`'s functions](https://docs.python.org/3/library/pdb.html#pdb.set_trace) for use from Coconut code, whether or not it's being run in the debugger: `set_trace()` starts debugging where it's called, `post_mortem()` debugs the exception that's being handled (or the one that it's passed), and `pm()`, for use in the interpreter, debugs the last uncaught exception. If the code wasn't run in the debugger, they show the lines of the compiled Python along with the Coconut lines that they came from.
-
-To debug Coconut code in VS Code, open a Coconut file and use **Debug Coconut File** from the [Coconut extension](https://marketplace.visualstudio.com/items?itemName=evhub.coconut). Any other editor that can use [`debugpy`](https://github.com/microsoft/debugpy) can also debug Coconut code, by having `debugpy` run the module `coconut.debugger` with the arguments `--run <source> <args>`. `--run` runs the program without `pdb`, such that whichever debugger is in use sees the Coconut source rather than the compiled Python, so breakpoints, stepping, the call stack, variables, and expressions and conditions written in Coconut all work (though, for the same reason that they aren't in the stack, stepping over a tail call goes into what it calls unless you pass `--no-tco`). For example, in Neovim with [`nvim-dap`](https://github.com/mfussenegger/nvim-dap) and [`nvim-dap-python`](https://github.com/mfussenegger/nvim-dap-python):
-```lua
-require("dap").configurations.coconut = {{
-  type = "python", request = "launch", name = "Debug Coconut file",
-  module = "coconut.debugger", args = { "--run", "${file}" },
-}}
-```
-
-In JupyterLab, notebooks that use the Coconut kernel can be debugged with [JupyterLab's own debugger](#kernel).
-
-Files compiled with `--no-line-numbers` or `--minify` can only be debugged by the lines of the compiled Python.
-
-#### Profiling
-
-Python's profilers work on compiled Coconut code, e.g. `python -m cProfile -s cumtime demo.py` after compiling `demo.coco`. Functions are listed by the names they have in the Coconut code, but with their line numbers in the compiled Python. To find out where those are in the Coconut code, look at the `#N (line in Coconut source)` comments at the ends of those lines. Anything in `__coconut__.py` (or in the header, if the code was compiled in [standalone mode](#compilation-modes)) is one of Coconut's built-ins. As when [debugging](#debugging), since [tail calls](#tail-call-optimization) are only run once the function that made them has returned, that function's cumulative time doesn't include them, and they're shown as called by `tail_call_optimized_func`. To have them counted as part of the function that made them, compile with `--no-tco`.
-
-#### Running Modules
-
-The usual way to run Coconut code is to compile it and then run the compiled Python just like any other Python code, e.g. with
-```
-coconut my_package
-python -m my_package.my_module
-```
-or to enable [automatic compilation](#automatic-compilation) (e.g. by running `coconut --site-install` once), after which
-```
-python -m my_package.my_module
-```
-will compile `my_package/my_module.coco` (and anything else in `my_package` that it imports) on the fly before running it. If you can, using automatic compilation like that is the recommended way to run Coconut modules.
-
-As a convenience, Coconut also provides
-```
-coconut -m <module> --argv <args>
-```
-which looks up `<module>` the same way `python -m` would (in the current directory, then the rest of `sys.path`), compiles it along with the rest of the top-level package it's in (in place, exactly as `coconut <package directory>` would, such that the package's relative imports work), and then runs it with `python -m <module> <args>`. If `<module>` isn't in a package, only `<module>` itself is compiled. All the usual compilation options (e.g. `--target`, `--strict`, `--force`, `--mypy`) can be combined with `-m`, but not `--run`, `--interact`, `--watch`, `--no-write`, or a source path, since `-m` determines what to compile and always runs it.
-
-`-m` also works with [`coconut-run`](#coconut-scripts): `coconut-run -m <module> <args>` is equivalent to `coconut --target sys --keep-lines -m <module> --argv <args>`, passing any arguments after the module name to the module, except that it only shows errors and warnings about the code being compiled. Unlike `coconut-run <source>`, `coconut-run -m <module>` doesn't use a `__coconut_cache__` directory for the package that `<module>` is in, since `python -m` has to be able to import the compiled package (unless it can't write there, in which case the package is compiled automatically as it's imported). As with `coconut-run <source>`, [automatic compilation](#automatic-compilation) is enabled while `<module>` runs, with the same compilation options, so it can import any other Coconut code. (With `coconut -m`, that's only the case if automatic compilation is always enabled, with `coconut --site-install`.)
-
 #### Naming Source Files
 
 Coconut source files should, so the compiler can recognize them, use the extension `.coco`.
@@ -517,22 +368,6 @@ Files compiled by the `coconut` command-line utility will vary based on compilat
 There's one `__coconut__.py` for each package, in its base directory: the outermost directory with an `__init__.coco` that a file is in. The directories in between don't need an `__init__.coco` (Python treats those that don't have one as [namespace packages](https://packaging.python.org/en/latest/guides/packaging-namespace-packages/)), though [`--strict`](#strict-mode) warns about any that `.coco` files are directly in, since it's easy to forget.
 
 By default, if the `source` argument to the command-line utility is a file, it will perform standalone compilation on it, whereas if it is a directory, it will recursively search for all `.coco` files and perform package compilation on them. Thus, in most cases, the mode chosen by Coconut automatically will be the right one. But if it is very important that no additional files like `__coconut__.py` be created, for example, then the command-line utility can also be forced to use a specific mode with the `--package` (`-p`) and `--standalone` (`-a`) flags.
-
-##### Using Separately Compiled Code Together
-
-When Coconut code that was compiled separately is used in the same program (for example, a library that was compiled before it was published and the program that imports it), there can be more than one copy of the header, and so more than one copy of each of Coconut's built-ins:
-
-- Packages compiled in package mode by the same version of Coconut, with the same `--target` and the same `--strict` setting, all use the `__coconut__.py` of whichever of them is imported first, and so share all of their built-ins. (Coconut's output is always the same for the same version and options, so their `__coconut__.py` files are identical anyway.)
-- Packages compiled by different versions of Coconut, or with a different `--target` or `--strict` setting, each use their own `__coconut__.py`, since compiled code depends on the internals of the header it was compiled with. Every file compiled in standalone mode also has its own copy (which includes files run by [`coconut-run`](#coconut-scripts) or `coconut --run` and modules that aren't in a package that are compiled by [automatic compilation](#automatic-compilation)), as does code run in the interpreter (whose built-ins are those in `coconut.__coconut__`).
-
-Coconut makes the built-in types that are passed between such pieces of code work with every copy of the header:
-
-- There is only one [`MatchError`](#matcherror) class and only one [`CoconutWarning`](#coconutwarning) class, so a `MatchError` raised by any of them can be caught by `except MatchError` in any other, and a warning filter for `CoconutWarning` set up by any of them applies to the warnings of all of them. That's the class of whichever copy of the header was loaded first, whatever order the code is imported in, and it keeps the module it's from (and so is pickled as) when other copies are loaded. Since all of the code uses that one class, each version of these classes works with code compiled by any version of Coconut, and they're numbered so that a copy of the header with a newer version of one of them than the one in use updates it, while one with an older version leaves it alone.
-- An [`Expected`](#expected), [`multiset`](#multiset), [`frozendict`](#frozendict), or [`sentinel`](#sentinel) made by one of them is also an instance of the others' `Expected`, `multiset`, `frozendict`, or `sentinel`, so `isinstance` checks and class patterns such as `Expected(result)` accept it, as do `Expected`'s own methods (e.g. `.join()`). `Expected`s, `frozendict`s, and `multiset`s made by different copies are equal whenever their contents are (and such `Expected`s and `frozendict`s also hash the same).
-
-These are instances of each other's classes only when they're the same version of that type (which a version of Coconut that changes what one of them has or does increases). Each object is still an object of the class that made it, which is the class it is pickled and copied as (so that, for example, unpickling an `Expected` made by a library doesn't need a different package that happened to be imported first), and all of this only applies to the classes themselves, not to subclasses of them: an object of a subclass of one copy's `Expected` is an instance of every copy's `Expected`, but an `Expected` is only an instance of that subclass if it was made by it. Coconut's other built-in types (such as `map`, `count`, or `reiterable`) are different classes in each copy of the header, so an `isinstance` check against one of them only accepts objects made by code that uses the same copy, though such objects can otherwise be used by any Coconut (or Python) code as usual.
-
-The above requires all of the code involved to have been compiled by Coconut 3.4.0 or later. Code compiled by Coconut 3.3.1 or older only shares `MatchError` (not `CoconutWarning`), and not from a file compiled in standalone mode, whose `MatchError` other copies of the header can't find; its `Expected`s, `multiset`s, and `frozendict`s are only instances of their own copy's classes. [`addpattern`](#addpattern) can't add to its pattern-matching functions either, as they'd raise the `MatchError` instead of trying the new pattern. Each such copy of the header also changes the module that the shared `MatchError` says it's from to its own when it's loaded.
 
 #### Compatible Python Versions
 
@@ -570,61 +405,9 @@ To make Coconut built-ins universal across Python versions, Coconut makes availa
 
 _Note: Coconut's `repr` can be somewhat tricky, as it will attempt to remove the `u` before reprs of unicode strings on Python 2, but will not always be able to do so if the unicode string is nested. `!r`, `!a`, and `=` in f-strings use Coconut's `repr` on Python 2 as well._
 
-_Note: below Python 3.5, Python evaluates the keyword arguments of a call before what's unpacked with a `*` in it, even if they come after it. Coconut doesn't change that, so there, `f(*xs(), last=y())` calls `y` first. Otherwise, Coconut evaluates and unpacks what's in a call or display with `*` or `**` in it in the same order as the newest Python does._
-
-_Note: on Python 2, Coconut's `object` is a subclass of Python 2's `object` that gives classes inheriting from it Python 3's `__ne__` and `__bool__` (while `__next__` works in any class compiled with Coconut). Thus, on Python 2, `isinstance(x, object)` (and the class pattern `object()`) is only true for instances of classes that inherit from Coconut's `object`, not for built-in values like `5` or `"abc"`. To check for any object on every Python version, use `py_object` instead._
-
-_Note: Coconut's string literals are unicode strings on Python 2, while the names of classes and functions have to be native strings there, so code that needs to run on Python 2 should wrap a name that it gives to `type` or assigns to `__name__` in `py_str`, as in `type(py_str("Name"), (Base,), {})`._
-
-The built-in functions, and arguments of them, that Coconut makes available on Python versions that don't have them are:
-- `aiter` and `anext` (added in Python 3.10), including `anext`'s default;
-- `breakpoint` (Python 3.7) and `ascii` (Python 3);
-- the `strict` argument of `zip` (Python 3.10) and `map` (Python 3.14);
-- `start` as a keyword argument of `sum`, `base`, `exp`, and `mod` as keyword arguments of `pow`, inverses modulo something, as in `pow(38, -1, 97)`, `key=None` for `min` and `max`, and `reversed` of a `dict` or one of its views (Python 3.8);
-- the `default` argument of `min` and `max` (Python 3.4); and
-- on Python 2, the `flush` argument of `print`, the `encoding` and `errors` arguments of `bytes` (and objects with a `__bytes__` method), and Python 3's `round`, which gives an `int` unless it's given a number of digits, rounds halves to the closest even number, and calls `__round__`.
-
-[`frozendict`](#frozendict) and [`sentinel`](#sentinel) (Python 3.15) are Coconut built-ins as well. Methods that later versions added to the built-in types, such as `str.removeprefix`, aren't backported, and neither are `closure` in `exec`, `opener` in `open`, or the arguments that later versions let `eval` and `exec` take as keywords.
-
-Similarly, exception classes added in later Python versions are available on every Python version, as aliases of the class they subclass on Pythons that don't have them:
-- on Python 2 and Python 3.2, `FileNotFoundError`, `PermissionError`, `TimeoutError`, and the other `OSError` subclasses added in Python 3.3 are `EnvironmentError` (and the `ConnectionError` subclasses are `ConnectionError`);
-- before Python 3.5, `RecursionError` is `RuntimeError`;
-- before Python 3.6, `ModuleNotFoundError` is `ImportError`;
-- before Python 3.13, `PythonFinalizationError` is `RuntimeError`;
-- before Python 3.15, `ImportCycleError` is `ImportError`; and
-- so on, except for `StopAsyncIteration`, which is a new subclass of `Exception` before Python 3.5 (since aliasing `Exception` would make `except StopAsyncIteration` catch everything), and `ExceptionGroup` and `BaseExceptionGroup`, which are [backported](#backports) separately.
-
-Since these aliases are their base classes, an `except` clause for one also catches other exceptions of its base class on Pythons that don't have it (on Python 2, `except FileNotFoundError` catches any `IOError` or `OSError`).
-
 For standard library compatibility, **Coconut automatically maps imports under Python 3 names to imports under Python 2 names**. Thus, Coconut will automatically take care of any standard library modules that were renamed from Python 2 to Python 3 if just the Python 3 name is used. For modules or packages that only exist in Python 3, however, Coconut has no way of maintaining compatibility.
 
-Coconut also supports newer Python syntax on older targets wherever it can, including Python 3.15's [unpacking in comprehensions](https://peps.python.org/pep-0798/): `[*xs for xs in xss]` flattens one level of nesting, `{*xs for xs in xss}` collects the items into a set, `(*xs for xs in xss)` lazily iterates over them, and `{**d for d in ds}` merges dictionaries (later keys winning). These compile to nested comprehensions on targets below `3.15` and to native syntax on `--target 3.15` and above (which Pyright doesn't support yet, so with [`--pyright`](#pyright-integration), use a lower target).
-
-Python 3's starred assignment also works on every target, as in `a, *b = xs`, `for x, *ys in xss:`, or `with ctx as (a, *b):` (on Python 2 targets, including the universal target, a function that does what Python 3 would do unpacks the value being assigned).
-
-So do keyword-only and positional-only parameters, as in `def f(a, /, b, *, c=1)`, including in methods and lambdas: on targets without them (keyword-only parameters below `3`, and positional-only ones below `3.8`), a decorator makes a function that just has normal parameters take its arguments as Python would, with the same errors for the wrong ones. In CPython 3.8 and above, that changes the function itself, so calling it is just as fast as if the target were higher; elsewhere, it wraps the function in another one that checks its arguments. Type checkers see a signature that's as close as the target's syntax allows, which means that, on Python 2 targets, they don't report a call that leaves out a required keyword-only argument, or any wrong keyword arguments for a function that also has `*args`.
-
-[`except*` clauses](https://peps.python.org/pep-0654/) work on the universal target and on `--target 3` and above: below `3.11`, they compile to a single `except` clause that goes through them, which does the same thing as they do on Python 3.13 and above. Since what they catch is an [`ExceptionGroup`](#backports), an exception that one of them would handle raises an `ImportError` instead where nothing provides that (below Python 3.7, or without the `exceptiongroup` package below Python 3.11), while any other exception still goes through them.
-
-Likewise, Coconut supports Python 3.16's [`yield from` and `return` in `async` generators](https://peps.python.org/pep-0828/) on every target that supports `async` generators (`--target 3.5` and above, where `3.5` uses the [`async_generator` backport](#backports)). In an `async` generator, `yield from` delegates to an asynchronous iterable, forwarding values sent in with `asend`, exceptions thrown in with `athrow`, and closing with `aclose`, and evaluates to the value that iterable returns, while `return value` ends the generator with a `StopAsyncIteration` whose `value` attribute is the returned value (on `--target 3.5`, the value is only the exception's first argument). Below Python 3.16, `yield from` in an `async` generator compiles to an explicit delegation loop, and an `async` generator that returns a value is wrapped in an object that forwards everything to the underlying generator (so `inspect.isasyncgen` doesn't recognize it).
-
-Similarly, generators can return values (with `return value`, which `yield from` then evaluates to) on every target, including the universal target: below `--target 3.3`, where Python itself can't return values from generators, `return value` compiles to raising a `StopIteration`, and since that's an error on Python 3.7 and above ([PEP 479](https://peps.python.org/pep-0479/)), generator functions that return values are wrapped so that they still do there (any other `StopIteration` raised in a generator is still an error).
-
-Classes can also take keyword arguments on every target, as in `class A(B, metaclass=M, flag=True)`: on Python 2 targets (including the universal target), the class's metaclass creates it with them, once, as in Python 3 (so on Python 3.6 and above, they also go to the `__init_subclass__` of its base classes). On Python 3.2 through 3.6, though, the base classes after the first can't have a more derived metaclass than the first base class (or the given `metaclass`) does. Starred base classes, as in `class A(B, *mixins)`, likewise work on every target, though on Python 3.6 and below (including Python 2) they're combined into one intermediate base class, which their metaclass creates first, without the class's keyword arguments.
-
-Finally, while Coconut will try to compile newer Python syntax to an equivalent that every version of Python that the target includes has, the following constructs don't have one, and are errors that say which target they need without the specification of a target of at least `3` (or higher where given):
-
-- the `nonlocal` keyword,
-- names with characters in them that aren't ASCII (which are only an error on Python 2 targets, such as `--target 2` or `--target 2.7`; the universal target leaves them as they are, so code that uses them only runs on Python 3),
-- a `del` of a variable that a function (or anything else with a scope of its own) in the same function uses,
-- `exec` as the name of a variable, module, keyword argument, or data field, or of an attribute that's assigned to (though getting or calling one, as in `app.exec()`, works on every target),
-- more than 255 parameters, or arguments that aren't positional (requires `--target 3.7`),
-- `continue` in a `finally` block (requires `--target 3.8`), unless it's for a loop in the same block,
-- `async` and `await` statements (requires a specific target; Coconut will attempt different [backports](#backports) based on the targeted version), and `async for` and `await` in comprehensions (requires `--target 3.6`, except that `await` in a list comprehension also works on `--target 2` and `2.7`; as on Python 3.11 and above, the comprehensions can be nested in ordinary ones),
-- `except*` clauses (which are only an error on Python 2 targets, such as `--target 2` or `--target 2.7`), and
-- `:=` assignment expressions (requires `--target 3.8`; parentheses are added where they're needed below Python 3.10, as in `xs[i := 1]`).
-
-_Note: Coconut also universalizes many magic methods, including making `__bool__` and [`__set_name__`](https://docs.python.org/3/reference/datamodel.html#object.__set_name__) work on any Python version._
+Coconut also compiles newer Python syntax to something that works on every Python version that the [target](#allowable-targets) includes wherever it can, so new syntax usually works even on very old Python versions. Where it can't, using that syntax is an error that says which target it needs. See [backported Python features](#backported-python-features) for the details, and [backports](#backports) for the packages that Coconut uses for some of them.
 
 Coconut also checks the code it compiles with Python's own compiler, so that the errors that only Python's compiler finds, such as a `return` outside of a function or a function with two arguments of the same name, are reported at the line of Coconut source they come from when compiling, rather than at the compiled Python when it's run. Likewise, the warnings Python's compiler gives, e.g. for `x is 1` or an invalid escape sequence like `"\d"`, are shown as Coconut warnings at the line of Coconut source they're about (and, like Coconut's own warnings, are errors with [`--strict`](#strict-mode) and can be suppressed with a `# NOQA` comment), and Python doesn't give them again when Coconut runs the code it compiled (e.g. with `--run --no-write`).
 
@@ -632,7 +415,7 @@ That's done whenever the version of Python running Coconut can run code compiled
 
 #### Allowable Targets
 
-If the version of Python that the compiled code will be running on is known ahead of time, a target should be specified with `--target`. The given target will only affect the compiled code and whether or not the Python-3-specific syntax detailed above is allowed. Where Python syntax differs across versions, Coconut syntax will always follow the latest Python 3 across all targets. The supported targets are:
+If the version of Python that the compiled code will be running on is known ahead of time, a target should be specified with `--target`. The given target will only affect the compiled code and whether or not [syntax that needs a newer Python](#backported-python-features) is allowed. Where Python syntax differs across versions, Coconut syntax will always follow the latest Python 3 across all targets. The supported targets are:
 
 - `universal`, `univ` (the default, other than [in the interpreter](#usage)): will work on _any_ of the below
 - `2`, `2.6`: will work on any Python `>= 2.6` but `< 3`
@@ -750,703 +533,6 @@ Additionally, in `--pure` mode, every `match` block with `case`s (even just one,
 
 Instead of mutating objects, `--pure` code should build new ones: use [data types](#data) and [update sections](#update-sections) (e.g. `obj |> (.attr = x)` instead of `obj.attr = x`) instead of mutable classes, and comprehensions, [pipelines](#pipes), [`fmap`](#fmap), and recursion instead of loops.
 
-#### Project Configuration
-
-Coconut reads project-wide defaults from the `[tool.coconut]` table of a project's `pyproject.toml`:
-```toml
-[tool.coconut]
-target = "3.10"
-strict = true
-pure = true
-line-length = 100
-```
-The supported options are `target`, `strict`, `pure`, `no-tco`, `no-wrap-types`, `use-mypy-types` (formerly `no-infer-variance`, which still works but is deprecated), and `line-length` (the [formatter](#formatting) splits lines that are this many characters or longer), which work like the [command-line flags](#usage) of the same names. As with other Python tools, the nearest `pyproject.toml` above the files being compiled (searching upwards) is the one that applies, even if it has no `[tool.coconut]` table, and the search never goes above a `site-packages` directory, so installed packages aren't affected by the configuration of a project they happen to be installed inside.
-
-Project configuration applies whenever Coconut compiles (or, for `line-length`, [formats](#formatting)) files, whether from the command line (including `coconut-run`), through [`coconut.api`](#coconut-api) (including [automatic compilation](#automatic-compilation)), or in the [language server](#language-server). A `--target` or `--line-length` passed on the command line (or a `target` set by your editor) takes precedence over the configured one (and `coconut-run` and automatic compilation always target the Python they're running on), and `strict`, `pure`, `no-tco`, `no-wrap-types`, and `use-mypy-types` can only turn those options on. The configuration doesn't apply to `coconut -c` or the interpreter.
-
-#### File Directives
-
-To turn options on for just one file, put a `# coconut:` comment listing them at the top of that file (anywhere before its first line of code, such as right after a shebang line):
-```coconut
-#!/usr/bin/env coconut-run
-# coconut: --strict --pure
-```
-The supported flags are `--strict`, `--pure`, `--no-tco`, `--no-wrap-types`, and `--use-mypy-types` (formerly `--no-infer-variance`, which still works but is deprecated), which work like the [command-line flags](#usage) of the same names. As with [project configuration](#project-configuration), file directives can only turn those options on, never off, and they apply however the file is compiled (from the command line, through [`coconut.api`](#coconut-api), in the [language server](#language-server), or by `coconut -c`).
-
-A `# coconut:` comment that isn't entirely made of flags (e.g. `# coconut: a functional language`) isn't a directive, but an unsupported flag in a directive is a syntax error.
-
-Note that in [`--package`](#usage) mode (the default when compiling a directory), the `__coconut__.py` header that all of a package's files share isn't affected by any one file's directives, so e.g. a `--strict` directive doesn't remove the deprecated built-ins that `--strict` removes from that header (as it does from the header of a file compiled on its own, which is part of the compiled file).
-
-#### Environment Variables
-
-Coconut reads these environment variables when it starts. The ones that turn something on or off accept `true`/`false`, `yes`/`no`, `on`/`off`, and `1`/`0`.
-
-- `COCONUT_HOME`: the directory where Coconut keeps the interpreter's history, the type stubs that `--mypy` and `--pyright` use, and what `--pyright` remembers between runs. Defaults to your home directory. If you type-check with different versions of Coconut at the same time, give each its own, since they'd otherwise replace each other's stubs.
-- `COCONUT_HISTORY_FILE`: the file for the interpreter's history. Defaults to `.coconut_history` in `COCONUT_HOME`.
-- `COCONUT_STYLE`: the default for [`--style`](#usage), the Pygments style that the interpreter highlights code with.
-- `COCONUT_VI_MODE`: whether the interpreter uses vi mode by default, as with [`--vi-mode`](#usage).
-- `COCONUT_USE_COLOR`: whether messages are colored. By default, they are when they're shown in a terminal, unless `PYTHON_COLORS`, `NO_COLOR`, or `FORCE_COLOR` says otherwise.
-- `COCONUT_USE_CACHE_DIR`: whether [automatic compilation](#automatic-compilation) puts compiled files in `__coconut_cache__` directories (the default) or next to their source files.
-- `COCONUT_XONSH_EXEC`: whether to compile `xonsh`'s scripts and rc files too (see [`xonsh` Support](#xonsh-support)).
-- `COCONUT_INCREMENTAL_PARSING`: whether to parse files incrementally, which is off by default since it's usually slower (see [`use_incremental_parsing`](#use_incremental_parsing)).
-- `COCONUT_LS_LOG`: a file for the [language server](#language-server) to log to, along with stderr.
-- `COCONUT_PURE_PYTHON`: whether to use the pure-Python `pyparsing` even if the much faster [`cPyparsing`](https://github.com/evhub/cpyparsing) is installed. Off by default.
-
-#### Backports
-
-In addition to the newer Python features that Coconut can backport automatically itself to older Python versions, Coconut will also automatically compile code to make use of a variety of external backports as well. These backports are automatically installed with Coconut if needed and Coconut will automatically use them instead of the standard library if the standard library is not available. These backports are:
-- [`typing`](https://pypi.org/project/typing/) for backporting [`typing`](https://docs.python.org/3/library/typing.html).
-- [`typing_extensions`](https://pypi.org/project/typing-extensions/) for backporting individual `typing` objects.
-- [`backports.functools-lru-cache`](https://pypi.org/project/backports.functools-lru-cache/) for backporting [`functools.lru_cache`](https://docs.python.org/3/library/functools.html#functools.lru_cache).
-- [`exceptiongroup`](https://pypi.org/project/exceptiongroup/) for backporting [`ExceptionGroup` and `BaseExceptionGroup`](https://docs.python.org/3/library/exceptions.html#ExceptionGroup).
-- [`dataclasses`](https://pypi.org/project/dataclasses/) for backporting [`dataclasses`](https://docs.python.org/3/library/dataclasses.html).
-- [`aenum`](https://pypi.org/project/aenum) for backporting [`enum`](https://docs.python.org/3/library/enum.html).
-- [`async_generator`](https://github.com/python-trio/async_generator) for backporting [`async` generators](https://peps.python.org/pep-0525/) and [`asynccontextmanager`](https://docs.python.org/3/library/contextlib.html#contextlib.asynccontextmanager).
-- [`trollius`](https://pypi.org/project/trollius/) for backporting [`async`/`await`](https://docs.python.org/3/library/asyncio-task.html) and [`asyncio`](https://docs.python.org/3/library/asyncio.html) (only when running on Python 3.4 or below, since on Python 3.5 and above, `async` functions compiled for targets below `3.5` run as native coroutines).
-- [`tstr`](https://github.com/ilotoki0804/tstr) for backporting [template strings (`t"..."`)](https://peps.python.org/pep-0750/) and [`string.templatelib`](https://docs.python.org/3/library/string.templatelib.html) on Python < 3.14 (`tstr` itself needs Python 3.10).
-- [`futures`](https://pypi.org/project/futures/) for backporting [`concurrent.futures`](https://docs.python.org/3/library/concurrent.futures.html) on Python 2.
-
-Coconut also installs [`anyio`](https://pypi.org/project/anyio/), which [`async_map`](#async_map) needs.
-
-Compiled code only imports one of these packages once it uses something that needs it (except that, below Python 3.8, it always uses `typing` and `typing_extensions` if they're installed), so code that never does so runs just as well without it. If a package that's needed isn't installed, the `ImportError` says what needs it and how to install it, as in `template strings (t"...") need the tstr package below Python 3.14 (run 'pip install tstr' to fix)`. Without `exceptiongroup`, that only happens when an `ExceptionGroup` has to be created: until then, nothing can be one, so `except ExceptionGroup:` and `isinstance(err, ExceptionGroup)` just don't match.
-
-As in Python, the `.expression` of each interpolation in a template string is the source of what's in it, without any whitespace or comments at the end, as in `t"{x+1}".interpolations[0].expression == "x+1"`. Where that uses anything Python doesn't have, it's the Python that Coconut compiles it to instead, as in `(x) + 1` or the like for `t"{x |> (.+1)}"`, so that `eval` can still evaluate it. That Python depends on the target and the version of Coconut, and can use names that start with `_coconut`. The exception is what doesn't compile to a single Python expression, such as anything with a [statement lambda](#statement-lambdas), a [`matches` test](#matches), or a [type expression](#type-expressions) in it, for which `.expression` is the Coconut source.
-
-Note that, when [distributing compiled Coconut code](#publishing-a-library), if you use any of these packages, you'll need to make sure that the requisite package is included as a dependency.
-
-#### Publishing a Library
-
-People who install a library that's written in Coconut don't need to have Coconut: what's published is the Python that it compiles to, along with a `__coconut__.py` in each top-level package that has the built-ins the code uses. So, publishing one works the same way as for any Python library, except that [`coconut.build_meta`](#coconutbuild_meta), which compiles the code and then builds the library with [setuptools](https://setuptools.pypa.io/), is what builds it. For example, for a library with these files (Coconut and Python files can be mixed):
-```
-pyproject.toml
-src/my_library/__init__.coco
-src/my_library/shapes.coco
-src/my_library/helpers.py
-src/my_library/py.typed
-tests/test_shapes.coco
-```
-the `pyproject.toml` could be:
-```toml
-[build-system]
-requires = ["setuptools>=61", "coconut"]
-build-backend = "coconut.build_meta"
-
-[project]
-name = "my-library"
-version = "0.1.0"
-requires-python = ">=3.10"
-
-[tool.coconut]
-target = "3.10"  # the oldest Python in requires-python
-use-mypy-types = true  # so that MyPy can check code that uses the library
-
-[tool.pytest.ini_options]
-addopts = "-p coconut.pytest_plugin"
-```
-
-To work on the library, install it and what it takes to test it in a virtual environment, then check its types and run its tests (see [type checking](#type-checking), [`pytest`](#pytest-support), and [`coverage`](#coverage-support)):
-```
-pip install -e . "coconut[pyright]" pytest
-coconut src --pyright
-pytest
-```
-
-To publish it, run `python -m build` (from the [`build`](https://build.pypa.io/) package) or `uv build`, and upload what that puts in `dist` as you would for any other library, such as with [`twine`](https://twine.readthedocs.io/). The source distribution has the Coconut code as well as the Python that it compiles to, and the wheel only has the Python.
-
-Some things to keep in mind:
-- **The target.** Code compiled for a target only runs on that version of Python and up, so use the oldest version that the library supports. The default [target](#allowable-targets), `universal`, works everywhere, but on targets below `3`, `help()`, `inspect.signature`, and documentation generators can't see type annotations.
-- **Dependencies.** If the library uses any newer features that need [backports](#backports) on some of the Pythons that it supports, add those backports to its `dependencies`, e.g. `"exceptiongroup; python_version < '3.11'"`.
-- **Public names.** Since Coconut's built-ins are imported into every module, set `__all__` in any module that Python code might use `from my_library import *` with. (In Coconut code, a `*` import at the top level of a module leaves out the built-ins of the module that it imports from.)
-- **Types.** The empty [`py.typed`](https://peps.python.org/pep-0561/) file tells type checkers to use the library's type annotations. They work for ordinary functions and classes without Coconut, but anything whose type comes from Coconut, such as [`data`](#data) types and partial application, is only checked for people who also have Coconut's stub files, which `pip install coconut --no-deps` is enough for.
-- **Compiled files.** They go next to the Coconut code, so you'll probably want to add them (including each `__coconut__.py`) to your `.gitignore`. (The `__coconut_cache__` directories ignore themselves.) If you rename or delete a Coconut file, delete what it was compiled to as well, since it can still be imported (Coconut warns about any such files whenever it compiles the folder that the Coconut file was in, including with `--watch`).
-- **Checking what was built.** To make sure that nothing's missing, install the wheel in a new virtual environment without Coconut and try it there, e.g. with `uv run --isolated --no-project --with dist/my_library-0.1.0-py3-none-any.whl python -c "import my_library"`.
-- **Documentation.** Generators that import the library, like [Sphinx's `autodoc`](https://www.sphinx-doc.org/en/master/usage/extensions/autodoc.html), work on it as they do on any other once it's installed.
-
-To do all of this in GitHub Actions on each push, for each version of Python that the library supports, add a `.github/workflows/test.yml`:
-```yaml
-name: Test
-on: [push, pull_request]
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.10", "3.14"]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-      - run: pip install -e . "coconut[pyright]" pytest build
-      - run: coconut src --pyright
-      - run: pytest
-      - run: python -m build
-```
-
-Other build backends work if they can run code before they look for files. With [Hatch](https://hatch.pypa.io/), for example, use `requires = ["hatchling", "coconut"]` and `build-backend = "hatchling.build"`, add
-```toml
-[tool.hatch.build]
-artifacts = ["*.py"]  # include compiled files even if they're in .gitignore
-
-[tool.hatch.build.hooks.custom]
-```
-to the `pyproject.toml`, and put this in a `hatch_build.py` next to it:
-```coconut_python
-from hatchling.builders.hooks.plugin.interface import BuildHookInterface
-
-
-class CoconutBuildHook(BuildHookInterface):
-    def initialize(self, version, build_data):
-        from coconut.api import cmd
-        cmd(["src", "--jobs", "0"])
-```
-`uv_build` can't do that, but `uv` can use any of the other build backends, including `coconut.build_meta`.
-
-#### Moving a Python Project to Coconut
-
-Since all valid Python is valid Coconut, and Coconut and Python files can import each other, you can move a Python project to Coconut one file at a time. First, set the project up for it:
-
-- In the `pyproject.toml`, set the build backend, the `[tool.coconut]` options, and the [`pytest` plugin](#pytest-support) as in [publishing a library](#publishing-a-library) (even for an application), and add the [`coverage` plugin](#coverage-support) if you use it. Without the build backend, what you build is missing any files that haven't been compiled, and without a `target`, type checkers can't see the fields of [`dataclasses`](https://docs.python.org/3/library/dataclasses.html).
-- Add `__coconut__.py` to the `.gitignore`.
-- Have type checkers skip the `__coconut_cache__` directories that [automatic compilation](#automatic-compilation) makes, with `exclude = "__coconut_cache__"` for MyPy or `ignore = ["**/__coconut_cache__"]` for Pyright.
-
-Then, for each file that you want to move, such as `src/my_app/stats.py`, rename it, ignore what it compiles to, compile the folder, and check that everything still works:
-```
-git mv src/my_app/stats.py src/my_app/stats.coco
-echo "/src/my_app/stats.py" >> .gitignore
-coconut src
-pytest
-git add .gitignore
-git commit -m "Move stats to Coconut"
-```
-Once that's committed (on its own, so that `git` can tell that it's the same file), start using Coconut's features in it.
-
-Some things to keep in mind:
-- **Where to compile to.** Compile next to the source, as above, rather than to another directory, which would only get the Coconut files and not the Python ones that they import. While you're working, `coconut src --watch` keeps the compiled files up to date, and anyone who checks out the project has to run `coconut src` (or `pip install -e .`, which also does) before running it.
-- **Type checking.** `coconut src --pyright` and `coconut src --mypy` only check the Coconut files. To check the Python files too, including how they use the Coconut ones, run `pyright` or `mypy` as you did before, after compiling.
-- **Warnings.** Most of what Coconut warns about in Python code is worth fixing, but the code works the same if you don't. `from functools import reduce` and `from itertools import count`, for example, import what's already [built in](#built-ins), so you can remove them. (Coconut's versions of the `itertools` functions start over each time they're iterated over, so to use `next` on one, call `iter` on it first, as in `ids = iter(count())`.)
-- **Files to leave in Python.** Leave a file in Python if something reads or runs it without compiling the project first, such as `setup.py`, `conftest.py`, or a `_version.py` that `setup.py` runs with `exec`.
-- **Other tools.** Linters and formatters for Python that follow the `.gitignore`, such as Ruff and Black, skip the compiled files. Use [`coconut --format`](#formatting) and [`--strict`](#strict-mode) for the Coconut ones.
-- **Going back.** While a file is still valid Python, `git mv -f src/my_app/stats.coco src/my_app/stats.py` (`-f` since the compiled file is there) and removing it from the `.gitignore` undoes the move. After that, you can keep the Python that it compiles to instead: compile it with `coconut src/my_app/stats.coco --package --no-line-numbers`, delete the `.coco` file and the comment at the top of the `.py` file that says what it was compiled from, and commit the `.py` file and the `__coconut__.py` that it imports (using `git add -f` for that, since it's in the `.gitignore`).
-
-
-## Integrations
-
-```{contents}
----
-local:
-depth: 2
----
-```
-
-#### Syntax Highlighting
-
-Text editors with support for Coconut syntax highlighting are:
-
-- **VSCode**: Install [Coconut (Official)](https://marketplace.visualstudio.com/items?itemName=evhub.coconut) (for **VSCodium**, install from Open VSX [here](https://open-vsx.org/extension/evhub/coconut) instead).
-- **SublimeText**: See SublimeText section below.
-- **Spyder** (or any other editor that supports **Pygments**): See Pygments section below.
-- **Vim**: See [`coconut.vim`](https://github.com/manicmaniac/coconut.vim).
-- **Emacs**: See [`emacs-coconut`](https://codeberg.org/kobarity/emacs-coconut)/[`emacs-ob-coconut`](https://codeberg.org/kobarity/emacs-ob-coconut).
-- **Atom**: See [`language-coconut`](https://github.com/enilsen16/language-coconut).
-- **JetBrains IDEs** (IntelliJ IDEA, PyCharm, etc.): Install the community [Xonsh, xoxo, Coconut](https://plugins.jetbrains.com/plugin/31595-xonsh-xoxo-coconut) plugin (which also runs Coconut's [language server](#language-server)).
-
-Alternatively, if none of the above work for you, you can just treat Coconut as Python. Simply set up your editor so it interprets all `.coco` files as Python and that should highlight most of your code well enough (e.g. for IntelliJ IDEA see [registering file types](https://www.jetbrains.com/help/idea/creating-and-registering-file-types.html)).
-
-##### SublimeText
-
-Coconut syntax highlighting for SublimeText requires that [Package Control](https://packagecontrol.io/installation), the standard package manager for SublimeText, be installed. Once that is done, simply:
-
-1. open the SublimeText command palette by pressing `Ctrl+Shift+P` (or `Cmd+Shift+P` on Mac),
-2. type and enter `Package Control: Install Package`, and
-3. finally type and enter `Coconut`.
-
-To make sure everything is working properly, open a `.coco` file, and make sure `Coconut` appears in the bottom right-hand corner. If something else appears, like `Plain Text`, click on it, select `Open all with current extension as...` at the top of the resulting menu, and then select `Coconut`.
-
-_Note: Coconut syntax highlighting for SublimeText is provided by the [sublime-coconut](https://github.com/evhub/sublime-coconut) package._
-
-##### Pygments
-
-The same `pip install coconut` command that installs the Coconut command-line utility will also install the `coconut` Pygments lexer. How to use this lexer depends on the Pygments-enabled application being used, but in general simply use the `.coco` file extension (should be all you need to do for Spyder) and/or enter `coconut` as the language being highlighted and Pygments should be able to figure it out.
-
-For example, this documentation is generated with [Sphinx](https://www.sphinx-doc.org/en/master/), with the syntax highlighting you see created by adding the line
-```coconut_python
-highlight_language = "coconut"
-```
-to Coconut's `conf.py`.
-
-#### IPython/Jupyter Support
-
-If you use [IPython](https://ipython.org/) (the Python kernel for the [Jupyter](https://jupyter.org/) framework) notebooks or console, Coconut can be used as a Jupyter kernel or IPython extension.
-
-##### Kernel
-
-If Coconut is used as a kernel, all code in the console or notebook will be sent directly to Coconut instead of Python to be evaluated. Otherwise, the Coconut kernel behaves exactly like the IPython kernel, including support for `%magic` commands. Magics that run code, such as `%time`, `%timeit`, `%prun`, and `%debug`, take Coconut code, and `%run` can also run `.coco` files.
-
-Simply installing Coconut should add a `Coconut` kernel to your Jupyter/IPython notebooks. If you are having issues accessing the Coconut kernel, however, the special command `coconut --jupyter install` will re-install the `Coconut` kernel to ensure it is using the current Python as well as add the additional kernels `Coconut (Default Python)`, `Coconut (Default Python 2)`, and `Coconut (Default Python 3)` which will use, respectively, the Python accessible as `python`, `python2`, and `python3` (these kernels are accessible in the console as `coconut_py`, `coconut_py2`, and `coconut_py3`). Coconut also supports `coconut --jupyter install --user` for user installation. Furthermore, the Coconut kernel fully supports [`nb_conda_kernels`](https://github.com/Anaconda-Platform/nb_conda_kernels) to enable accessing the Coconut kernel in one Conda environment from another Conda environment.
-
-The Coconut kernel will always compile using the parameters: `--target sys --line-numbers`, so [annotations are evaluated lazily](#enhanced-type-annotation), as they are in compiled code. Errors, tracebacks, and `<object>??` show the Coconut code in your cells, and in any Coconut files that they import, rather than the Python that it was compiled to. `%run` can also run Coconut files, and `%autoreload` also reloads the Coconut files that you import when they change.
-
-[JupyterLab's debugger](https://jupyterlab.readthedocs.io/en/stable/user/debugger.html) works in notebooks that use the Coconut kernel. Once it's been turned on, with the bug icon at the top of the notebook, breakpoints in cells, stepping, the call stack, and the variables all go by your Coconut code, as when [debugging](#debugging) a Coconut file, and conditions of breakpoints and expressions to evaluate can be written in Coconut. The same goes for any Coconut files that you import after turning the debugger on. For ones that were already imported, it shows the compiled Python, so to debug those, restart the kernel first. Keep in mind that:
-- It needs CPython 3.8 or later and `ipykernel` 6 or later (which comes with [`debugpy`](https://github.com/microsoft/debugpy)). If the bug icon is missing, the kernel was probably installed by an older version of Coconut, which `coconut --jupyter install` fixes.
-- Breakpoints don't work in `%%coconut` cells in Python notebooks.
-- VS Code only offers to debug the cells of Python notebooks, so it can't debug Coconut ones.
-
-Coconut also provides the following commands:
-
-- `coconut --jupyter notebook` will ensure that the Coconut kernel is available and launch a Jupyter/IPython notebook.
-- `coconut --jupyter console` will launch a Jupyter/IPython console using the Coconut kernel.
-- `coconut --jupyter lab` will ensure that the Coconut kernel is available and launch [JupyterLab](https://github.com/jupyterlab/jupyterlab).
-
-Coconut's [formatter](#formatting) also formats the Coconut code in notebooks, as in `coconut notebook.ipynb --format`, and its [language server](#language-server) supports notebooks in editors such as VS Code, with errors, completions, go to definition, and so on in their cells. To check a notebook for errors from the command line, as for CI, use `python -m coconut.lsp check notebook.ipynb` (with `--pyright` or `--mypy` to type check it).
-
-Additionally, [Jupytext](https://github.com/mwouts/jupytext) contains special support for the Coconut kernel and Coconut contains special support for [Papermill](https://papermill.readthedocs.io/en/latest/), such that it can pass parameters to Coconut notebooks.
-
-##### Extension
-
-If Coconut is used as an extension, a special magic command will send snippets of code to be evaluated using Coconut instead of IPython, but IPython will still be used as the default.
-
-The line magic `%load_ext coconut` will load Coconut as an extension, providing the `%coconut` and `%%coconut` magics and adding Coconut built-ins. The `%coconut` line magic will run a line of Coconut with default parameters, and the `%%coconut` block magic will take command-line arguments on the first line, and run any Coconut code provided in the rest of the cell with those parameters (which only apply to that cell). If the code doesn't compile or raises an error, the cell fails, as with any other cell. As with the [kernel](#kernel), tracebacks and `<object>??` show the Coconut code in your `%%coconut` cells and in any Coconut files that you import, rather than the Python that it was compiled to.
-
-_Note: Unlike the normal Coconut command-line, `%%coconut` defaults to the `sys` target rather than the `universal` target._
-
-#### Quarto Support
-
-[Quarto](https://quarto.org/) (the successor to R Markdown, which RStudio and Positron also support) runs the code in a document with a Jupyter kernel, so it can run Coconut code using the [Coconut kernel](#kernel). Set `jupyter: coconut` in the document's front matter and write Coconut code in `{coconut}` code cells. Cells run in order in the same session, so later cells can use what earlier ones define. For example, `quarto render fib.qmd` runs the cells in
-
-````markdown
----
-title: "Fibonacci"
-jupyter: coconut
----
-
-```{coconut}
-def fib(n) = n if n < 2 else fib(n-1) + fib(n-2)
-range(10) |> map$(fib) |> list
-```
-````
-
-and puts `[0, 1, 1, 2, 3, 5, 8, 13, 21, 34]` after the code in the rendered document.
-
-#### Type Checking
-
-Coconut supports static type checking, including precise types for all of Coconut's built-ins, with either [Pyright](https://github.com/microsoft/pyright) (the recommended type checker, and the one Coconut itself is tested against first) or [MyPy](https://mypy-lang.org/). To use them, install `coconut[pyright]` or `coconut[mypy]` (or both), then pass `--pyright` or `--mypy`. You can also pass both at once, as in `--pyright --mypy` (in that order, since `--mypy` passes everything after it to MyPy). Your code then only gets compiled once, for MyPy (see [`--use-mypy-types`](#mypy-integration)), which Pyright checks just as well, except that it sees type parameters as invariant on targets below 3.12 and doesn't check calls to [pattern-matching functions](#pattern-matching-functions) against their patterns.
-
-With either, Coconut also rewrites the type checker's errors to talk about your Coconut code rather than the code it compiles to: for example, the type of `(.+1)` is shown as `(. + int)`, that of `(a=1, b="x")` as `(a: int, b: str)`, and that of `add$(?, 1)` as `partial[int]`, rather than as the internal classes they compile to, and a match that doesn't handle every variant of a [`union`](#union) gets an error saying which variants it doesn't handle (see [exhaustiveness checking](#exhaustiveness-checking)). The same goes for the type-checking diagnostics from [Coconut's language server](#language-server).
-
-When type checking, compile for the Python version your code will run on (e.g. with `--target sys`, which the [language server](#language-server) uses by default), since type checkers see the most precise types there. On targets below 3.6 (including the default universal target), variable annotations compile to [type comments](https://peps.python.org/pep-0484/#type-comments), which type checkers don't count as the fields of a `@dataclass`, `NamedTuple`, or `TypedDict` (so, e.g., `Point(1, 2)` for a `@dataclass` `Point` is an error, though [`data` types](#data), whose fields aren't variable annotations, are checked the same on every target), and [anonymous `namedtuple`s](#anonymous-namedtuples) are plain tuples to type checkers.
-
-Whichever target you use, type checkers check your code as the newest Python version that the target allows, so they won't report using something that only newer Pythons have (e.g. `itertools.batched`, which is new in 3.12, with `--target 3.10`). To have MyPy check it as another version, use e.g. `--mypy --python-version 3.10`.
-
-##### Pyright Integration
-
-Simply pass `--pyright` to `coconut` to automatically run Pyright on all compiled code. Pyright errors are reported with the file name and line number of the original Coconut source (along with the offending line of Coconut code) rather than the compiled Python. To adjust Pyright options, rather than pass them at the command-line, add your settings to the file `~/.coconut_pyrightconfig.json` (automatically generated the first time `coconut --pyright` is run). As with MyPy, the root of the package each compiled file is in (or its directory, if it isn't in a package) is added to Pyright's import search path, so packages can import their own modules. Since Pyright doesn't support Python 2, `--pyright` is skipped (with a warning) when compiling for a Python 2 target.
-
-Coconut remembers what Pyright said about each file (in `~/.coconut_pyright_cache`), so that running `coconut --pyright` again only checks the files whose errors could be different now, which are the ones that have changed and the ones that import something that has (other than in its comments), directly or not, including any stub files and installed packages (or every file, if Pyright itself or its configuration has changed). The errors in the rest of the files are still shown. To have Pyright check every file anyway, pass `--force`, or pass `--no-cache` to also not use or save any results. Some Pyright options that change where it looks for imports (`extends`, `executionEnvironments`, `stubPath`, `typeshedPath`, `venv`, and `venvPath`) turn this off, so that every file is always checked.
-
-On large projects, Coconut has Pyright check files in several processes at once (with Pyright's `--threads`). That can take half as long, but takes more memory, since each process has to know about most of the project: on a project with about 1,800 files, two processes took up to 12 GB in total, rather than 7 GB for just one. By default, there's one for every 50 files that have to be checked, up to 4 (more than that rarely helps much), and never more than there are processors, than [`--jobs`](#usage) allows, or than there's probably enough memory for. To set how many there are yourself, pass `--pyright-threads N` (e.g. `--pyright-threads 1` if checking your project takes too much memory). This doesn't change what Pyright finds, except where that depends on the order that it checks files in (see below).
-
-With `--watch`, each file that you save is checked right after it's compiled, and then so are the rest of the files being watched whose errors could be different now, such as those that import the one you saved. For those, only errors that weren't there before are shown. If you save something else while they're being checked, it's compiled and checked first. If the results of checking each file aren't being remembered (such as with `--no-cache`), only the files that you save are checked (and with `--mypy`, only those and what they import).
-
-Where modules infer types from each other (such as two modules that import each other, with functions that don't have return types), Pyright's own answers can depend on which files it checks and in what order. In that case, a file that isn't checked again can show the results of an earlier check, which can be different from what checking every file would show. To be sure, pass `--force`, or add type annotations to the functions that the modules use from each other.
-
-Pyright is recommended over MyPy since it supports more of the typing features that Coconut compiles to, such as inferring the variance of [type parameters](#type-parameter-syntax) on targets below 3.12.
-
-You can also run `pyright`—or any other static type checker—directly on the compiled Coconut. If it's unable to find the necessary stub files, however, then you may need to:
-
-1. run `coconut --mypy install` (which installs Coconut's stub files, whether or not you use MyPy) and
-2. tell your static type checker of choice to look in `~/.coconut_stubs` for stub files (for Pyright, by adding it to [`extraPaths`](https://microsoft.github.io/pyright/#/configuration?id=main-configuration-options); for MyPy, by adding it to your [`MYPYPATH`](https://mypy.readthedocs.io/en/latest/running_mypy.html#how-imports-are-found)).
-
-To [distribute your code](#publishing-a-library) with checkable type annotations, include a [`py.typed`](https://peps.python.org/pep-0561/) file. For type checkers to also see the types of things that come from Coconut, such as the fields of [`data`](#data) types, whoever uses your code needs Coconut's stub files, which installing `coconut` makes available (`pip install coconut --no-deps` is enough).
-
-##### MyPy Integration
-
-Coconut also has built-in MyPy support. Simply pass `--mypy` to `coconut` to enable MyPy integration, though be careful to pass it only as the last argument, since all arguments after `--mypy` are passed to `mypy`, not Coconut. When compiling files, MyPy errors are reported with the file name and line number of the original Coconut source, followed by the location in the compiled Python in parentheses (and, with MyPy's `--pretty`, which Coconut passes by default, the offending line of Coconut code).
-
-If you run MyPy on compiled code yourself, compile with `--use-mypy-types` (which `--mypy` implies, and which was called `--no-infer-variance` before), since MyPy doesn't support the `TypeVar(..., infer_variance=True)` that [type parameters](#type-parameter-syntax) compile to on targets below 3.12, or the conditional base classes that classes with keyword arguments (e.g. `class A(B, metaclass=M)`) compile to on Python 2 targets (including the default universal target). On targets 3.10 and up, it also shows MyPy the types of the names that [patterns capture](#exhaustiveness-checking), which MyPy otherwise sees as `Any` wherever more than one assignment could have bound them.
-
-##### Syntax
-
-To explicitly annotate your code with types to be checked, Coconut supports (on all Python versions):
-* [Python 3 function type annotations](https://peps.python.org/pep-0484/),
-* [Python 3.6 variable type annotations](https://peps.python.org/pep-0526/),
-* [Python 3.12 type parameter syntax](#type-parameter-syntax) for easily adding type parameters to classes, functions, [`data` types](#data), and type aliases,
-* Coconut's own [enhanced type annotation syntax](#enhanced-type-annotation),
-* Coconut's [type expressions](#type-expressions) for using types outside of type annotations, and
-* Coconut's [protocol intersection operator](#protocol-intersection).
-
-By default, all type annotations are compiled to Python-2-compatible type comments, which means they should all work on any Python version.
-
-Sometimes, a type checker will not know how to handle certain Coconut constructs. In that case, either hide the offending code using [`TYPE_CHECKING`](#type_checking) or put a `# type: ignore` comment (or, for Pyright, a `# pyright: ignore[<rule>]` comment) on the Coconut line which is generating the line the type checker is complaining about (or, if that's part of a statement that spans multiple lines, on any of them), and the comment will be added to every generated line.
-
-##### Interpreter
-
-Coconut even supports `--mypy` (though not `--pyright`) in the interpreter, which will intelligently scan each new line of code, in the context of previous lines, for newly-introduced MyPy errors. For example:
-```coconut_pycon
->>> a: str = count()[0]
-<string>:77: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
->>> reveal_type(a)
-0
-<string>:84: note: Revealed type is "str"
-```
-_For more information on `reveal_type`, see [`reveal_type` and `reveal_locals`](#reveal_type-and-reveal_locals)._
-
-#### `numpy` Integration
-
-To allow for better use of [`numpy`](https://numpy.org/) objects in Coconut, all compiled Coconut code will do a number of special things to better integrate with `numpy` (if `numpy` is available to import when the code is run). Specifically:
-
-- Coconut's [multidimensional array literal and array concatenation syntax](#multidimensional-array-literalconcatenation-syntax) supports `numpy` objects, including using fast `numpy` concatenation methods if given `numpy` arrays rather than Coconut's default much slower implementation built for Python lists of lists.
-- Many of Coconut's built-ins include special `numpy` support, specifically:
-  * [`fmap`](#fmap) will use [`numpy.vectorize`](https://numpy.org/doc/stable/reference/generated/numpy.vectorize.html) to map over `numpy` arrays.
-  * [`multi_enumerate`](#multi_enumerate) allows for easily looping over all the multidimensional indices in a `numpy` array.
-  * [`cartesian_product`](#cartesian_product) can compute the Cartesian product of given `numpy` arrays as a `numpy` array.
-  * [`all_equal`](#all_equal) allows for easily checking if all the elements in a `numpy` array are the same.
-- [`numpy.ndarray`](https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html) is registered as a [`collections.abc.Sequence`](https://docs.python.org/3/library/collections.abc.html#collections.abc.Sequence), enabling it to be used in [sequence patterns](#semantics-specification).
-- `numpy` objects are allowed seamlessly in Coconut's [implicit coefficient syntax](#implicit-function-application-and-coefficients), allowing the use of e.g. `A B**2` shorthand for `A * B**2` when `A` and `B` are `numpy` arrays (note: **not** `A @ B**2`).
-- Coconut supports `@` for matrix multiplication of `numpy` arrays on all Python versions, as well as supplying the `(@)` [operator function](#operator-functions).
-
-Additionally, Coconut provides the exact same support for [`pandas`](https://pandas.pydata.org/), [`xarray`](https://docs.xarray.dev/en/stable/), [`pytorch`](https://pytorch.org/), and [`jax.numpy`](https://docs.jax.dev/en/latest/jax.numpy.html) objects.
-
-Arrays from any other library that implements the [Python array API standard](https://data-apis.org/array-api/latest/) (that is, arrays with an `__array_namespace__` method, such as [CuPy](https://cupy.dev/) arrays) also work with Coconut's multidimensional array literal and concatenation syntax, `fmap`, `multi_enumerate`, `cartesian_product`, `all_equal`, and implicit coefficients, which use the functions in the array's namespace (e.g. `concat`, `reshape`, and `meshgrid`). That also makes the array API standard the way to give your own array types this support.
-
-#### Serialization and Validation Libraries
-
-Since [`data`](#data) types are [`namedtuple`s](https://docs.python.org/3/library/collections.html#namedtuple-factory-function-for-tuples-with-named-fields) with the same names, types, and defaults for their fields that a [`typing.NamedTuple`](https://docs.python.org/3/library/typing.html#typing.NamedTuple) would have, libraries that support `typing.NamedTuple`, such as [`pydantic`](https://docs.pydantic.dev/), [`msgspec`](https://msgspec.dev/), and [`cattrs`](https://catt.rs/), support `data` types in the same way, usually as arrays with the values of the fields (except for starred fields, which `namedtuple`s don't have). `json.dumps` always writes them that way, which doesn't say which variant of a [`union`](#union) a value is.
-
-To keep track of that, use one of those libraries to convert each variant to and from a dictionary that includes the variant's name. At runtime, a `union` is just the base class of its variants, so tell the library what they are with [`__union_variants__`](#union), which `typing.Union` can turn into a type that these libraries understand. For example, using `cattrs`:
-```coconut
-import json
-import typing
-from cattrs import Converter
-from cattrs.cols import is_namedtuple, namedtuple_dict_structure_factory, namedtuple_dict_unstructure_factory
-from cattrs.strategies import configure_tagged_union
-
-converter = Converter()
-
-# use dictionaries rather than arrays for data types
-converter.register_structure_hook_factory(is_namedtuple, namedtuple_dict_structure_factory)
-converter.register_unstructure_hook_factory(is_namedtuple, namedtuple_dict_unstructure_factory)
-
-def register_union(union_type):
-    """Make converter put the name of the variant in the dictionaries for the variants of the given union."""
-    variants: typing.Any = typing.Union[union_type.__union_variants__]
-    converter.register_structure_hook_func((. is union_type), (value, _) => converter.structure(value, variants))
-    converter.register_unstructure_hook_func((. is union_type), converter.unstructure$(unstructure_as=variants))
-    configure_tagged_union(variants, converter, tag_name="type")
-
-data Point(x: float, y: float = 0.0)
-
-union Shape:
-    data Circle(center: Point, radius: float)
-    data Square(side: float)
-    data Group(shapes: tuple[Shape, ...])
-
-register_union(Shape)
-
-def to_json(shape: Shape) -> str =
-    shape |> converter.unstructure$(unstructure_as=Shape) |> json.dumps
-def from_json(text: str) -> Shape =
-    text |> json.loads |> converter.structure$(?, Shape)
-
-shape = Group((Circle(Point(1.0), 2.0), Square(3.0)))
-shape |> to_json |> print
-# {"shapes": [{"center": {"x": 1.0, "y": 0.0}, "radius": 2.0, "type": "Circle"}, {"side": 3.0, "type": "Square"}], "type": "Group"}
-assert shape |> to_json |> from_json == shape
-```
-
-The same goes for other libraries that create values from their types. For example, to have [`hypothesis`](https://hypothesis.readthedocs.io/) generate values of a `union` in your tests, use `st.register_type_strategy(Shape, st.one_of(map(st.from_type, Shape.__union_variants__)))`.
-
-#### `xonsh` Support
-
-Coconut integrates with [`xonsh`](https://xon.sh/) to allow the use of Coconut code directly from your command line. To use Coconut in `xonsh`, simply `pip install coconut` should be all you need to enable the use of Coconut syntax in the `xonsh` shell. In some circumstances, in particular depending on the installed `xonsh` version, adding `xontrib load coconut` to your [`xonshrc`](https://xon.sh/xonshrc.html) file might be necessary.
-
-For an example of using Coconut from `xonsh`:
-```
-user@computer ~ @ xontrib load coconut
-user@computer ~ @ cd ./files
-user@computer ~ @ $(ls -la) |> .splitlines() |> len
-30
-```
-
-Compilation always uses the same parameters as in the [Coconut Jupyter kernel](#kernel).
-
-Coconut code also works inside the `@(<code>)` Python substitutions of subprocess-mode commands, e.g.
-```
-user@computer ~ @ ls @(Path(".").glob("*.py") |> map$(.name) |> sorted)
-```
-
-By default, Coconut only compiles the commands you enter at the prompt—it doesn't touch your `.xonshrc` or any other `.xsh` files, and `execx` only runs Python code. To use Coconut in those too, set `$COCONUT_XONSH_EXEC` to `True`. Then Coconut also compiles `.xsh` scripts, files run with `source`, rc files run after Coconut's xontrib is loaded, and code run with `execx`.
-
-`xonsh` compiles each file in full before running any of it, so Coconut only compiles a file if, when the file starts running, Coconut's xontrib is already loaded and `$COCONUT_XONSH_EXEC` is already set. That means the file that loads Coconut and sets `$COCONUT_XONSH_EXEC` can't use Coconut itself, and neither can rc files that run before it. (`xonsh` only loads xontribs automatically after all the rc files have run.) So to use Coconut in your rc files, load Coconut and set `$COCONUT_XONSH_EXEC` in your main rc file (e.g. `~/.config/xonsh/rc.xsh`):
-```
-xontrib load coconut
-$COCONUT_XONSH_EXEC = True
-```
-and put your Coconut code in another file that runs after it: either a file in your rc directory (e.g. `~/.config/xonsh/rc.d/coconut.xsh`), since those run after the main rc files, or a file that you `source` at the end of your main rc file.
-
-For scripts (which some versions of `xonsh` run without loading rc files), you can instead set `COCONUT_XONSH_EXEC` in the environment of the command that runs `xonsh`:
-```
-COCONUT_XONSH_EXEC=1 xonsh script.xsh
-```
-
-Those files then go through Coconut's compiler before `xonsh` runs them, but `xonsh` caches compiled scripts and rc files (unless `$XONSH_CACHE_SCRIPTS` is off), so each one is only compiled again when it changes, or when you change `$COCONUT_XONSH_EXEC` or upgrade Coconut. Code run with `execx` or `source` isn't cached, though. (`evalx` still only works with Python code.)
-
-#### Formatting
-
-Passing `--format` when compiling formats the Coconut files in place before compiling them: `coconut src dest --format` formats the files in `src` (a file, or a folder and its subfolders) and then compiles them into `dest` as usual. `--format-check` instead shows the changes `--format` would make as a diff, without changing anything, and then compiles the files as usual, exiting with an error at the end if any file would be reformatted (for CI).
-
-To just format files, run `python -m coconut.formatter <files or folders>`, which formats any number of files and folders in place, without writing any compiled Python. Add `--check` to only show what it would change, as a diff, exiting with an error if it would change anything. To use the formatter from an editor, pass `-` instead of files: `python -m coconut.formatter -` formats the code on standard input and writes it to standard output (writing nothing there if the code doesn't compile), and `--stdin-filename <path>` says which file the code is from, so that the project configuration for that file applies.
-
-All of these also format the Coconut code in [Jupyter notebooks](#ipythonjupyter-support) (`.ipynb` files, including the ones in folders): every code cell of a notebook that uses the [Coconut kernel](#kernel), and the [`%%coconut`](#extension) cells of any other notebook. They leave everything else in the file exactly as it was, including the outputs, the metadata, and the cells and notebooks without any Coconut in them, as well as what isn't Coconut in a cell that is (`%magic` and `!shell` commands, and help lines like `obj?`). A cell that doesn't compile is left as it was too, with a message that says which one it is, and the rest of the notebook still gets formatted. Notebooks can only be formatted, not compiled.
-
-The formatter splits lines that are 90 characters or longer, so that every line it can split is shorter than that. To use a different line length, set `line-length` in your project's [`[tool.coconut]` configuration](#project-configuration) (e.g. `line-length = 88` for Black's), which `coconut --format`, `python -m coconut.formatter`, the pre-commit hooks below, and the [language server](#language-server) all use, or pass `--line-length N` to `coconut --format` or `python -m coconut.formatter` (or add `args: [--line-length=N]` to a pre-commit hook).
-
-To format your Coconut files with [pre-commit](https://pre-commit.com/), add this to your `.pre-commit-config.yaml` (with `rev` set to v3.4.0 or a later release of Coconut, which `pre-commit autoupdate` can do for you), or use the `coconut-format-check` hook (`python -m coconut.formatter --check`) instead to have pre-commit only show what needs formatting:
-```yaml
-repos:
--   repo: https://github.com/evhub/coconut
-    rev: vX.Y.Z  # the version of Coconut to use
-    hooks:
-    -   id: coconut-format
-```
-
-Other than replacing deprecated and discouraged syntax and writing nested calls and lambdas more simply (see below), the formatter only changes whitespace (and adds parentheses and trailing commas when it splits lines), following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
-- indentation is four spaces per level, and inside a bracket that ends its line, the contents are indented one more level than that line (or two, as in [PEP 8](https://peps.python.org/pep-0008/#indentation), in a line that opens a block, like a `def`'s parameters, unless the closing bracket is on a line of its own), with a closing bracket that starts a line back at that line's indentation (other lines that continue a statement, like ones lined up with what comes after a bracket, stay lined up);
-- spaces go around binary operators (including Coconut's, like `|>` and `=>`) and after commas and colons, but not inside brackets (other than those of [lazy lists](#lazy-lists), as in `(| x, y |)`), with the same exceptions as in Black for keyword arguments (`f(x=1)`), simple powers (`x**2`), and slices (`xs[1:2]`, but `xs[i + 1 :]`), while Coconut-specific syntax like [operator functions](#operator-functions) and sections (`(+)`, `(.+1)`), [partial application](#partial-application) (`f$(x)`), and equality patterns (`case ==x:`) keeps its usual spacing, [custom operators](#custom-operators) (which are single operators from the line after the one that declares or imports them, as they are to the compiler) get a space on each side when they're between two operands (`x <op> y`, and likewise `x <op>= y`) and otherwise keep the spacing they have (`<op> x`, `x <op>`), and comments get two spaces before them (when they follow code) and a space after the `#` (except for comments like `#!` and `#:`);
-- trailing whitespace is removed, as are blank lines at the start of the file and right after a block opener or decorator, and runs of blank lines are capped at two at the top level and one inside blocks;
-- definitions that take up more than one line get two blank lines around them at the top level and one inside blocks (single-line definitions, like `def f(x) = x + 1` or `data Point(x, y)`, can stay grouped together); and
-- a [pipeline](#pipes) with two or more pipes gets each step on its own line, in parentheses, if it's on a line of its own and is a whole statement, the value of an assignment or an [assignment function](#assignment-functions), what's returned, yielded, or asserted, or the only argument of a call, as in:
-  ```coconut
-  ys = (
-      xs
-      |> map$(.+1)
-      |> filter$(.>0)
-      |> list
-  )
-  ```
-  and
-- lines that are 90 characters or longer (or as long as the [configured](#formatting) line length, not counting a comment at the end) are split the way Black splits them:
-  - The body of a compound statement that's on the same line as the statement, as in `case <pattern>: return <value>`, goes on a line of its own, if the line is too long.
-  - What's inside a pair of brackets goes on its own lines: all on one line if it fits (unless it's the items of a list, dict, set, or tuple), or else with each item on its own line and a trailing comma (except after a [statement lambda](#statement-lambdas), which would have the comma in it).
-  - The parameters of a function definition, a `case` or `type` line of a [`case def`](#case-functions), or a [`data`](#data) type, unlike in Black, always each go on their own line (unless the value after them is longer), with a trailing comma unless they end with a guard or a statement lambda. The items of a tuple type like `(int; str)`, or the rows of an [array](#multidimensional-array-literalconcatenation-syntax) with semicolons, always each go on their own line too.
-  - The items in the brackets of a pattern (in a `case`, a `match` statement, a [destructuring assignment](#destructuring-assignment), or after the `for` or `as` of a loop, comprehension, or `with` statement) also each go on their own line, and a pattern made of others with an operator, as in `case <pattern> or <pattern>:`, gets parentheses around it, with each of them on its own line.
-  - The value of an assignment, `return`, `yield`, or `assert`, an expression on its own (like the last one in an [assignment function](#assignment-functions)), the condition of an `if`, `elif`, `while`, or `for`, what a `match` matches, the guard of a `case` or `except`, and what a comprehension loops over get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line).
-  - Parentheses around all of the body of an [assignment function](#assignment-functions) (or of a case like `case(x) = ...`) that are on lines of their own start on the line that ends with the `=` instead, as in `def f(x) = (`.
-
-  For example:
-  ```coconut
-  def process(
-      first_argument,
-      second_argument,
-      third_argument,
-      fourth_argument,
-      fifth_argument,
-  ):
-      if (
-          first_argument in some_collection
-          and second_argument is not None
-          or third_argument
-          and fourth_argument is not None
-      ):
-          result = some_function(
-              first_argument,
-              some_other_function(second_argument, third_argument),
-              fourth_argument=fourth_argument,
-              fifth=fifth_argument,
-          )
-          match result:
-              case {
-                  "status": "done",
-                  "value": {"items": [first_item, *other_items], "count": int(count)},
-                  **other_fields,
-              }:
-                  return first_item
-  ```
-  Only lines that are a whole statement, or that are inside brackets and have no unclosed brackets, are split. The [errors](#matcherror) for a pattern show it as if it were on one line, along with what's on the same lines as it.
-
-When the parameters of a definition are already on lines of their own (rather than on the same line as either bracket), each one gets its own line and a trailing comma too, however long those lines are. The formatter doesn't otherwise wrap or join lines (and it can't split lines that have no brackets or operators to split them at), and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
-
-The formatter also replaces deprecated syntax that has a direct replacement: `f{}` becomes `fs{}`, `...=x` becomes `x=`, equality patterns like `=x` become `==x`, `<=` and `:` for [type parameter](#type-parameter-syntax) bounds become `<:` (`:` stays for constraints), `case x:` blocks with `match` clauses become `match x:` blocks with `case` clauses, the cases of [`match` expressions](#match-expressions) [written with `:`](#old-match-expression-syntax-deprecated) become `case <pattern> = <result>` (and their `else`, a final `case _ = <result>`), and [`case data`](#case-data-deprecated) blocks become [`union`](#union)s (with `data` rather than `case` before each variant, and the other statements in a `with:` block at the end, keeping comments and decorators with what they're on). 
-
-Likewise, where Coconut gives a warning (or an [error with `--strict`](#strict-mode)) about code that there's a clearer way to write, and it can't be about a mistake that rewriting the code would hide, the formatter rewrites the code:
-- a [`??`](#none-coalescing) expression next to an operator that will group it differently in Coconut v4 gets parentheses that keep what it means now, as in `(d ?? 1) == 1` for `d ?? 1 == 1`;
-- Python-style lambdas and ones with the deprecated `->` become [`=>` lambdas](#lambdas), as in `x => x + 1` for `lambda x: x + 1` or `x -> x + 1`;
-- backslash continuations become [parentheses](#enhanced-parenthetical-continuation) around the value they continue, with the same line breaks (or no line break, for a backslash right before a value that fits on the line, as in `x = \`), except in statements that can't have parentheses there;
-- `from __future__` imports are removed (except for `annotations`, which keeps [annotations](#enhanced-type-annotation) as strings, and ones with comments that could be about them), as are the `(object)` of a class that only inherits from `object`, the `u` of strings like `u"abc"`, and semicolons at the ends of lines (except at the very end of the code, where a semicolon hides the value of a notebook's cell);
-- dotted names in patterns get the `==` that shows that they aren't bound, as in `case ==a.b:` for `case a.b:`;
-- strings with invalid escape sequences and no valid ones become raw strings, as in `r"\d+"` for `"\d+"`;
-- a message that's split at spaces or newlines into several strings on lines of their own gets a `+` between them, if it's a keyword argument, a value in a dictionary, or the only string among the items in its brackets (otherwise, there could be a missing comma between the strings); and
-- the old names of built-ins that have been renamed become their current ones, as in `call` for `of`.
-
-It leaves all other warnings, such as the one for `(.%2==0)`, for you to look at, and any code with a `# NOQA` comment that turns off the warning as it is.
-
-The formatter also makes two of the [language server's refactorings](#language-server), but only in the cases where the result is clearer nearly every time:
-- nested calls that put some items through [`map`](#enhanced-built-ins), `filter`, `filterfalse`, `takewhile`, `dropwhile`, `starmap`, `reduce`, [`scan`](#scan), [`thread_map`, or `process_map`](#process_map-and-thread_map) and at least two other functions (or one, if the innermost call is on several lines, such as because it's too long for one) become a [pipeline](#pipes), if they're all of a statement or its value, as in `xs |> map$(f) |> set |> sorted` for `sorted(set(map(f, xs)))`, with each step on its own line as above; and
-- lambdas that are given to a built-in like `map`, `filter`, or `sorted` (as its `key`) or are a step of a pipeline become an [operator section, implicit partial](#implicit-partial-application), or just the function that they call, if that's all that they are, as in `(.+1)` for `x => x + 1`, `.name` for `x => x.name`, and `f` for `x => f(x)`. Since a lambda looks up the names in it each time it's called, while an operator section only does so once, the formatter leaves lambdas alone that use anything that could change in between (or, in notebooks, anything from another cell).
-
-It leaves lines with comments for other tools on them (such as `# NOQA` or `# type: ignore`) alone here as well, and only does this when it runs on Python 3.
-
-The formatter only makes each of these replacements if the result does the same thing as before: it has to compile to the same Python, apart from messages that show the changed line and the names, `object`s, `+`s, and lambdas above.
-
-To leave code exactly as you wrote it (a hand-aligned table, say), put it between a `# fmt: off` comment and a `# fmt: on` comment, each on a line of its own (without a `# fmt: on`, the rest of the file is left alone), or end a line with `# fmt: skip` (after any other comment, as in `# NOQA  # fmt: skip`) to leave the whole statement that line is part of alone, as in Black. The formatter then changes nothing in those lines, including deprecated syntax, except that a statement moves along with the block it's in when that block's indentation changes, so that the code still lines up:
-```coconut
-# fmt: off
-rotation = [
-    0, -1,
-    1,  0,
-]
-# fmt: on
-identity = [1,0,0,1]  # fmt: skip
-```
-
-The [language server](#language-server) formats Coconut files with the same formatter (e.g. on save, if your editor is set to do that), and can also format just the statements you've selected (e.g. VS Code's **Format Selection**, or only the lines you've changed, with VS Code's `"editor.formatOnSaveMode": "modifications"`). The formatter is also available from Python as [`coconut.api.format_code`](#format_code).
-
-#### Language Server
-
-Coconut includes a [language server](https://microsoft.github.io/language-server-protocol/) that provides editor support for Coconut code, including:
-- live error and warning diagnostics as you type (using the actual Coconut compiler, with [all of the syntax errors](#syntax-errors) that it can find in a file), plus linting of the compiled code with [`pyflakes`](https://github.com/PyCQA/pyflakes) (undefined names, unused imports and variables, ...) and type checking with [Pyright](#pyright-integration) (or [MyPy](#mypy-integration)), all mapped back to the Coconut source;
-- hover information (types, signatures, and docstrings, plus Coconut's own documentation for built-ins, keywords, and operators like `fmap`, `match`, and `|>`);
-- completions (including while the line being typed doesn't compile yet) and signature help;
-- go to definition, declaration, type definition, and implementations (the classes that inherit from a class, such as the variants of a [`union`](#union), or the methods that override a method), find references, highlighting of other uses of the name under the cursor, and rename, in all of the Coconut (and Python) files in the workspace, including ones that haven't been compiled or that are compiled into another directory;
-- document outlines and workspace symbol search, folding (of blocks, cases, brackets, docstrings, comments, and imports), and expanding the selection to what's around it;
-- semantic highlighting, which colors each name as what it is (such as a parameter, field, [`union`](#union), type parameter, or built-in), and words like `data`, `match`, and `type` as keywords only where they are;
-- inlay hints that show the types of names and functions that don't have type annotations, where the source says what they are;
-- quick fixes for undefined names that import them, from the standard library or from other files in the workspace;
-- adding the cases that a [`match`](#match) block or [`case def`](#case-functions) is missing, as a quick fix for [exhaustiveness errors](#exhaustiveness-checking), or, even without type checking, as a refactoring wherever there are any;
-- refactorings, such as rewriting nested calls as a pipeline (and back), extracting a variable or function, and inlining a variable (see below);
-- quick fixes for removing unused imports and unnecessary `from __future__` imports, suppressing warnings with `# NOQA`, and making the changes that Coconut's errors and warnings suggest (e.g. `map(f)` to `map$(f)` in `xs |> map(f)`, `elsif` to `elif`, `"\d"` to `"\\d"`, or removing the `(object)` in `class A(object):`), which can also all be made at once (e.g. on save in VS Code, with `"editor.codeActionsOnSave": {"source.fixAll": "explicit"}`); and
-- [formatting](#formatting).
-
-To use it, install `coconut[lsp]` (the server itself runs on Python 3.8+; the extra installs [`jedi`](https://github.com/davidhalter/jedi) and `pyflakes` on Python 3.9+), then configure your editor to run `coconut --lsp` (or `python -m coconut.lsp`) as the language server for `.coco` files; the server communicates over stdio. The [VS Code extension](https://marketplace.visualstudio.com/items?itemName=evhub.coconut) and [Sublime Text package](https://packagecontrol.io/packages/Coconut) use it automatically. In Neovim:
-```coconut_python
-vim.lsp.config("coconut", {cmd = {"coconut", "--lsp"}, filetypes = {"coconut"}})
-vim.lsp.enable("coconut")
-```
-In [Helix](https://helix-editor.com/), add this to your `languages.toml` (the language server also [formats](#formatting) Coconut code, with `:format`, or whenever you save if you add `auto-format = true`):
-```toml
-[language-server.coconut]
-command = "coconut"
-args = ["--lsp"]
-
-[[language]]
-name = "coconut"
-scope = "source.coconut"
-file-types = ["coco"]
-grammar = "python"  # (to highlight the Python parts of Coconut code)
-comment-tokens = "#"
-indent = { tab-width = 4, unit = "    " }
-language-servers = ["coconut"]
-```
-In Emacs, with [`emacs-coconut`](https://codeberg.org/kobarity/emacs-coconut) installed, run `M-x eglot` in a Coconut buffer after adding this to your configuration:
-```elisp
-(with-eval-after-load 'eglot
-  (add-to-list 'eglot-server-programs '(coconut-mode "coconut" "--lsp")))
-```
-In JetBrains IDEs (IntelliJ IDEA, PyCharm, etc.), the community [Xonsh, xoxo, Coconut](https://plugins.jetbrains.com/plugin/31595-xonsh-xoxo-coconut) plugin runs `coconut --lsp` for you (the one on your `PATH`, or otherwise through `uvx` or `pipx`).
-
-The server also applies each file's [project configuration](#project-configuration). Flags passed along with `--lsp` set the server's defaults, so e.g. `coconut --lsp --strict --pure --target 3.10` checks code with [`--strict`](#strict-mode) and [`--pure`](#pure-mode) for Python 3.10 unless the editor overrides those settings. Passing `--pyright` or `--mypy` along with `--lsp` turns the corresponding type checking on by default. Editors can set these initialization options (also accepted through `workspace/didChangeConfiguration`):
-- `target`: the Python version to target, defaulting to `"sys"`,
-- `strict`: enable [`--strict`](#strict-mode) checks,
-- `pure`: enable [`--pure`](#pure-mode) checks,
-- `lint`: pyflakes linting, on by default,
-- `pyright`: type checking with [Pyright](#pyright-integration) on open and save, off by default (requires `pyright`, and is recommended over `mypy`; `"auto"` turns it on only if Pyright is installed; so that later checks take less time, Pyright keeps running, usually taking up to about 1 GB of memory for each of up to two workspace folders, until it hasn't been needed for 10 minutes),
-- `mypy`: the same with [MyPy](#mypy-integration) (requires `mypy`),
-- `python`: the Python environment your code uses, as described below,
-- `compileTimeout`: in seconds, default `60`, and
-- `showsStatus`: for editors that show by themselves that the server can't load Coconut, going by the server's `coconut/status` notifications, so that the server doesn't send a message about it too.
-
-The server analyzes code using the packages installed in your project's Python environment, even if that isn't the environment Coconut is installed in (as when Coconut is installed as a tool, with e.g. `uv tool install "coconut[lsp]"` or `pipx install "coconut[lsp]"`). It uses the first of these that there is:
-- the environment given by the `python` initialization option (an interpreter or an environment directory, relative to the workspace folder, e.g. `".venv/bin/python"`, or the directory that `poetry env info --path` prints),
-- the activated virtual environment (from the `VIRTUAL_ENV` environment variable), or
-- the nearest virtual environment named `.venv` or `venv` in the file's directory or one of its parents (where uv and `python -m venv` usually put them).
-
-It finds the packages in that environment from the directories they're installed in, without running anything there, except when type checking with MyPy, which runs the environment's interpreter to find them (unless MyPy's own configuration sets `python_executable`). Code is still compiled for the version of Python that the server runs on, unless you set `target` (e.g. to your project's version of Python).
-
-How the server finds what it shows:
-- **Go to definition, find references, rename, and the features like them** work by analyzing the source of the Coconut and Python files in the workspace, so they work in files that have errors in them or have never been compiled. Only what's defined outside of the workspace, such as in Python packages, is found with `jedi`. If there's no way to tell what something is an attribute of (such as a parameter without a type annotation), go to definition shows everything in the workspace with an attribute of that name, as long as there are only a few.
-- **Renaming doesn't guess:** if there's a use that may or may not be of what's being renamed, the server says where it is instead of only changing the others. (It can't know about names in strings, such as in `getattr(x, "name")`, except for the ones in `__all__`, which it does change.)
-- **Adding the missing cases** also works from the source, and is only offered if there's definitely something that the cases don't handle: a variant of a [`union`](#union), a member of an enum, a value of a `Literal` type, `True`, `False`, or `None`. The server has to be able to tell what's being matched, either from its type or from the other cases, and never offers anything for a match that has a case for everything else. The bodies of the new cases are placeholders for you to replace: `raise NotImplementedError`, or [`(raise)(NotImplementedError())`](#operator-functions) in cases that use `=`.
-- **Refactorings** never change what the code does, so they're only offered where the server can tell that from the source. For example, nothing's extracted from the middle of an expression if that would call something earlier than what comes before it, or if it might not be evaluated at all, as on the right of an `and`. These are offered for what's selected or, for those other than extracting, what the cursor is on:
-    - **Rewrite as a pipeline** turns nested calls into a [pipeline](#pipes), as in `sum(map((.*2), xs))` to `xs |> map$((.*2)) |> sum`, and **Rewrite as nested calls** does the reverse.
-    - **Extract variable** assigns the selected expression to a variable just before the statement that it's in.
-    - **Extract function** moves the selected expression or statements to a new function, which gets the variables that they use as its parameters and returns the ones they assign to that are used afterwards. For an expression, it's an [assignment function](#assignment-functions), as in `def new_function(xs) = max(xs) + 1`.
-    - **Inline variable** replaces a local variable that's only assigned to once with its value.
-    - **Rewrite as an operator section or partial** turns lambdas like `x => x + 1`, `x => f(1, x)`, and `x => x.name` into `(. + 1)`, `f$(1)`, and `.name`, and **Rewrite as a lambda** turns [ones like `(. + 1)` and `.name`](#implicit-partial-application) back into lambdas.
-    - **Rewrite as a comprehension** turns a `for` loop that only appends to a new list into a list comprehension.
-    - **Rewrite as an assignment function** turns `def f(x): return x + 1` into `def f(x) = x + 1`, and an `if` and `else` that both return something into a conditional expression.
-
-    New variables and functions get names that aren't used anywhere in the file (like `new_function`), for you to rename.
-- **Inlay hints** only show types that are written in the source: those of the [`data`](#data) fields and tuple items that patterns match, and of what functions that say what they return give. They never run a type checker, and show nothing where they can't tell.
-- **While a file has an error in it,** highlighting, folding, and inlay hints stay as they were on the lines that haven't changed since it last compiled.
-- **Hover, completions, and the other code intelligence features** work by analyzing the compiled Python with `jedi` and mapping the results back to the Coconut source. Compilation happens in a background process that reuses parsing work between edits, and when the current version of a file doesn't compile, the server analyzes it with the broken lines neutralized, so the rest of the file stays analyzable.
-
-The language server also supports [Jupyter notebooks](#ipythonjupyter-support), in editors that send them to language servers (which is part of [version 3.17 of the protocol](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#notebookDocument_synchronization)), such as VS Code with the [Coconut extension](https://marketplace.visualstudio.com/items?itemName=evhub.coconut). Everything above works in the cells whose language is Coconut, which are analyzed together, in the order that they're in in the notebook:
-- Names, imports, and [custom operators](#custom-operators) from one cell are known in the others, and going to a definition, finding references, and renaming work across cells and from and to the files in the workspace. (Only the notebooks that are open are searched.)
-- An error in one cell is only shown in that cell, and everything keeps working in the others.
-- `%magics`, `!commands`, and `obj?` aren't errors, and neither is what's only normal in notebooks: `await` outside of a function, imports that aren't used yet, names that IPython defines (such as `display` and `Out`), and defining a name again in another cell. An undefined name is only shown as one if no cell defines it, since cells can be run in any order.
-- If a magic or shell command, a Python cell, or a cell with an error in it could be using a name, the server doesn't rename it, and says why.
-- Quick fixes put imports in the cell that needs them, refactorings only change the cell that they're used in, and formatting formats one cell at a time.
-- As in the [Coconut kernel](#kernel), the [project configuration](#project-configuration) of a notebook's folder isn't used, except for `line-length`.
-- In Python notebooks, that's only for cells that start with `%%coconut`, if their language has been set to Coconut in the editor.
-
-The same analysis is also available from the command line, for scripts, CI, and AI agents:
-- `python -m coconut.lsp check <files or dirs>` reports errors and warnings (exiting with code 1 on errors; add `--pyright` or `--mypy` to type check),
-- `python -m coconut.lsp compile <file>` prints the compiled Python,
-- `python -m coconut.lsp hover`, `definition`, `references`, and `implementations` query code intelligence at a (1-based) position (looking for uses in all of the Coconut and Python files under the current directory),
-- `python -m coconut.lsp symbols <file>` lists what's defined in a file,
-- `python -m coconut.lsp missing-cases <files or dirs>` finds the `match` blocks and `case def`s that don't handle everything, and what to add to them,
-- `python -m coconut.lsp format <files or dirs>` [formats](#formatting) files in place (or, with `--check`, lists the files that would change), and
-- `python -m coconut.lsp docs <name>` looks up Coconut's documentation for a built-in, keyword, or operator.
-
-The commands that take files also work on [Jupyter notebooks](#ipythonjupyter-support) (`.ipynb` files, including the ones in directories), in the same way as in an editor (see above), including type checking. In a Python notebook, that's only for its `%%coconut` cells. Positions in a notebook are in a cell, written as in [Ruff](https://docs.astral.sh/ruff/): `notebook.ipynb:cell 3:2:5` is line 2, column 5 of the third cell, counting all of the cells, including the ones with text. In the JSON, that's `"cell": 3, "line": 2, "column": 5`, and for the commands that take a position, it's `python -m coconut.lsp definition notebook.ipynb 2 5 --cell 3`.
-
-Add `--json` for machine-readable output, and run `python -m coconut.lsp --help` for details. `coconut --mcp` serves the same tools over the [Model Context Protocol](https://modelcontextprotocol.io) for AI coding assistants (see [below](#ai-coding-assistant-support)).
-
-#### AI Coding Assistant Support
-
-Coconut ships with a condensed guide to writing idiomatic Coconut that's designed to be given to AI coding assistants, available by running `coconut --ai-docs` or online at [`llms.txt`](https://coconut.readthedocs.io/en/master/llms.txt). To make sure that AI assistants that come across compiled Coconut code know what it is, every compiled file starts with a comment noting the Coconut source file it was compiled from (which should be edited instead of the compiled file) and pointing to that guide.
-
-If you're using an AI coding assistant on a Coconut project, it's recommended to point it at that guide, e.g. by adding a line like "This project is written in Coconut; run `coconut --ai-docs` to learn how to write idiomatic Coconut code, and always edit `.coco` files rather than compiled `.py` files." to your project's `CLAUDE.md`/`AGENTS.md`.
-
-To hold AI-written code to a consistent style, it's also recommended to turn on [`strict`](#strict-mode) checks in your [project configuration](#project-configuration), so that every compile (and the language server) reports style problems no matter how the assistant invokes Coconut. If you want to enforce functional purity as well, you can also turn on [`pure`](#pure-mode) checks there.
-
-AI coding assistants can also use Coconut's [language server](#language-server) tools directly. For [Claude Code](https://code.claude.com), this repository is a plugin marketplace with a Coconut plugin that gives Claude the language server (so it sees Coconut errors right after each edit and can navigate Coconut code), MCP tools for checking and compiling Coconut and looking up its documentation, and a skill pointing it to the guide above. To install it (after installing `coconut[lsp]`, so that `coconut` is on the `PATH` that Claude Code runs with), run
-```
-/plugin install coconut --marketplace evhub/coconut
-```
-in Claude Code (or, before Claude Code 2.1.275, `/plugin marketplace add evhub/coconut` and then `/plugin install coconut@coconut`). The plugin's language server and the `coconut_check` tool also type check with [Pyright](#pyright-integration) whenever it's installed. For other MCP-capable assistants, configure `coconut --mcp` as a stdio MCP server, which provides the tools `coconut_check`, `coconut_compile`, `coconut_format`, `coconut_docs`, `coconut_hover`, `coconut_definition`, `coconut_references`, `coconut_symbols`, and `coconut_missing_cases`.
-
-#### `pytest` Support
-
-Coconut includes a [`pytest`](https://docs.pytest.org/) plugin that lets you write your tests in Coconut. The plugin is opt-in; to enable it, either run `pytest -p coconut.pytest_plugin`, or add
-```coconut_python
-pytest_plugins = ["coconut.pytest_plugin"]
-```
-to your top-level `conftest.py`. With the plugin enabled, `pytest` will collect Coconut test files matching its normal [`python_files`](https://docs.pytest.org/en/stable/reference/reference.html#confval-python_files) patterns (e.g. `test_*.coco` and `*_test.coco`), and any Coconut modules imported during the test session will be compiled automatically. Coconut test files (and any Coconut modules they import) are compiled in-place, such that `pytest` (including its assertion introspection) works on them exactly as it does on Python files, including for running only some of the tests, as in `pytest test_example.coco::test_name`. Failures show the Coconut source and its line numbers rather than the compiled Python, without any of Coconut's own functions, unless you pass `--full-trace` (or `--tb=native`, which shows both). `pytest`'s [`--doctest-modules`](https://docs.pytest.org/en/stable/how-to/doctest.html) option also runs the doctests in Coconut files, with their examples in Coconut (see [`coconut.doctest`](#coconutdoctest)). Files in a folder that you've already compiled with the `coconut` command are recompiled with the same `--target` and `--strict` setting when they change. Coconut's warnings about files that have to be compiled are in `pytest`'s warnings summary (or are errors, if `pytest`'s `filterwarnings` option makes `SyntaxWarning`s errors). The plugin requires `pytest` 7 or later.
-
-#### `coverage` Support
-
-Coconut includes a [`coverage.py`](https://coverage.readthedocs.io/) plugin that measures and reports the coverage of compiled Coconut code in terms of the Coconut source it was compiled from. To enable it, add it to the plugins in your `coverage.py` configuration, e.g. in `.coveragerc`:
-```ini
-[run]
-plugins = coconut.coverage_plugin
-```
-or in `pyproject.toml`:
-```toml
-[tool.coverage.run]
-plugins = ["coconut.coverage_plugin"]
-```
-Then run `coverage run` on your (compiled) code as usual, or `pytest --cov` with [`pytest-cov`](https://pytest-cov.readthedocs.io/), which reads the same configuration. `coverage report`, `coverage html`, and the rest then report on your Coconut source files, with the lines of each that ran. HTML reports highlight the Coconut source as Coconut.
-
-- **Which files are reported.** Coconut source files that never ran in the source directories or packages (given by `source`, `source_pkgs`, or `source_dirs`) are reported too, while the compiled files themselves and Coconut's `__coconut__.py` header module aren't. Comments like `# pragma: no cover` exclude lines of Coconut code as they do lines of Python.
-- **Where the compiled files are.** The plugin works whether the compiled files are next to their Coconut source (as the [`pytest` plugin](#pytest-support) compiles them), compiled elsewhere, or compiled by [automatic compilation](#automatic-compilation) (as `coconut-run` compiles them). It doesn't work for code that's run without being written to a file (with `--no-write`, `-c`, or in the interpreter), which `coverage.py` can't measure.
-- **Line numbers.** As for [tracebacks](#tracebacks), the lines come from the `#N (line in Coconut source)` comments and the source paths in the headers of compiled files, so files compiled with `--no-line-numbers` are measured and reported as Python instead, with a warning that `disable_warnings = coconut-no-line-numbers` turns off.
-- **Multiprocessing.** As for any code that uses `multiprocessing`, counting the lines that [`process_map`](#process_map-and-thread_map) runs in its worker processes requires `concurrency = multiprocessing` and `parallel = True` in the `[run]` section, and running `coverage combine` before reporting.
-
-With `branch = True` in the `[run]` section, the plugin also measures branch coverage in terms of the Coconut source. A line of Coconut code counts as a branch when the Coconut code itself can go more than one way from it, as from an `if`, a loop, or a `case` (which goes to its body if it matches and to the next case if it doesn't). The code that Coconut generates for pattern-matching, [tail recursion elimination](#tail-call-optimization), `data` types, and the like doesn't add branches of its own. As with the exceptions that Python's own statements can raise, the `MatchError`s raised when a destructuring assignment's pattern doesn't match aren't counted as branches either. Comments like `# pragma: no branch` mark lines whose branches don't all need to be taken, as they do in Python.
-
-`coverage.py` only supports plugins with its C tracer, which only CPython has, so the plugin makes `coverage.py` use it (on Python 3.14+, `coverage.py` uses `sys.monitoring` by default) unless the `core` option, or the `COVERAGE_CORE` environment variable, says otherwise.
-
 
 ## Operators
 
@@ -1456,7 +542,6 @@ local:
 depth: 1
 ---
 ```
-
 
 ### Precedence
 
@@ -1501,7 +586,6 @@ x if c else y,         ternary (short-circuits)
 For example, since addition has a higher precedence than piping, expressions of the form `x |> y + z` are equivalent to `x |> (y + z)`.
 
 In Coconut v4, `??` will move down to just below `or`, as it is in Python 3.16; see [`None` coalescing](#none-coalescing).
-
 
 ### Lambdas
 
@@ -1564,7 +648,6 @@ Type checkers see an implicit lambda that uses `_` as taking exactly one argumen
 
 _Note: Nesting implicit lambdas can lead to problems with the scope of the `_` parameter to each lambda. It is recommended that nesting implicit lambdas be avoided._
 
-
 ### Partial Application
 
 Coconut uses a `$` sign right after a function's name but before the open parenthesis used to call the function to denote partial application.
@@ -1622,7 +705,6 @@ expnums |> list |> print
 expnums = map(lambda x: pow(x, 2), range(5))
 print(list(expnums))
 ```
-
 
 ### Pipes
 
@@ -1717,7 +799,6 @@ async def do_stuff(some_data):
     return post_proc(await async_func(some_data))
 ```
 
-
 ### Function Composition
 
 Coconut has three basic function composition operators: `..`, `..>`, and `<..`. Both `..` and `<..` use math-style "backwards" function composition, where the first function is called last, while `..>` uses "forwards" function composition, where the first function is called first. Forwards and backwards function composition pipes cannot be used together in the same expression (unlike normal pipes) and have a precedence directly below [the `None`-coalescing operator `??`](#none-coalescing) and above normal [pipes](#pipes) (see the [precedence table](#precedence)).
@@ -1767,7 +848,6 @@ fog = lambda *args, **kwargs: f(g(*args, **kwargs))
 f_into_g = lambda *args, **kwargs: g(f(*args, **kwargs))
 ```
 
-
 ### Iterator Slicing
 
 Coconut uses a `$` sign right after an iterator before a slice to perform iterator slicing, as in `it$[:5]`. Coconut's iterator slicing works much the same as Python's sequence slicing, and looks much the same as Coconut's partial application, but with brackets instead of parentheses.
@@ -1785,7 +865,6 @@ map(x => x*2, range(10**100))$[-1] |> print
 
 **Python:**
 _Can't be done without a complicated iterator slicing function and inspection of custom objects. The necessary definitions in Python can be found in the Coconut header._
-
 
 ### Iterator Chaining
 
@@ -1824,7 +903,6 @@ def N(n=0) = (n,) :: N(n+1)  # no infinite loop because :: is lazy
 
 **Python:**
 _Can't be done without a complicated iterator comprehension in place of the lazy chaining. See the compiled code for the Python syntax._
-
 
 ### Infix Functions
 
@@ -1867,7 +945,6 @@ def a `mod` b = a % b
 def mod(a, b): return a % b
 print(mod(x, 2))
 ```
-
 
 ### Custom Operators
 
@@ -2008,7 +1085,6 @@ class Vec(collections.namedtuple("Vec", "x y")):
 print(Vec(1, 2) + -Vec(3, 4))
 ```
 
-
 ### None Coalescing
 
 Coconut provides `??` as a `None`-coalescing operator, similar to the `??` null-coalescing operator in C# and Swift. Additionally, Coconut implements all of the `None`-aware operators proposed in [PEP 505](https://peps.python.org/pep-0505/).
@@ -2088,7 +1164,6 @@ None if (result := could_be_none()) is None else result[0]
 None if (result := could_be_none()) is None else result.attr[index].method()
 ```
 
-
 ### Protocol Intersection
 
 Coconut uses the `&:` operator to indicate protocol intersection. That is, for two [`typing.Protocol`s](https://docs.python.org/3/library/typing.html#typing.Protocol) `Protocol1` and `Protocol2`, `Protocol1 &: Protocol2` is equivalent to a `Protocol` that combines the requirements of both `Protocol1` and `Protocol2`.
@@ -2149,7 +1224,6 @@ class CanAddAndSub(Protocol, Generic[T, U, V]):
     def __neg__(self: T) -> V:
         raise NotImplementedError
 ```
-
 
 ### Unicode Alternatives
 
@@ -2215,7 +1289,6 @@ local:
 depth: 1
 ---
 ```
-
 
 ### `match`
 
@@ -2529,7 +1602,6 @@ _Showcases the difference between `[*_, not 0, *_]`, which matches a sequence wi
 **Python:**
 _Can't be done without a long series of checks for each `match` statement. See the compiled code for the Python syntax._
 
-
 ### `case`
 
 A `case` block matches one value against several patterns, and runs the body of the first one that matches. The patterns are tried in order, so more general patterns should be put below more specific ones.
@@ -2647,7 +1719,6 @@ _Example of the deprecated `cases` keyword instead._
 
 **Python:**
 _Can't be done without a long series of checks for each `match` statement. See the compiled code for the Python syntax._
-
 
 ### `match` Expressions
 
@@ -2825,7 +1896,6 @@ def describe(x) = match x:
     case _ = "nonzero"
 ```
 
-
 ### `matches`
 
 Coconut's `matches` operator checks whether a value matches a [pattern](#match), evaluating to `True` or `False`. The syntax is
@@ -2888,78 +1958,6 @@ def is_command(words: list[str]) -> bool:
     return False
 assert is_command(["say", "hi"]) and not is_command(["hello"])
 ```
-
-
-### `match for`
-
-Coconut supports pattern-matching in for loops, where the pattern is matched against each item in the iterable. The syntax is
-```coconut
-[match] for <pattern> in <iterable>:
-    <body>
-```
-which is equivalent to the [destructuring assignment](#destructuring-assignment)
-```coconut
-for elem in <iterable>:
-    match <pattern> = elem
-    <body>
-```
-
-Pattern-matching can also be used in `async for` loops, with both `async match for` and `match async for` allowed as explicit syntaxes.
-
-##### Example
-
-**Coconut:**
-```
-for {"user": uid, **_} in get_data():
-    print(uid)
-```
-
-**Python:**
-```
-for user_data in get_data():
-    uid = user_data["user"]
-    print(uid)
-```
-
-
-### `match with`
-
-Coconut supports pattern-matching in `with` statements, where the pattern is matched against what the context manager gives. The syntax is
-```coconut
-[match] with <context manager> as <pattern>:
-    <body>
-```
-which is equivalent to the [destructuring assignment](#destructuring-assignment)
-```coconut
-with <context manager> as elem:
-    match <pattern> = elem
-    <body>
-```
-so if the pattern doesn't match, the `MatchError` is raised inside of the `with`, where the context manager can clean up after it.
-
-A `with` statement can have any mix of patterns and ordinary targets in it (with or without parentheses around them), as in `with open_db() as Db(conn, _), conn.cursor() as cur:`. The pattern of each context manager is matched before the ones after it are evaluated, so they can use the names that it binds.
-
-The `match` is optional, and only makes a difference for what's also valid in an ordinary Python `with` statement, such as `as x.y` (which is always a pattern after `match with`, so it checks for equality with `x.y`, but without the `match`, it assigns to `x.y`) and `as (x, y)` (which binds the same names either way, but without the `match`, it's ordinary unpacking, which raises a `ValueError` or `TypeError` rather than a `MatchError` if it fails).
-
-Pattern-matching can also be used in `async with` statements, with both `async match with` and `match async with` allowed as explicit syntaxes, and in [`async with for`](#async-with-for) loops.
-
-##### Example
-
-**Coconut:**
-```
-with open_connection() as {"host": host, "port": int(port), **_}:
-    print(f"connected to {host}:{port}")
-```
-
-**Python:**
-```
-with open_connection() as info:
-    host, port = info["host"], info["port"]
-    if not isinstance(port, int):
-        raise TypeError("invalid port")
-    print(f"connected to {host}:{port}")
-```
-
 
 ### `data`
 
@@ -3239,6 +2237,132 @@ union Shape:
         def kind(self) -> str = type(self).__name__.lower()
 ```
 
+### `match for`
+
+Coconut supports pattern-matching in for loops, where the pattern is matched against each item in the iterable. The syntax is
+```coconut
+[match] for <pattern> in <iterable>:
+    <body>
+```
+which is equivalent to the [destructuring assignment](#destructuring-assignment)
+```coconut
+for elem in <iterable>:
+    match <pattern> = elem
+    <body>
+```
+
+Pattern-matching can also be used in `async for` loops, with both `async match for` and `match async for` allowed as explicit syntaxes.
+
+##### Example
+
+**Coconut:**
+```
+for {"user": uid, **_} in get_data():
+    print(uid)
+```
+
+**Python:**
+```
+for user_data in get_data():
+    uid = user_data["user"]
+    print(uid)
+```
+
+### `match with`
+
+Coconut supports pattern-matching in `with` statements, where the pattern is matched against what the context manager gives. The syntax is
+```coconut
+[match] with <context manager> as <pattern>:
+    <body>
+```
+which is equivalent to the [destructuring assignment](#destructuring-assignment)
+```coconut
+with <context manager> as elem:
+    match <pattern> = elem
+    <body>
+```
+so if the pattern doesn't match, the `MatchError` is raised inside of the `with`, where the context manager can clean up after it.
+
+A `with` statement can have any mix of patterns and ordinary targets in it (with or without parentheses around them), as in `with open_db() as Db(conn, _), conn.cursor() as cur:`. The pattern of each context manager is matched before the ones after it are evaluated, so they can use the names that it binds.
+
+The `match` is optional, and only makes a difference for what's also valid in an ordinary Python `with` statement, such as `as x.y` (which is always a pattern after `match with`, so it checks for equality with `x.y`, but without the `match`, it assigns to `x.y`) and `as (x, y)` (which binds the same names either way, but without the `match`, it's ordinary unpacking, which raises a `ValueError` or `TypeError` rather than a `MatchError` if it fails).
+
+Pattern-matching can also be used in `async with` statements, with both `async match with` and `match async with` allowed as explicit syntaxes, and in [`async with for`](#async-with-for) loops.
+
+##### Example
+
+**Coconut:**
+```
+with open_connection() as {"host": host, "port": int(port), **_}:
+    print(f"connected to {host}:{port}")
+```
+
+**Python:**
+```
+with open_connection() as info:
+    host, port = info["host"], info["port"]
+    if not isinstance(port, int):
+        raise TypeError("invalid port")
+    print(f"connected to {host}:{port}")
+```
+
+### `where`
+
+Coconut's `where` statement is fairly straightforward. The syntax for a `where` statement is just
+```
+<stmt> where:
+    <body>
+```
+which executes `<body>` followed by `<stmt>`, with the exception that any new variables defined in `<body>` are available _only_ in `<stmt>` (though they are only mangled, not deleted, such that e.g. lambdas can still capture them). Since it's for the whole statement, `where:` always goes at the end of it, never inside brackets.
+
+Coconut also supports an alternative block form of `where` for assignments, which puts the result at the end:
+```
+<var> = where:
+    <body>
+    <expr>
+```
+which is equivalent to
+```
+<var> = <expr> where:
+    <body>
+```
+such that the last statement in the block must be an expression, which is assigned to `<var>`.
+
+The variables defined in `<body>` are the ones that its own statements assign to, import, or define, other than any that it declares `global` or `nonlocal`. As usual in Python, the parameters and local variables of functions defined in `<body>` are separate variables, even if they have the same names. Since the variables of `<body>` are new variables, they never change ones with the same names outside of the `where` statement. If `<stmt>` is an assignment to such a name, it assigns to the variable outside, though it uses the one from `<body>` everywhere else, so `x = x + 1 where:` with `x = 2` as its `<body>` sets `x` to `3`.
+
+The `where:` for a [`match` expression](#match-expressions) goes on a line of its own after the `match` block instead, at the same indentation as the statement, while one for just one of its cases goes after the case's result:
+```coconut
+<var> = match <value>:
+    case <pattern> = <expr>
+    case <pattern> = <expr> where:
+        <body>
+    ...
+where:
+    <body>
+```
+
+##### Example
+
+**Coconut:**
+```coconut
+result = a + b where:
+    a = 1
+    b = 2
+
+# or equivalently
+result = where:
+    a = 1
+    b = 2
+    a + b
+```
+
+**Python:**
+```coconut_python
+_a = 1
+_b = 2
+result = _a + _b
+```
+
 ### `final`
 
 Coconut supports `final` declarations to mark variables as constant, preventing reassignment within the same scope. `final` is supported anywhere a variable can be declared, such as:
@@ -3326,65 +2450,6 @@ def calculate_area(radius):
 PI = 3.14 # No compile-time enforcement - reassignment is allowed
 ```
 
-
-### `where`
-
-Coconut's `where` statement is fairly straightforward. The syntax for a `where` statement is just
-```
-<stmt> where:
-    <body>
-```
-which executes `<body>` followed by `<stmt>`, with the exception that any new variables defined in `<body>` are available _only_ in `<stmt>` (though they are only mangled, not deleted, such that e.g. lambdas can still capture them). Since it's for the whole statement, `where:` always goes at the end of it, never inside brackets.
-
-Coconut also supports an alternative block form of `where` for assignments, which puts the result at the end:
-```
-<var> = where:
-    <body>
-    <expr>
-```
-which is equivalent to
-```
-<var> = <expr> where:
-    <body>
-```
-such that the last statement in the block must be an expression, which is assigned to `<var>`.
-
-The variables defined in `<body>` are the ones that its own statements assign to, import, or define, other than any that it declares `global` or `nonlocal`. As usual in Python, the parameters and local variables of functions defined in `<body>` are separate variables, even if they have the same names. Since the variables of `<body>` are new variables, they never change ones with the same names outside of the `where` statement. If `<stmt>` is an assignment to such a name, it assigns to the variable outside, though it uses the one from `<body>` everywhere else, so `x = x + 1 where:` with `x = 2` as its `<body>` sets `x` to `3`.
-
-The `where:` for a [`match` expression](#match-expressions) goes on a line of its own after the `match` block instead, at the same indentation as the statement, while one for just one of its cases goes after the case's result:
-```coconut
-<var> = match <value>:
-    case <pattern> = <expr>
-    case <pattern> = <expr> where:
-        <body>
-    ...
-where:
-    <body>
-```
-
-##### Example
-
-**Coconut:**
-```coconut
-result = a + b where:
-    a = 1
-    b = 2
-
-# or equivalently
-result = where:
-    a = 1
-    b = 2
-    a + b
-```
-
-**Python:**
-```coconut_python
-_a = 1
-_b = 2
-result = _a + _b
-```
-
-
 ### `async with for`
 
 In modern Python `async` code, such as when using [`contextlib.aclosing`](https://docs.python.org/3/library/contextlib.html#contextlib.aclosing), it is often recommended to use a pattern like
@@ -3439,7 +2504,6 @@ async with my_generator() as agen:
         print(value)
 ```
 
-
 ### `lazy import`
 
 Coconut supports [PEP 810](https://peps.python.org/pep-0810/) lazy import syntax on all Python versions. Lazy imports defer module loading until the imported name is first used, rather than executing the import immediately. This can improve startup time and reduce memory usage, especially in modules with large dependency graphs.
@@ -3477,7 +2541,6 @@ od = OrderedDict()  # collections is loaded here
 
 **Python:**
 _Only supported on Python 3.15+._
-
 
 ### Handling Keyword/Variable Name Overlap
 
@@ -3538,7 +2601,6 @@ depth: 1
 ---
 ```
 
-
 ### Statement Lambdas
 
 The statement lambda syntax is an extension of the [normal lambda syntax](#lambdas) to support statements, not just expressions.
@@ -3594,6 +2656,99 @@ g = def (a: int, b: int) -> int => a ** b
 
 _Deprecated: if the deprecated `->` is used in place of `=>`, then return type annotations will not be available._
 
+### Implicit Partial Application
+
+Coconut supports a number of different syntactical aliases for common partial application use cases. These are:
+```coconut
+# attribute access and method calling
+.attr1.attr2        =>  operator.attrgetter("attr1.attr2")
+.method(args)       =>  operator.methodcaller("method", args)
+.attr.method(args)  =>  .attr ..> .method(args)
+
+# indexing
+.[a:b:c]            =>  operator.itemgetter(slice(a, b, c))
+.[x][y]             => .[x] ..> .[y]
+.method[x]          => .method ..> .[x]
+seq[]               =>  operator.getitem$(seq)
+
+# iterator indexing
+.$[a:b:c]           =>  # the equivalent of .[a:b:c] for iterators
+.$[x]$[y]           => .$[x] ..> .$[y]
+iter$[]             =>  # the equivalent of seq[] for iterators
+
+# any chain of attributes, method calls, indexes, and iterator indexes
+.attr[x].method(args)        => .attr[x] ..> .method(args)
+.method1(args)[x].method2()  => .method1(args) ..> .[x] ..> .method2()
+
+# currying
+func$               =>  ($)$(func)
+```
+
+In addition, for every Coconut [operator function](#operator-functions), Coconut supports syntax for implicitly partially applying that operator function as
+```
+(. <op> <arg>)
+(<arg> <op> .)
+```
+where `<op>` is the operator function and `<arg>` is any expression. Note that, as with operator functions themselves, the parentheses are necessary for this type of implicit partial application. This syntax is slightly different for multidimensional array concatenation operator functions, which use brackets instead of parentheses.
+
+That includes Coconut's own operators: `(x |> .)` is a function that calls whatever it's given on `x`, for example, and `(f ..> .)` is a function that composes `f` with whatever it's given.
+
+Unlike Haskell's operator sections, these need the `.` standing in for the missing operand: `(+ 1)` is unary `+` applied to `1` and `(* 2)` unpacks `2` into a tuple, so Coconut warns on them where a function would go (as in `map((+ 1), xs)`), suggesting `(. + 1)` and `(. * 2)`.
+
+Since `<arg>` can be any expression, it extends all the way to the closing parenthesis, which means that it's evaluated before the operator is applied. Thus, `(.%2==0)` is `x => x % (2==0)`, not `x => x % 2 == 0`, and `(.*2+1)` is `x => x * 3`. Because such partials don't mean what they look like, they're deprecated: whenever `<arg>` contains an operator that binds less tightly than `<op>` (such that reading the partial as normal code would group it differently), Coconut will show a warning (or an error with [`--strict`](#strict-mode)), and in Coconut v4 they'll be a syntax error. To keep the current meaning, put parentheses around `<arg>` (`(. % (2==0))`); to apply both operators in order, use function composition (`(.%2) ..> (.==0)`) or a lambda (`x => x % 2 == 0`) instead. Chains of an associative operator, as in `(. ..> f ..> g)` or `(. and a and b)`, mean the same thing either way, so they're allowed.
+
+Furthermore, Coconut also supports implicit operator function partials for arbitrary functions as
+```
+(. `<name>` <arg>)
+(<arg> `<name>` .)
+```
+based on Coconut's [infix notation](#infix-functions), and functions that test a pattern as
+```
+(. matches <pattern>)
+(. not matches <pattern>)
+```
+which are for the [`matches`](#matches) operator. For infix functions, `<name>` is the name of the function. Additionally, `` `<name>` `` can instead be a [custom operator](#custom-operators) (in that case, no backticks should be used).
+
+Attribute accesses, method calls, indexes, and iterator indexes can be chained in any order and any number, as in `.name.strip().lower()`, `.items[0].price`, or `.get("xs")$[0]`: the implicit partial applies each of them to its argument in turn, such that `(.a[0].b(x))(obj)` is `obj.a[0].b(x)`. As with a single method call or index, the method arguments and indexes are evaluated when the implicit partial is created, not each time it's called.
+
+Note that only a method named in the chain can be called: a call right after another call or after an index, as in `.method(x)(y)` or `.[0](x)`, is a syntax error, since it would look like calling the implicit partial itself (which is what `(.method(x))(y)` does). To call what a method call or an index returns, use an [implicit lambda](#implicit-lambdas) instead, as in `(=> _.method(x)(y))`. Likewise, nothing else that can come after an expression, such as [partial application](#partial-application) with `$` or a [`None`-aware operator](#other-none-aware-operators) like `?.`, can go in an implicit partial.
+
+Since an attribute access or indexing implicit partial is a function, an operator applied to one applies to the function itself, not to what it returns:
+- `.x == 1` is just `False`, so `filter(.x == 1, xs)` doesn't keep the items whose `x` is `1`.
+- Any operator that isn't a comparison, as in `map(.x + 1, xs)`, raises a `TypeError`.
+- With `not`, `and`, and `or`, a function is always true, so `filter(.x and .y, xs)` is just `filter(.y, xs)`.
+- `.x matches P()` checks whether the function itself is a `P`.
+- `(.x + .)`, where the implicit partial is the operand of an operator implicit partial, is `y => (.x) + y`, not a function of an object and what to add to its `x` (use a lambda, `(a, b) => a.x + b`, for that).
+
+All of these (other than an implicit partial on the right of `and` or `or`, as in `key or .x`) show a warning, or an error with [`--strict`](#strict-mode), and all but the ones with `not`, `and`, `or`, or `matches` will be a syntax error in Coconut v4. Use function composition (`(.x) ..> (. == 1)`) or an [implicit lambda](#implicit-lambdas) (`(=> _.x == 1)`) instead (or, to really compare the function itself, put it in parentheses, as in `(.x) == f`).
+
+Type checkers treat these implicit partials like the equivalent lambdas, so a misspelled attribute is an error:
+
+- **Attribute accesses and method calls** are seen that way so long as any method arguments are literals, e.g. `.split(",")`. [Pyright](#type-checking) gives them their types from where they're used: in `points |> map$(.x) |> list`, for example, the result is a list of whatever type the points' `x` attribute has (MyPy, which also sees the `attrgetter`, makes it a list of `Any`).
+- **Chains** (e.g. `.items[0].name.upper()`), and any other indexing implicit partial with an attribute, more than one index, or iterator indexing (e.g. `.x[0]`, `.[0][1:]`, or `.$[0]`), are seen that way so long as their indices are literals.
+- **A single index**, like `.[0]`, gets the type of indexing with that index. On a tuple, that's the type of the item at that index if it's `0`, `1`, `2`, `3`, or `-1`, so `pairs |> map$(.[1])` gets the second items' type, and otherwise `Any`.
+
+At runtime, they're still `operator.attrgetter`, `operator.methodcaller`, or similar objects (or, for a chain that needs more than one of them, their [composition](#function-composition)), which, unlike a lambda, can be pickled (e.g. to send them to another process with [`process_map`](#process_map-and-thread_map)).
+
+_Deprecated: Coconut also supports `obj.` as an implicit partial for `getattr$(obj)`, but its usage is deprecated and will show a warning to switch to `getattr$(obj)` instead._
+
+For a similar syntax for making updated copies of objects, see [update sections](#update-sections).
+
+##### Example
+
+**Coconut:**
+```coconut
+1 |> "123"[]
+mod$ <| 5 <| 3
+3 |> (.*2) |> (.+1)
+```
+
+**Python:**
+```coconut_python
+"123"[1]
+mod(5, 3)
+(3 * 2) + 1
+```
 
 ### Operator Functions
 
@@ -3691,102 +2846,6 @@ import operator
 print(list(map(operator.add, range(0, 5), range(5, 10))))
 ```
 
-
-### Implicit Partial Application
-
-Coconut supports a number of different syntactical aliases for common partial application use cases. These are:
-```coconut
-# attribute access and method calling
-.attr1.attr2        =>  operator.attrgetter("attr1.attr2")
-.method(args)       =>  operator.methodcaller("method", args)
-.attr.method(args)  =>  .attr ..> .method(args)
-
-# indexing
-.[a:b:c]            =>  operator.itemgetter(slice(a, b, c))
-.[x][y]             => .[x] ..> .[y]
-.method[x]          => .method ..> .[x]
-seq[]               =>  operator.getitem$(seq)
-
-# iterator indexing
-.$[a:b:c]           =>  # the equivalent of .[a:b:c] for iterators
-.$[x]$[y]           => .$[x] ..> .$[y]
-iter$[]             =>  # the equivalent of seq[] for iterators
-
-# any chain of attributes, method calls, indexes, and iterator indexes
-.attr[x].method(args)        => .attr[x] ..> .method(args)
-.method1(args)[x].method2()  => .method1(args) ..> .[x] ..> .method2()
-
-# currying
-func$               =>  ($)$(func)
-```
-
-In addition, for every Coconut [operator function](#operator-functions), Coconut supports syntax for implicitly partially applying that operator function as
-```
-(. <op> <arg>)
-(<arg> <op> .)
-```
-where `<op>` is the operator function and `<arg>` is any expression. Note that, as with operator functions themselves, the parentheses are necessary for this type of implicit partial application. This syntax is slightly different for multidimensional array concatenation operator functions, which use brackets instead of parentheses.
-
-That includes Coconut's own operators: `(x |> .)` is a function that calls whatever it's given on `x`, for example, and `(f ..> .)` is a function that composes `f` with whatever it's given.
-
-Unlike Haskell's operator sections, these need the `.` standing in for the missing operand: `(+ 1)` is unary `+` applied to `1` and `(* 2)` unpacks `2` into a tuple, so Coconut warns on them where a function would go (as in `map((+ 1), xs)`), suggesting `(. + 1)` and `(. * 2)`.
-
-Since `<arg>` can be any expression, it extends all the way to the closing parenthesis, which means that it's evaluated before the operator is applied. Thus, `(.%2==0)` is `x => x % (2==0)`, not `x => x % 2 == 0`, and `(.*2+1)` is `x => x * 3`. Because such partials don't mean what they look like, they're deprecated: whenever `<arg>` contains an operator that binds less tightly than `<op>` (such that reading the partial as normal code would group it differently), Coconut will show a warning (or an error with [`--strict`](#strict-mode)), and in Coconut v4 they'll be a syntax error. To keep the current meaning, put parentheses around `<arg>` (`(. % (2==0))`); to apply both operators in order, use function composition (`(.%2) ..> (.==0)`) or a lambda (`x => x % 2 == 0`) instead. Chains of an associative operator, as in `(. ..> f ..> g)` or `(. and a and b)`, mean the same thing either way, so they're allowed.
-
-Furthermore, Coconut also supports implicit operator function partials for arbitrary functions as
-```
-(. `<name>` <arg>)
-(<arg> `<name>` .)
-```
-based on Coconut's [infix notation](#infix-functions), and functions that test a pattern as
-```
-(. matches <pattern>)
-(. not matches <pattern>)
-```
-which are for the [`matches`](#matches) operator. For infix functions, `<name>` is the name of the function. Additionally, `` `<name>` `` can instead be a [custom operator](#custom-operators) (in that case, no backticks should be used).
-
-Attribute accesses, method calls, indexes, and iterator indexes can be chained in any order and any number, as in `.name.strip().lower()`, `.items[0].price`, or `.get("xs")$[0]`: the implicit partial applies each of them to its argument in turn, such that `(.a[0].b(x))(obj)` is `obj.a[0].b(x)`. As with a single method call or index, the method arguments and indexes are evaluated when the implicit partial is created, not each time it's called.
-
-Note that only a method named in the chain can be called: a call right after another call or after an index, as in `.method(x)(y)` or `.[0](x)`, is a syntax error, since it would look like calling the implicit partial itself (which is what `(.method(x))(y)` does). To call what a method call or an index returns, use an [implicit lambda](#implicit-lambdas) instead, as in `(=> _.method(x)(y))`. Likewise, nothing else that can come after an expression, such as [partial application](#partial-application) with `$` or a [`None`-aware operator](#other-none-aware-operators) like `?.`, can go in an implicit partial.
-
-Since an attribute access or indexing implicit partial is a function, an operator applied to one applies to the function itself, not to what it returns:
-- `.x == 1` is just `False`, so `filter(.x == 1, xs)` doesn't keep the items whose `x` is `1`.
-- Any operator that isn't a comparison, as in `map(.x + 1, xs)`, raises a `TypeError`.
-- With `not`, `and`, and `or`, a function is always true, so `filter(.x and .y, xs)` is just `filter(.y, xs)`.
-- `.x matches P()` checks whether the function itself is a `P`.
-- `(.x + .)`, where the implicit partial is the operand of an operator implicit partial, is `y => (.x) + y`, not a function of an object and what to add to its `x` (use a lambda, `(a, b) => a.x + b`, for that).
-
-All of these (other than an implicit partial on the right of `and` or `or`, as in `key or .x`) show a warning, or an error with [`--strict`](#strict-mode), and all but the ones with `not`, `and`, `or`, or `matches` will be a syntax error in Coconut v4. Use function composition (`(.x) ..> (. == 1)`) or an [implicit lambda](#implicit-lambdas) (`(=> _.x == 1)`) instead (or, to really compare the function itself, put it in parentheses, as in `(.x) == f`).
-
-Type checkers treat these implicit partials like the equivalent lambdas, so a misspelled attribute is an error:
-
-- **Attribute accesses and method calls** are seen that way so long as any method arguments are literals, e.g. `.split(",")`. [Pyright](#type-checking) gives them their types from where they're used: in `points |> map$(.x) |> list`, for example, the result is a list of whatever type the points' `x` attribute has (MyPy, which also sees the `attrgetter`, makes it a list of `Any`).
-- **Chains** (e.g. `.items[0].name.upper()`), and any other indexing implicit partial with an attribute, more than one index, or iterator indexing (e.g. `.x[0]`, `.[0][1:]`, or `.$[0]`), are seen that way so long as their indices are literals.
-- **A single index**, like `.[0]`, gets the type of indexing with that index. On a tuple, that's the type of the item at that index if it's `0`, `1`, `2`, `3`, or `-1`, so `pairs |> map$(.[1])` gets the second items' type, and otherwise `Any`.
-
-At runtime, they're still `operator.attrgetter`, `operator.methodcaller`, or similar objects (or, for a chain that needs more than one of them, their [composition](#function-composition)), which, unlike a lambda, can be pickled (e.g. to send them to another process with [`process_map`](#process_map-and-thread_map)).
-
-_Deprecated: Coconut also supports `obj.` as an implicit partial for `getattr$(obj)`, but its usage is deprecated and will show a warning to switch to `getattr$(obj)` instead._
-
-For a similar syntax for making updated copies of objects, see [update sections](#update-sections).
-
-##### Example
-
-**Coconut:**
-```coconut
-1 |> "123"[]
-mod$ <| 5 <| 3
-3 |> (.*2) |> (.+1)
-```
-
-**Python:**
-```coconut_python
-"123"[1]
-mod(5, 3)
-(3 * 2) + 1
-```
-
-
 ### Update Sections
 
 Coconut supports _update sections_, functions that return an updated copy of an object without mutating it, using the syntax
@@ -3863,6 +2922,78 @@ debug_config = copy.copy(config)
 debug_config.debug = True
 ```
 
+### Lazy Lists
+
+Coconut supports the creation of lazy lists, where the contents in the list will be treated as an iterator and not evaluated until they are needed. Unlike normal iterators, however, lazy lists can be iterated over multiple times and still return the same result. Lazy lists can be created in Coconut simply by surrounding a comma-separated list of items with `(|` and `|)` (so-called "banana brackets") instead of `[` and `]` for a list or `(` and `)` for a tuple.
+
+Lazy lists use [reiterable](#reiterable) under the hood to enable them to be iterated over multiple times. Lazy lists will even continue to be reiterable when combined with [lazy chaining](#iterator-chaining).
+
+Like normal lists, lazy lists can have starred items, as in `(| 0, *xs, 3 |)`. `xs` isn't evaluated until its first item is needed, and is only iterated over as far as needed, as with [`::`](#iterator-chaining), so it can be infinite or refer to the lazy list itself. Unlike with `::`, that's also the case if it's just a variable name, so `xs = (| 0, *xs |)` refers to itself rather than to the previous value of `xs`.
+
+Lazy lists can also be created with comprehensions, as in `(| f(x) for x in xs |)`, which can use everything that other comprehensions can, including several `for` and `if` clauses, [pattern-matching `for` clauses](#match-comprehensions), and [unpacking](https://peps.python.org/pep-0798/) (`(| *xs for xs in xss |)`). `(| f(x) for x in xs |)` is similar to `reiterable(f(x) for x in xs)`, except that nothing in a lazy list comprehension is evaluated until its first item is needed, including `xs`, which a generator expression would evaluate immediately. Since they're only evaluated once they're needed, lazy lists (and [lazy chains](#iterator-chaining)) can't use `await`, `async for`, or `yield`.
+
+As with lambdas, the expressions in a lazy list look up the names in them when they're evaluated, rather than when the lazy list is created, and, in a class body, can't see variables defined in the class body.
+
+The exception is that, like a [statement lambda](#statement-lambdas), a lazy list (or [lazy chain](#iterator-chaining)) in a comprehension keeps the values that the comprehension's variables have when the lazy list is created. Thus, each list in `[(| x, x * 10 |) for x in xs]` and `[[x] :: [x * 10] for x in xs]` has its own `x`, no matter when it's evaluated, and so do any lambdas in a lazy list, as in `[(| () => x |) for x in xs]`, whereas the lambdas in `[(() => x) for x in xs]` all use the last `x` (which Coconut warns about, or, with [`--strict`](#strict-mode), raises an error for). This only applies to the variables that a comprehension's `for` clauses bind, not to ordinary variables, such as those of a `for` loop and those that an assignment expression assigns to.
+
+##### Rationale
+
+Lazy lists, where sequences are only evaluated when their contents are requested, are a mainstay of functional programming, allowing for dynamic evaluation of the list's contents.
+
+##### Example
+
+**Coconut:**
+```coconut
+(| print("hello,"), print("world!") |) |> consume
+
+squares = (| x**2 for x in count() |)
+squares$[:4] |> list |> print
+squares$[:4] |> list |> print  # the same squares, which are only computed once
+
+fibs = (| 0, 1, *map((+), fibs, fibs$[1:]) |)
+fibs$[:10] |> list |> print
+```
+
+**Python:**
+_Can't be done without a complicated iterator comprehension in place of the lazy list. See the compiled code for the Python syntax._
+
+### Match Comprehensions
+
+Coconut supports [pattern-matching](#match) in comprehensions, where the pattern is matched against each item in the iterable. The syntax is
+```coconut
+[<expr> [match] for <pattern> in <iterable>]
+```
+which is equivalent to
+```coconut
+[(def (<pattern>) => <expr>)(item) for item in <iterable>]
+```
+
+The `match` keyword is optional, just as in [`match for`](#match-for) loops. Match comprehensions work with all comprehension types: list, set, dict, generator, and [lazy list](#lazy-lists) comprehensions, as well as their [unpacking](https://peps.python.org/pep-0798/) forms (e.g. `[*xs for Pair(_, xs) in pairs]`). If the pattern does not match an element, a [`MatchError`](#matcherror) is raised.
+
+Pattern-matching `for` clauses can also be freely mixed with normal `for` and `if` clauses in any order, as in `[a + i for Pair(a, b) in pairs if a > 0 for i in range(b)]`, with the variables bound by the pattern available in the result expression and in all subsequent clauses. Expressions in the pattern can use any variables that are available where the comprehension is, such as the parameters of a lambda around it, as well as those bound by earlier clauses in the same comprehension, as in `[(x, y) for x in xs for (==x, y) in pairs]`. Note that a `for` clause is only treated as a pattern-matching `for` clause if it uses the `match` keyword (`match for <pattern> in <iterable>`) or its target isn't a valid Python assignment target.
+
+Pattern-matching can also be used in the `async for` clauses of asynchronous comprehensions, as in `[a + b async for Pair(a, b) in aiter_pairs()]`, with both `async match for` and `match async for` allowed as explicit syntaxes, just as in [`async for` loops](#match-for).
+
+##### Example
+
+**Coconut:**
+```coconut
+data Pair(a, b)
+pairs = [Pair(1, 2), Pair(3, 4)]
+result = [a + b for Pair(a, b) in pairs]
+```
+
+**Python:**
+```python
+# using coconut's Pair data type
+result = []
+for p in pairs:
+    match p:
+        case Pair(a, b):
+            result.append(a + b)
+        case _:
+            raise MatchError(...)
+```
 
 ### Enhanced Type Annotation
 
@@ -4057,7 +3188,6 @@ class CanAddAndSub(typing.Protocol, typing.Generic[T, U, V]):
         raise NotImplementedError
 ```
 
-
 ### Type Expressions
 
 Coconut lets you use a type anywhere that you can use a value with the syntax
@@ -4104,6 +3234,177 @@ class TreeParser(Parser[TreeParserType]):
 
 def get_port(config: dict[str, Any]) -> Optional[int]:
     return cast("Optional[int]", config.get("port"))
+```
+
+### Keyword Argument Name Elision
+
+When passing in long variable names as keyword arguments of the same name, Coconut supports the syntax
+```
+f(long_variable_name=)
+```
+as a shorthand for
+```
+f(long_variable_name=long_variable_name)
+```
+
+Such syntax is also supported in [partial application](#partial-application), [anonymous `namedtuple`s](#anonymous-namedtuples), and [`class`/`data`/anonymous `namedtuple` patterns](#match).
+
+_Deprecated: Coconut also supports `f(...=long_variable_name)` as an alternative shorthand syntax._
+
+##### Example
+
+**Coconut:**
+```coconut
+really_long_variable_name_1 = get_1()
+really_long_variable_name_2 = get_2()
+main_func(
+    really_long_variable_name_1=,
+    really_long_variable_name_2=,
+)
+```
+
+**Python:**
+```coconut_python
+really_long_variable_name_1 = get_1()
+really_long_variable_name_2 = get_2()
+main_func(
+    really_long_variable_name_1=really_long_variable_name_1,
+    really_long_variable_name_2=really_long_variable_name_2,
+)
+```
+
+### Anonymous Namedtuples
+
+Coconut supports anonymous [`namedtuple`](https://docs.python.org/3/library/collections.html#collections.namedtuple) literals, such that `(a=1, b=2)` can be used just as `(1, 2)`, but with added names. Anonymous `namedtuple`s are always pickleable and support [`__match_args__`](https://peps.python.org/pep-0622/) on all Python versions.
+
+The syntax for anonymous namedtuple literals is:
+```coconut
+(<name> [: <type>] = <value>, ...)
+```
+where, if `<type>` is given for any field, [`typing.NamedTuple`](https://docs.python.org/3/library/typing.html#typing.NamedTuple) is used instead of `collections.namedtuple`.
+
+When compiling for Python 3.6 and higher (e.g. with `--target sys`), type checkers see the fields of anonymous `namedtuple`s, with the types of their values, so `(a=1, b="x").b` is a `str` (and `(a=1).c` is an error); on lower targets, type checkers see a plain `tuple`.
+
+Anonymous `namedtuple`s also support [keyword argument name elision](#keyword-argument-name-elision).
+
+##### `_namedtuple_of`
+
+On Python versions `>=3.6`, `_namedtuple_of` is provided as a built-in that can mimic the behavior of anonymous namedtuple literals such that `_namedtuple_of(a=1, b=2)` is equivalent to `(a=1, b=2)`. Since `_namedtuple_of` is only available on Python 3.6 and above, however, it is generally recommended to use anonymous namedtuple literals instead, as they work on any Python version.
+
+_`_namedtuple_of` is just provided to give namedtuple literals a representation that corresponds to an expression that can be used to recreate them._
+
+##### Example
+
+**Coconut:**
+```coconut
+users = [
+    (id=1, name="Alice"),
+    (id=2, name="Bob"),
+]
+```
+
+**Python:**
+```coconut_python
+from collections import namedtuple
+
+users = [
+    namedtuple("_", "id, name")(1, "Alice"),
+    namedtuple("_", "id, name")(2, "Bob"),
+]
+```
+
+### Implicit Function Application and Coefficients
+
+Coconut supports implicit function application of the form `f x y`, which is compiled to `f(x, y)` (note: **not** `f(x)(y)` as is common in many languages with automatic currying).
+
+Additionally, if the first argument is not callable, and is instead an `int`, `float`, `complex`, or [`numpy`](#numpy-integration) object, then the result is multiplication rather than function application, such that `2 x` is equivalent to `2*x`.
+
+Though the first item may be any atom, following arguments are highly restricted, and must be:
+- variables/attributes (e.g. `a.b`),
+- literal constants (e.g. `True`),
+- number literals (e.g. `1.5`) (and no binary, hex, or octal), or
+- one of the above followed by an exponent (e.g. `a**-5`).
+
+For example, `(f .. g) x 1` will work, but `f x [1]`, `f x (1+2)`, and `f "abc"` will not.
+
+Implicit function application and coefficient syntax is only intended for simple use cases. For more complex cases, use the standard multiplication operator `*`, standard function application, or [pipes](#pipes).
+
+Implicit function application and coefficient syntax has a lower precedence than `**` but a higher precedence than unary operators. As a result, `2 x**2 + 3 x` is equivalent to `2 * x**2 + 3 * x`.
+
+Due to potential confusion, some syntactic constructs are explicitly disallowed in implicit function application and coefficient syntax. Specifically:
+- Strings are disallowed as arguments in implicit function application / coefficient syntax (so `f "abc"` will not work) due to conflicting with [Python's implicit string concatenation](https://stackoverflow.com/questions/18842779/string-concatenation-without-operator), though the first item can start with one, as in `"abc".find x`.
+- Multiplying two or more numeric literals with implicit coefficient syntax is prohibited, so `10 20` is not allowed.
+- `await` is not allowed in front of implicit function application and coefficient syntax. To use `await`, simply parenthesize the expression, as in `await (f x)`.
+- Implicit function application and coefficient syntax between items on separate lines in brackets gives a warning (an error with [`--strict`](#strict-mode)), since it's much more likely to be a missing `,` (as in a list with `a` and `b` on separate lines, but no `,` after `a`, which would otherwise be `[a(b)]`). To call a function that way, put the function and its arguments on the same line.
+
+_Note: implicit function application and coefficient syntax is disabled when [using Coconut in `xonsh`](#xonsh-support) due to conflicting with console commands._
+
+##### Examples
+
+**Coconut:**
+```coconut
+def f(x, y) = (x, y)
+print(f 5 10)
+```
+
+```coconut
+def p1(x) = x + 1
+print <| p1 5
+```
+
+```coconut
+quad = 5 x**2 + 3 x + 1
+```
+
+**Python:**
+```coconut_python
+def f(x, y): return (x, y)
+print(f(5, 10))
+```
+
+```coconut_python
+def p1(x): return x + 1
+print(p1(5))
+```
+
+```coconut_python
+quad = 5 * x**2 + 3 * x + 1
+```
+
+### Alternative Ternary Operator
+
+Python supports the ternary operator syntax
+```coconut_python
+result = if_true if condition else if_false
+```
+which, since Coconut is a superset of Python, Coconut also supports.
+
+However, Coconut also provides an alternative syntax that uses the more conventional argument ordering as
+```
+result = if condition then if_true else if_false
+```
+making use of the Coconut-specific `then` keyword ([though Coconut still allows `then` as a variable name](#handling-keywordvariable-name-overlap)).
+
+##### Example
+
+**Coconut:**
+```coconut
+value = (
+    if should_use_a() then a
+    else if should_use_b() then b
+    else if should_use_c() then c
+    else fallback
+)
+```
+
+**Python:**
+```coconut_python
+value = (
+    a if should_use_a() else
+    b if should_use_b() else
+    c if should_use_c() else
+    fallback
+)
 ```
 
 ### Multidimensional Array Literal/Concatenation Syntax
@@ -4183,220 +3484,6 @@ _General showcase of how the different concatenation operators work using `numpy
 
 **Python:** _The equivalent Python array literals can be seen in the printed representations in each example._
 
-
-### Match Comprehensions
-
-Coconut supports [pattern-matching](#match) in comprehensions, where the pattern is matched against each item in the iterable. The syntax is
-```coconut
-[<expr> [match] for <pattern> in <iterable>]
-```
-which is equivalent to
-```coconut
-[(def (<pattern>) => <expr>)(item) for item in <iterable>]
-```
-
-The `match` keyword is optional, just as in [`match for`](#match-for) loops. Match comprehensions work with all comprehension types: list, set, dict, generator, and [lazy list](#lazy-lists) comprehensions, as well as their [unpacking](https://peps.python.org/pep-0798/) forms (e.g. `[*xs for Pair(_, xs) in pairs]`). If the pattern does not match an element, a [`MatchError`](#matcherror) is raised.
-
-Pattern-matching `for` clauses can also be freely mixed with normal `for` and `if` clauses in any order, as in `[a + i for Pair(a, b) in pairs if a > 0 for i in range(b)]`, with the variables bound by the pattern available in the result expression and in all subsequent clauses. Expressions in the pattern can use any variables that are available where the comprehension is, such as the parameters of a lambda around it, as well as those bound by earlier clauses in the same comprehension, as in `[(x, y) for x in xs for (==x, y) in pairs]`. Note that a `for` clause is only treated as a pattern-matching `for` clause if it uses the `match` keyword (`match for <pattern> in <iterable>`) or its target isn't a valid Python assignment target.
-
-Pattern-matching can also be used in the `async for` clauses of asynchronous comprehensions, as in `[a + b async for Pair(a, b) in aiter_pairs()]`, with both `async match for` and `match async for` allowed as explicit syntaxes, just as in [`async for` loops](#match-for).
-
-##### Example
-
-**Coconut:**
-```coconut
-data Pair(a, b)
-pairs = [Pair(1, 2), Pair(3, 4)]
-result = [a + b for Pair(a, b) in pairs]
-```
-
-**Python:**
-```python
-# using coconut's Pair data type
-result = []
-for p in pairs:
-    match p:
-        case Pair(a, b):
-            result.append(a + b)
-        case _:
-            raise MatchError(...)
-```
-
-
-### Lazy Lists
-
-Coconut supports the creation of lazy lists, where the contents in the list will be treated as an iterator and not evaluated until they are needed. Unlike normal iterators, however, lazy lists can be iterated over multiple times and still return the same result. Lazy lists can be created in Coconut simply by surrounding a comma-separated list of items with `(|` and `|)` (so-called "banana brackets") instead of `[` and `]` for a list or `(` and `)` for a tuple.
-
-Lazy lists use [reiterable](#reiterable) under the hood to enable them to be iterated over multiple times. Lazy lists will even continue to be reiterable when combined with [lazy chaining](#iterator-chaining).
-
-Like normal lists, lazy lists can have starred items, as in `(| 0, *xs, 3 |)`. `xs` isn't evaluated until its first item is needed, and is only iterated over as far as needed, as with [`::`](#iterator-chaining), so it can be infinite or refer to the lazy list itself. Unlike with `::`, that's also the case if it's just a variable name, so `xs = (| 0, *xs |)` refers to itself rather than to the previous value of `xs`.
-
-Lazy lists can also be created with comprehensions, as in `(| f(x) for x in xs |)`, which can use everything that other comprehensions can, including several `for` and `if` clauses, [pattern-matching `for` clauses](#match-comprehensions), and [unpacking](https://peps.python.org/pep-0798/) (`(| *xs for xs in xss |)`). `(| f(x) for x in xs |)` is similar to `reiterable(f(x) for x in xs)`, except that nothing in a lazy list comprehension is evaluated until its first item is needed, including `xs`, which a generator expression would evaluate immediately. Since they're only evaluated once they're needed, lazy lists (and [lazy chains](#iterator-chaining)) can't use `await`, `async for`, or `yield`.
-
-As with lambdas, the expressions in a lazy list look up the names in them when they're evaluated, rather than when the lazy list is created, and, in a class body, can't see variables defined in the class body.
-
-The exception is that, like a [statement lambda](#statement-lambdas), a lazy list (or [lazy chain](#iterator-chaining)) in a comprehension keeps the values that the comprehension's variables have when the lazy list is created. Thus, each list in `[(| x, x * 10 |) for x in xs]` and `[[x] :: [x * 10] for x in xs]` has its own `x`, no matter when it's evaluated, and so do any lambdas in a lazy list, as in `[(| () => x |) for x in xs]`, whereas the lambdas in `[(() => x) for x in xs]` all use the last `x` (which Coconut warns about, or, with [`--strict`](#strict-mode), raises an error for). This only applies to the variables that a comprehension's `for` clauses bind, not to ordinary variables, such as those of a `for` loop and those that an assignment expression assigns to.
-
-##### Rationale
-
-Lazy lists, where sequences are only evaluated when their contents are requested, are a mainstay of functional programming, allowing for dynamic evaluation of the list's contents.
-
-##### Example
-
-**Coconut:**
-```coconut
-(| print("hello,"), print("world!") |) |> consume
-
-squares = (| x**2 for x in count() |)
-squares$[:4] |> list |> print
-squares$[:4] |> list |> print  # the same squares, which are only computed once
-
-fibs = (| 0, 1, *map((+), fibs, fibs$[1:]) |)
-fibs$[:10] |> list |> print
-```
-
-**Python:**
-_Can't be done without a complicated iterator comprehension in place of the lazy list. See the compiled code for the Python syntax._
-
-
-### Implicit Function Application and Coefficients
-
-Coconut supports implicit function application of the form `f x y`, which is compiled to `f(x, y)` (note: **not** `f(x)(y)` as is common in many languages with automatic currying).
-
-Additionally, if the first argument is not callable, and is instead an `int`, `float`, `complex`, or [`numpy`](#numpy-integration) object, then the result is multiplication rather than function application, such that `2 x` is equivalent to `2*x`.
-
-Though the first item may be any atom, following arguments are highly restricted, and must be:
-- variables/attributes (e.g. `a.b`),
-- literal constants (e.g. `True`),
-- number literals (e.g. `1.5`) (and no binary, hex, or octal), or
-- one of the above followed by an exponent (e.g. `a**-5`).
-
-For example, `(f .. g) x 1` will work, but `f x [1]`, `f x (1+2)`, and `f "abc"` will not.
-
-Implicit function application and coefficient syntax is only intended for simple use cases. For more complex cases, use the standard multiplication operator `*`, standard function application, or [pipes](#pipes).
-
-Implicit function application and coefficient syntax has a lower precedence than `**` but a higher precedence than unary operators. As a result, `2 x**2 + 3 x` is equivalent to `2 * x**2 + 3 * x`.
-
-Due to potential confusion, some syntactic constructs are explicitly disallowed in implicit function application and coefficient syntax. Specifically:
-- Strings are disallowed as arguments in implicit function application / coefficient syntax (so `f "abc"` will not work) due to conflicting with [Python's implicit string concatenation](https://stackoverflow.com/questions/18842779/string-concatenation-without-operator), though the first item can start with one, as in `"abc".find x`.
-- Multiplying two or more numeric literals with implicit coefficient syntax is prohibited, so `10 20` is not allowed.
-- `await` is not allowed in front of implicit function application and coefficient syntax. To use `await`, simply parenthesize the expression, as in `await (f x)`.
-- Implicit function application and coefficient syntax between items on separate lines in brackets gives a warning (an error with [`--strict`](#strict-mode)), since it's much more likely to be a missing `,` (as in a list with `a` and `b` on separate lines, but no `,` after `a`, which would otherwise be `[a(b)]`). To call a function that way, put the function and its arguments on the same line.
-
-_Note: implicit function application and coefficient syntax is disabled when [using Coconut in `xonsh`](#xonsh-support) due to conflicting with console commands._
-
-##### Examples
-
-**Coconut:**
-```coconut
-def f(x, y) = (x, y)
-print(f 5 10)
-```
-
-```coconut
-def p1(x) = x + 1
-print <| p1 5
-```
-
-```coconut
-quad = 5 x**2 + 3 x + 1
-```
-
-**Python:**
-```coconut_python
-def f(x, y): return (x, y)
-print(f(5, 10))
-```
-
-```coconut_python
-def p1(x): return x + 1
-print(p1(5))
-```
-
-```coconut_python
-quad = 5 * x**2 + 3 * x + 1
-```
-
-
-### Keyword Argument Name Elision
-
-When passing in long variable names as keyword arguments of the same name, Coconut supports the syntax
-```
-f(long_variable_name=)
-```
-as a shorthand for
-```
-f(long_variable_name=long_variable_name)
-```
-
-Such syntax is also supported in [partial application](#partial-application), [anonymous `namedtuple`s](#anonymous-namedtuples), and [`class`/`data`/anonymous `namedtuple` patterns](#match).
-
-_Deprecated: Coconut also supports `f(...=long_variable_name)` as an alternative shorthand syntax._
-
-##### Example
-
-**Coconut:**
-```coconut
-really_long_variable_name_1 = get_1()
-really_long_variable_name_2 = get_2()
-main_func(
-    really_long_variable_name_1=,
-    really_long_variable_name_2=,
-)
-```
-
-**Python:**
-```coconut_python
-really_long_variable_name_1 = get_1()
-really_long_variable_name_2 = get_2()
-main_func(
-    really_long_variable_name_1=really_long_variable_name_1,
-    really_long_variable_name_2=really_long_variable_name_2,
-)
-```
-
-
-### Anonymous Namedtuples
-
-Coconut supports anonymous [`namedtuple`](https://docs.python.org/3/library/collections.html#collections.namedtuple) literals, such that `(a=1, b=2)` can be used just as `(1, 2)`, but with added names. Anonymous `namedtuple`s are always pickleable and support [`__match_args__`](https://peps.python.org/pep-0622/) on all Python versions.
-
-The syntax for anonymous namedtuple literals is:
-```coconut
-(<name> [: <type>] = <value>, ...)
-```
-where, if `<type>` is given for any field, [`typing.NamedTuple`](https://docs.python.org/3/library/typing.html#typing.NamedTuple) is used instead of `collections.namedtuple`.
-
-When compiling for Python 3.6 and higher (e.g. with `--target sys`), type checkers see the fields of anonymous `namedtuple`s, with the types of their values, so `(a=1, b="x").b` is a `str` (and `(a=1).c` is an error); on lower targets, type checkers see a plain `tuple`.
-
-Anonymous `namedtuple`s also support [keyword argument name elision](#keyword-argument-name-elision).
-
-##### `_namedtuple_of`
-
-On Python versions `>=3.6`, `_namedtuple_of` is provided as a built-in that can mimic the behavior of anonymous namedtuple literals such that `_namedtuple_of(a=1, b=2)` is equivalent to `(a=1, b=2)`. Since `_namedtuple_of` is only available on Python 3.6 and above, however, it is generally recommended to use anonymous namedtuple literals instead, as they work on any Python version.
-
-_`_namedtuple_of` is just provided to give namedtuple literals a representation that corresponds to an expression that can be used to recreate them._
-
-##### Example
-
-**Coconut:**
-```coconut
-users = [
-    (id=1, name="Alice"),
-    (id=2, name="Bob"),
-]
-```
-
-**Python:**
-```coconut_python
-from collections import namedtuple
-
-users = [
-    namedtuple("_", "id, name")(1, "Alice"),
-    namedtuple("_", "id, name")(2, "Bob"),
-]
-```
-
-
 ### Set Literals
 
 Coconut allows an optional `s` to be prepended in front of Python set literals. While in most cases this does nothing, in the case of the empty set it lets Coconut know that it is an empty set and not an empty dictionary. Set literals also support unpacking syntax (e.g. `s{*xs}`).
@@ -4442,6 +3529,32 @@ by_name = frozendict({p.name: p for p in people})
 empty = frozendict()
 ```
 
+### Dedented Strings
+
+Coconut supports [PEP 822](https://peps.python.org/pep-0822/) dedented strings (d-strings), which automatically remove common leading indentation from triple-quoted strings at compile time. D-strings use the `d` prefix before a triple-quoted string. The `d` prefix can be combined with other string prefixes (`rbft`) in any order.
+
+##### Example
+
+**Coconut:**
+```coconut
+msg = d"""
+    Hello,
+    World!
+    """
+
+name = "World"
+greeting = df"""
+    Hello, {name}!
+    """
+```
+
+**Python:**
+```coconut_python
+msg = "Hello,\nWorld!\n"
+
+name = "World"
+greeting = f"Hello, {name}!\n"
+```
 
 ### Imaginary Literals
 
@@ -4471,71 +3584,6 @@ print(abs(3 + 4j))
 ```
 
 
-### Dedented Strings
-
-Coconut supports [PEP 822](https://peps.python.org/pep-0822/) dedented strings (d-strings), which automatically remove common leading indentation from triple-quoted strings at compile time. D-strings use the `d` prefix before a triple-quoted string. The `d` prefix can be combined with other string prefixes (`rbft`) in any order.
-
-##### Example
-
-**Coconut:**
-```coconut
-msg = d"""
-    Hello,
-    World!
-    """
-
-name = "World"
-greeting = df"""
-    Hello, {name}!
-    """
-```
-
-**Python:**
-```coconut_python
-msg = "Hello,\nWorld!\n"
-
-name = "World"
-greeting = f"Hello, {name}!\n"
-```
-
-
-### Alternative Ternary Operator
-
-Python supports the ternary operator syntax
-```coconut_python
-result = if_true if condition else if_false
-```
-which, since Coconut is a superset of Python, Coconut also supports.
-
-However, Coconut also provides an alternative syntax that uses the more conventional argument ordering as
-```
-result = if condition then if_true else if_false
-```
-making use of the Coconut-specific `then` keyword ([though Coconut still allows `then` as a variable name](#handling-keywordvariable-name-overlap)).
-
-##### Example
-
-**Coconut:**
-```coconut
-value = (
-    if should_use_a() then a
-    else if should_use_b() then b
-    else if should_use_c() then c
-    else fallback
-)
-```
-
-**Python:**
-```coconut_python
-value = (
-    a if should_use_a() else
-    b if should_use_b() else
-    c if should_use_c() else
-    fallback
-)
-```
-
-
 ## Function Definition
 
 ```{contents}
@@ -4544,90 +3592,6 @@ local:
 depth: 1
 ---
 ```
-
-
-### Tail Call Optimization
-
-Coconut will perform automatic [tail call](https://en.wikipedia.org/wiki/Tail_call) optimization and tail recursion elimination on any function that meets the following criteria:
-
-1. it must directly return (using either `return` or [assignment function notation](#assignment-functions)) a call to itself (tail recursion elimination, the most powerful optimization) or another function (tail call optimization), a conditional expression with such a call as any of its values (as in `def count_down(n) = n if n <= 0 else count_down(n - 1)`), an `and`, `or`, or [`??`](#none-coalescing) with such a call as its last operand (as in `def all_even(xs) = not xs or xs[0] % 2 == 0 and all_even(xs[1:])`), or any combination of these,
-2. it must not be a generator (uses `yield`), and if it's an asynchronous function (uses `async`), only tail recursion elimination is done, on calls of itself that are awaited (see below).
-
-The call can also be written as a [pipe](#pipes) or an [infix call](#infix-functions), as in `return n - 1 |> count_down` or `return n - 1 |> sum_to$(?, acc + n)`, and can have a [`where`](#where) block, as in `return count_down(m) where: m = n - 1`.
-
-Tail call optimization (though not tail recursion elimination) will work even for 1) mutual recursion, 2) pattern-matching functions split across multiple definitions using [`addpattern`](#addpattern), and 3) [partial applications](#partial-application) of and [compositions](#function-composition) that end with a tail call optimized function, so continuations like the `loop$(k)` in `def loop(k, n) = step(loop$(k), n)` don't use up the stack. Since only tail call optimized functions can pass a tail call on, a tail call of anything else, such as a built-in, a class, a function compiled with `--no-tco`, or a lambda (other than a [statement lambda](#statement-lambdas)), is just called, as it would be without tail call optimization.
-
-Tail recursion elimination also works for methods that return a call of themselves on their first argument, as in `return self.method(...)`, in classes that aren't defined inside of a function. When `self.method` is still the method being run (rather than, for example, being overridden in a subclass), the call becomes another iteration of a loop, and otherwise it's just a tail call. For a [pattern-matching](#pattern-matching-functions) or [`case`](#case-functions) method, the first argument is called whatever its patterns name it (as `self` in `match def method(self, n)` or `case(self, n)`), which has to be the same name in every case of a `case def`. Tail recursion elimination isn't done on decorated functions or methods.
-
-In an `async` function or method, tail recursion elimination is done on calls of itself that it returns the awaited result of, as in `return await loop(...)`, `return await self.loop(...)`, or `return state |> loop |> await`, so a function that handles messages forever can be written that way. Awaiting a call of any other `async` function (including for mutual recursion or [`addpattern`](#addpattern)) does use up the stack, since the function that awaits it has to wait for it to finish, and `return loop(...)` without an `await` returns a coroutine, as it does in Python.
-
-##### Example
-
-**Coconut:**
-```coconut
-# unlike in Python, this function will never hit a maximum recursion depth error
-def factorial(n, acc=1):
-    match n:
-        case 0:
-            return acc
-        case int() if n > 0:
-            return factorial(n-1, acc*n)
-```
-_Showcases tail recursion elimination._
-
-```coconut
-# unlike in Python, neither of these functions will ever hit a maximum recursion depth error
-case def is_even:
-    case(0) = True
-    case(n `isinstance` int if n > 0) = is_odd(n-1)
-
-case def is_odd:
-    case(0) = False
-    case(n `isinstance` int if n > 0) = is_even(n-1)
-```
-_Showcases tail call optimization._
-
-**Python:**
-_Can't be done without rewriting the function(s)._
-
-#### `--no-tco` flag
-
-Tail call optimization will be turned off if you pass the `--no-tco` command-line option, which is useful if you are having trouble reading your tracebacks and/or need maximum performance.
-
-`--no-tco` does not disable tail recursion elimination.
-This is because tail recursion elimination is usually faster than doing nothing, while other types of tail call optimization are usually slower than doing nothing.
-Tail recursion elimination results in a big performance win because Python has a fairly large function call overhead. By unwinding a recursive function, far fewer function calls need to be made.
-When the `--no-tco` flag is disabled, Coconut will attempt to do all types of tail call optimizations, handling non-recursive tail calls, split pattern-matching functions, mutual recursion, and tail recursion. When the `--no-tco` flag is enabled, Coconut will no longer perform any tail call optimizations other than tail recursion elimination.
-
-To have the compiler check that tail recursion elimination turns _all_ of a function's recursion into a loop, define it with [`recursive def`](#recursive-functions).
-
-##### Code that inspects functions or the stack
-
-A tail call optimized function is called by a loop, which is a function of its own (with the same name, docstring, annotations, defaults, etc., and the original function as its `__wrapped__`). That doesn't change what any of the functions return or raise, but code that looks at functions themselves or at the stack can see it:
-- `__code__` (and so `inspect.getfullargspec`) and `inspect.signature(..., follow_wrapped=False)` are those of the loop, which takes `*args` and `**kwargs` (plain `inspect.signature` gives the original function's signature), and assigning to `__code__`, `__defaults__`, or `__kwdefaults__` doesn't change the original function. Don't call the function in `__wrapped__` (or what `inspect.unwrap` returns), since it returns its tail calls rather than making them.
-- The stack has the frame of the loop in it as well, but not those of functions that have already made their tail calls. So that functions that look at what called them work, functions that call `sys._getframe`, `inspect.currentframe`, `inspect.stack`, or the functions in `traceback` that get the stack, or that pass a `stacklevel` to `warnings.warn` or a logger, aren't tail call optimized, but a function that calls another one that does so to look further up the stack can still be.
-- Recursion that isn't in a tail call uses two frames for each call rather than one if the function also makes a tail call that's optimized, so it reaches Python's recursion limit sooner.
-
-For code that this matters to, use `--no-tco`, which can also be turned on for just one file with a [`# coconut: --no-tco` comment](#file-directives).
-
-#### Tail Recursion Elimination and Python lambdas
-
-Coconut does not perform tail recursion elimination on tail calls that come after a lambda, generator expression, inner function, [type expression](#type-expressions), or `type` statement in the same function (or on the same line as one, or in the statement of a [`where`](#where) block with one in it). Tail calls that come before the first of those are still eliminated, and list, set, and dictionary comprehensions and [`matches`](#matches) tests, which are evaluated right away, don't get in the way unless one of those (e.g. a lambda) is inside of them. This is because of the way that Python handles lambdas, and everything else that's only evaluated later.
-
-Each lambda stores a pointer to the namespace enclosing it, rather than a copy of the namespace. Thus, if the Coconut compiler tries to recycle anything in the namespace that produced the lambda, which needs to be done for TRE, the lambda can be changed retroactively.
-
-A simple example demonstrating this behavior in Python:
-
-```python
-x = 1
-foo = lambda: x
-print(foo())  # 1
-x = 2         # Directly alter the values in the namespace enclosing foo
-print(foo())  # 2 (!)
-```
-
-Because this could have unintended and potentially damaging consequences, Coconut opts to not perform TRE on anything that comes after a lambda, generator expression, inner function, type expression, or `type` statement.
-
 
 ### Assignment Functions
 
@@ -4662,7 +3626,6 @@ def binexp(x) = 2**x
 def binexp(x): return 2**x
 print(binexp(5))
 ```
-
 
 ### Pattern-Matching Functions
 
@@ -4714,7 +3677,6 @@ range(5) |> last_two |> print
 
 **Python:**
 _Can't be done without a long series of checks at the top of the function. See the compiled code for the Python syntax._
-
 
 ### `case` Functions
 
@@ -4864,58 +3826,87 @@ addpattern def factorial(n) = n * factorial(n - 1)
 **Python:**
 _Can't be done without a complicated decorator definition and a long series of checks for each pattern-matching. See the compiled code for the Python syntax._
 
+### Tail Call Optimization
 
-### `copyclosure` Functions
+Coconut will perform automatic [tail call](https://en.wikipedia.org/wiki/Tail_call) optimization and tail recursion elimination on any function that meets the following criteria:
 
-Coconut supports the syntax
-```
-copyclosure def <name>(<args>):
-    <body>
-```
-to define a function that uses as its closure a shallow copy of its enclosing scopes at the time that the function is defined, rather than a reference to those scopes (as with normal Python functions).
+1. it must directly return (using either `return` or [assignment function notation](#assignment-functions)) a call to itself (tail recursion elimination, the most powerful optimization) or another function (tail call optimization), a conditional expression with such a call as any of its values (as in `def count_down(n) = n if n <= 0 else count_down(n - 1)`), an `and`, `or`, or [`??`](#none-coalescing) with such a call as its last operand (as in `def all_even(xs) = not xs or xs[0] % 2 == 0 and all_even(xs[1:])`), or any combination of these,
+2. it must not be a generator (uses `yield`), and if it's an asynchronous function (uses `async`), only tail recursion elimination is done, on calls of itself that are awaited (see below).
 
-For example, in
-```coconut
-def outer_func():
-    funcs = []
-    for x in range(10):
-        copyclosure def inner_func():
-            return x
-        funcs.append(inner_func)
-    return funcs
-```
-the resulting `inner_func`s will each return a _different_ `x` value rather than all the same `x` value, since they look at what `x` was bound to at function definition time rather than during function execution.
+The call can also be written as a [pipe](#pipes) or an [infix call](#infix-functions), as in `return n - 1 |> count_down` or `return n - 1 |> sum_to$(?, acc + n)`, and can have a [`where`](#where) block, as in `return count_down(m) where: m = n - 1`.
 
-`copyclosure` functions can also be combined with `async` functions, [`recursive` functions](#recursive-functions), [`yield` functions](#explicit-generators), [pattern-matching functions](#pattern-matching-functions), [infix function definition](#infix-functions), and [assignment function syntax](#assignment-functions). The various keywords in front of the `def` can be put in any order.
+Tail call optimization (though not tail recursion elimination) will work even for 1) mutual recursion, 2) pattern-matching functions split across multiple definitions using [`addpattern`](#addpattern), and 3) [partial applications](#partial-application) of and [compositions](#function-composition) that end with a tail call optimized function, so continuations like the `loop$(k)` in `def loop(k, n) = step(loop$(k), n)` don't use up the stack. Since only tail call optimized functions can pass a tail call on, a tail call of anything else, such as a built-in, a class, a function compiled with `--no-tco`, or a lambda (other than a [statement lambda](#statement-lambdas)), is just called, as it would be without tail call optimization.
 
-If `global` or `nonlocal` are used in a `copyclosure` function, they will not be able to modify variables in enclosing scopes. However, they will allow state to be preserved across multiple calls to the `copyclosure` function.
+Tail recursion elimination also works for methods that return a call of themselves on their first argument, as in `return self.method(...)`, in classes that aren't defined inside of a function. When `self.method` is still the method being run (rather than, for example, being overridden in a subclass), the call becomes another iteration of a loop, and otherwise it's just a tail call. For a [pattern-matching](#pattern-matching-functions) or [`case`](#case-functions) method, the first argument is called whatever its patterns name it (as `self` in `match def method(self, n)` or `case(self, n)`), which has to be the same name in every case of a `case def`. Tail recursion elimination isn't done on decorated functions or methods.
+
+In an `async` function or method, tail recursion elimination is done on calls of itself that it returns the awaited result of, as in `return await loop(...)`, `return await self.loop(...)`, or `return state |> loop |> await`, so a function that handles messages forever can be written that way. Awaiting a call of any other `async` function (including for mutual recursion or [`addpattern`](#addpattern)) does use up the stack, since the function that awaits it has to wait for it to finish, and `return loop(...)` without an `await` returns a coroutine, as it does in Python.
 
 ##### Example
 
 **Coconut:**
 ```coconut
-def outer_func():
-    funcs = []
-    for x in range(10):
-        copyclosure def inner_func():
-            return x
-        funcs.append(inner_func)
-    return funcs
+# unlike in Python, this function will never hit a maximum recursion depth error
+def factorial(n, acc=1):
+    match n:
+        case 0:
+            return acc
+        case int() if n > 0:
+            return factorial(n-1, acc*n)
 ```
+_Showcases tail recursion elimination._
+
+```coconut
+# unlike in Python, neither of these functions will ever hit a maximum recursion depth error
+case def is_even:
+    case(0) = True
+    case(n `isinstance` int if n > 0) = is_odd(n-1)
+
+case def is_odd:
+    case(0) = False
+    case(n `isinstance` int if n > 0) = is_even(n-1)
+```
+_Showcases tail call optimization._
 
 **Python:**
-```coconut_python
-from functools import partial
+_Can't be done without rewriting the function(s)._
 
-def outer_func():
-    funcs = []
-    for x in range(10):
-        def inner_func(_x):
-            return _x
-        funcs.append(partial(inner_func, x))
-    return funcs
+#### `--no-tco` flag
+
+Tail call optimization will be turned off if you pass the `--no-tco` command-line option, which is useful if you are having trouble reading your tracebacks and/or need maximum performance.
+
+`--no-tco` does not disable tail recursion elimination.
+This is because tail recursion elimination is usually faster than doing nothing, while other types of tail call optimization are usually slower than doing nothing.
+Tail recursion elimination results in a big performance win because Python has a fairly large function call overhead. By unwinding a recursive function, far fewer function calls need to be made.
+When the `--no-tco` flag is disabled, Coconut will attempt to do all types of tail call optimizations, handling non-recursive tail calls, split pattern-matching functions, mutual recursion, and tail recursion. When the `--no-tco` flag is enabled, Coconut will no longer perform any tail call optimizations other than tail recursion elimination.
+
+To have the compiler check that tail recursion elimination turns _all_ of a function's recursion into a loop, define it with [`recursive def`](#recursive-functions).
+
+##### Code that inspects functions or the stack
+
+A tail call optimized function is called by a loop, which is a function of its own (with the same name, docstring, annotations, defaults, etc., and the original function as its `__wrapped__`). That doesn't change what any of the functions return or raise, but code that looks at functions themselves or at the stack can see it:
+- `__code__` (and so `inspect.getfullargspec`) and `inspect.signature(..., follow_wrapped=False)` are those of the loop, which takes `*args` and `**kwargs` (plain `inspect.signature` gives the original function's signature), and assigning to `__code__`, `__defaults__`, or `__kwdefaults__` doesn't change the original function. Don't call the function in `__wrapped__` (or what `inspect.unwrap` returns), since it returns its tail calls rather than making them.
+- The stack has the frame of the loop in it as well, but not those of functions that have already made their tail calls. So that functions that look at what called them work, functions that call `sys._getframe`, `inspect.currentframe`, `inspect.stack`, or the functions in `traceback` that get the stack, or that pass a `stacklevel` to `warnings.warn` or a logger, aren't tail call optimized, but a function that calls another one that does so to look further up the stack can still be.
+- Recursion that isn't in a tail call uses two frames for each call rather than one if the function also makes a tail call that's optimized, so it reaches Python's recursion limit sooner.
+
+For code that this matters to, use `--no-tco`, which can also be turned on for just one file with a [`# coconut: --no-tco` comment](#file-directives).
+
+#### Tail Recursion Elimination and Python lambdas
+
+Coconut does not perform tail recursion elimination on tail calls that come after a lambda, generator expression, inner function, [type expression](#type-expressions), or `type` statement in the same function (or on the same line as one, or in the statement of a [`where`](#where) block with one in it). Tail calls that come before the first of those are still eliminated, and list, set, and dictionary comprehensions and [`matches`](#matches) tests, which are evaluated right away, don't get in the way unless one of those (e.g. a lambda) is inside of them. This is because of the way that Python handles lambdas, and everything else that's only evaluated later.
+
+Each lambda stores a pointer to the namespace enclosing it, rather than a copy of the namespace. Thus, if the Coconut compiler tries to recycle anything in the namespace that produced the lambda, which needs to be done for TRE, the lambda can be changed retroactively.
+
+A simple example demonstrating this behavior in Python:
+
+```python
+x = 1
+foo = lambda: x
+print(foo())  # 1
+x = 2         # Directly alter the values in the namespace enclosing foo
+print(foo())  # 2 (!)
 ```
 
+Because this could have unintended and potentially damaging consequences, Coconut opts to not perform TRE on anything that comes after a lambda, generator expression, inner function, type expression, or `type` statement.
 
 ### `recursive` Functions
 
@@ -4977,6 +3968,56 @@ def empty_it():
         yield
 ```
 
+### `copyclosure` Functions
+
+Coconut supports the syntax
+```
+copyclosure def <name>(<args>):
+    <body>
+```
+to define a function that uses as its closure a shallow copy of its enclosing scopes at the time that the function is defined, rather than a reference to those scopes (as with normal Python functions).
+
+For example, in
+```coconut
+def outer_func():
+    funcs = []
+    for x in range(10):
+        copyclosure def inner_func():
+            return x
+        funcs.append(inner_func)
+    return funcs
+```
+the resulting `inner_func`s will each return a _different_ `x` value rather than all the same `x` value, since they look at what `x` was bound to at function definition time rather than during function execution.
+
+`copyclosure` functions can also be combined with `async` functions, [`recursive` functions](#recursive-functions), [`yield` functions](#explicit-generators), [pattern-matching functions](#pattern-matching-functions), [infix function definition](#infix-functions), and [assignment function syntax](#assignment-functions). The various keywords in front of the `def` can be put in any order.
+
+If `global` or `nonlocal` are used in a `copyclosure` function, they will not be able to modify variables in enclosing scopes. However, they will allow state to be preserved across multiple calls to the `copyclosure` function.
+
+##### Example
+
+**Coconut:**
+```coconut
+def outer_func():
+    funcs = []
+    for x in range(10):
+        copyclosure def inner_func():
+            return x
+        funcs.append(inner_func)
+    return funcs
+```
+
+**Python:**
+```coconut_python
+from functools import partial
+
+def outer_func():
+    funcs = []
+    for x in range(10):
+        def inner_func(_x):
+            return _x
+        funcs.append(partial(inner_func, x))
+    return funcs
+```
 
 ### Dotted Function Definition
 
@@ -5007,7 +4048,6 @@ depth: 1
 ---
 ```
 
-
 ### Destructuring Assignment
 
 Coconut supports significantly enhanced destructuring assignment, similar to Python's tuple/list destructuring, but much more powerful. The syntax for Coconut's destructuring assignment is
@@ -5036,7 +4076,6 @@ print(a, b)
 
 **Python:**
 _Can't be done without a long series of checks in place of the destructuring assignment statement. See the compiled code for the Python syntax._
-
 
 ### Type Parameter Syntax
 
@@ -5114,7 +4153,6 @@ And with the new syntax.
 type ListOrSet[T] = list[T] | set[T]
 ```
 
-
 ##### Example
 
 **Coconut:**
@@ -5126,7 +4164,6 @@ def my_ident[T](x: T) -> T = x
 
 **Python:**
 _Can't be done without a complex definition for the data type. See the compiled code for the Python syntax._
-
 
 ### Implicit `pass`
 
@@ -5144,7 +4181,6 @@ data Node(left, right) from Tree
 
 **Python:**
 _Can't be done without a series of method definitions for each data type. See the compiled code for the Python syntax._
-
 
 ### Statement Nesting
 
@@ -5173,7 +4209,6 @@ elif isinstance(input_list, Sequence) and len(input_list) >= 1:
 else:
     print(input_list)
 ```
-
 
 ### `except` Statements
 
@@ -5253,7 +4288,6 @@ def read_config(path):
             raise
 ```
 
-
 ### Informative `assert` Messages
 
 When an `assert` statement with no error message checks a single comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not in`, `is`, or `is not`) of simple operands (optionally in parentheses, as in `assert (result == expected)`), Coconut adds an error message showing the values of the operands, so that `assert result == expected` fails with `AssertionError: assert result == expected failed (result = 2, expected = 3)` rather than a bare `AssertionError`. Simple operands are names, attribute accesses, and subscripts by names or constants (e.g. `xs[0]` or `obj.attr`), which are shown, and literals, which aren't. Coconut only does this for simple operands since the operands are evaluated again to build the message, which only happens if the assertion fails. The condition itself is left unchanged, so type checkers can still narrow types based on it (e.g. with `assert x is not None`), and running with `python -O` still removes the whole statement.
@@ -5288,7 +4322,6 @@ global state_a, state_b; state_a, state_b = 10, 100
 global state_c; state_c += 1
 ```
 
-
 ### Code Passthrough
 
 Coconut supports the ability to pass arbitrary code through the compiler without being touched, for compatibility with other variants of Python, such as [Cython](https://cython.org/) or [Mython](https://mython.org/). When using Coconut to compile to another variant of Python, make sure you [name your source file properly](#naming-source-files) to ensure the resulting compiled code has the right file extension for the intended usage.
@@ -5308,7 +4341,6 @@ Anything placed between `\(` and the corresponding close parenthesis will be pas
 cdef f(x):
     return g(x)
 ```
-
 
 ### Enhanced Parenthetical Continuation
 
@@ -5339,7 +4371,6 @@ with open('/path/to/some/file/you/want/to/read') as file_1:
         file_2.write(file_1.read())
 ```
 
-
 ### Assignment Expression Chaining
 
 Unlike Python, Coconut allows assignment expressions to be chained, as in `a := b := c`. Note, however, that assignment expressions in general are currently only supported on `--target 3.8` or higher.
@@ -5365,7 +4396,6 @@ local:
 depth: 2
 ---
 ```
-
 
 ### Built-In Function Decorators
 
@@ -5634,7 +4664,6 @@ def fib() = (1, 1) :: map((+), fib(), fib()$[1:])
 **Python:**
 _Can't be done without a long decorator definition. The full definition of the decorator in Python can be found in the Coconut header._
 
-
 ### Built-In Types
 
 ```{contents}
@@ -5642,121 +4671,6 @@ _Can't be done without a long decorator definition. The full definition of the d
 local:
 depth: 1
 ---
-```
-
-#### `multiset`
-
-**multiset**(_iterable_=`None`, /, **kwds)
-
-Coconut provides `multiset` as a built-in subclass of [`collections.Counter`](https://docs.python.org/3/library/collections.html#collections.Counter) that additionally implements the full [Set and MutableSet interfaces](https://docs.python.org/3/library/collections.abc.html).
-
-For easily constructing multisets, Coconut also provides [multiset literals](#set-literals).
-
-The new methods provided by `multiset` on top of `collections.Counter` are:
-- multiset.**add**(_item_): Add an element to a multiset.
-- multiset.**discard**(_item_): Remove an element from a multiset if it is a member.
-- multiset.**remove**(_item_): Remove an element from a multiset; it must be a member.
-- multiset.**isdisjoint**(_other_): Return True if two multisets have a null intersection.
-- multiset.**\_\_xor\_\_**(_other_): Return the symmetric difference of two multisets as a new multiset. Specifically: `a ^ b = (a - b) | (b - a)`
-- multiset.**count**(_item_): Return the number of times an element occurs in a multiset. Equivalent to `multiset[item]`, but additionally verifies the count is non-negative.
-- multiset.**\_\_fmap\_\_**(_func_): Apply a function to the contents of the multiset, preserving counts; magic method for [`fmap`](#fmap).
-
-Coconut also ensures that `multiset` supports [rich comparisons and `Counter.total()`](https://docs.python.org/3/library/collections.html#collections.Counter) on all Python versions.
-
-##### Example
-
-**Coconut:**
-```coconut
-my_multiset = m{1, 1, 2}
-my_multiset.add(3)
-my_multiset.remove(2)
-print(my_multiset)
-```
-
-**Python:**
-```coconut_python
-from collections import Counter
-my_counter = Counter((1, 1, 2))
-my_counter[3] += 1
-my_counter[2] -= 1
-if my_counter[2] <= 0:
-    del my_counter[2]
-print(my_counter)
-```
-
-#### `frozendict`
-
-**frozendict**(_mapping_=`()`, /, **kwargs)
-
-Coconut provides Python 3.15's built-in [`frozendict`](https://docs.python.org/3.15/library/stdtypes.html#frozendict) ([PEP 814](https://peps.python.org/pep-0814/)) on all Python versions. On Python 3.15+, `frozendict` is Python's built-in, and on earlier versions, Coconut provides a backport that behaves the same way: a `frozendict` is an immutable mapping that's hashable (if its values are), and that keeps insertion order, but whose equality and hash don't depend on that order. Like `frozenset` for `set`, `frozendict` isn't a subclass of `dict` (though it equals a `dict` with the same items), and it doesn't support any of `dict`'s methods that would change it. `frozendict | mapping` makes a new `frozendict` (while `dict | frozendict` makes a new `dict`), and `fd |= mapping` rebinds `fd` to a new `frozendict`. [`fmap`](#fmap) of a `frozendict` is also a `frozendict`.
-
-For easily constructing frozendicts, Coconut also provides [frozendict literals](#dict-literals).
-
-Since immutable values can be shared between threads without any synchronization, `frozendict` is especially useful for passing data between threads (e.g. with [`thread_map`](#process_map-and-thread_map)), particularly on [free-threaded Python](#thread-safety-and-free-threaded-python).
-
-##### Example
-
-**Coconut:**
-```coconut
-defaults = fd{"color": "red", "size": 1}
-settings = defaults | {"size": 2}
-assert settings == {"color": "red", "size": 2} and defaults["size"] == 1
-cache = {settings: "cached"}  # frozendicts can be dict keys
-```
-
-**Python:**
-```coconut_python
-from types import MappingProxyType
-defaults = MappingProxyType({"color": "red", "size": 1})
-settings = MappingProxyType({**defaults, "size": 2})
-assert settings == {"color": "red", "size": 2} and defaults["size"] == 1
-cache = {tuple(settings.items()): "cached"}  # MappingProxyType isn't hashable
-```
-
-#### `sentinel`
-
-**sentinel**(_name_, /, \*, _repr_=`None`)
-
-Coconut provides Python 3.15's built-in [`sentinel`](https://docs.python.org/3.15/library/functions.html#sentinel) ([PEP 661](https://peps.python.org/pep-0661/)) on all Python versions. On Python 3.15+, `sentinel` is Python's built-in, and on earlier versions, Coconut provides a backport that behaves the same way. `sentinel("NAME")` makes a unique object for representing a special value, such as a missing argument, that can't be confused with any value that a user might pass (as `None` can). It should be assigned to a variable of the same name.
-
-Compared to the usual `object()`, a `sentinel`:
-
-- shows up as its name (or _repr_, if it's given), e.g. in the signatures that `help` shows,
-- stays the same object when it's copied, or when it's pickled if it was assigned to its name at the top level of a module (so it can be passed to [`process_map`](#process_map-and-thread_map)), and
-- can be used as its own type, e.g. `int | MISSING`, which type checkers narrow when it's compared using `is` or matched against an [`is` pattern](#match).
-
-_Note: MyPy supports sentinels as types as of MyPy 2.5, and Pyright doesn't accept the `repr` argument yet._
-
-##### Example
-
-**Coconut:**
-```coconut
-MISSING = sentinel("MISSING")
-
-def first(xs, default=MISSING):
-    match [x] :: _ in xs:
-        return x
-    if default is MISSING:
-        raise ValueError("first() of an empty iterable")
-    return default
-```
-
-**Python:**
-```coconut_python
-class Missing:
-    def __repr__(self):
-        return "MISSING"
-    def __reduce__(self):
-        return "MISSING"
-
-MISSING = Missing()
-
-def first(xs, default=MISSING):
-    for x in xs:
-        return x
-    if default is MISSING:
-        raise ValueError("first() of an empty iterable")
-    return default
 ```
 
 #### `Expected`
@@ -5890,6 +4804,121 @@ try_divide(1, 0) |> fmap$(.+1) |> print
 **Python:**
 _Can't be done without a complex `Expected` definition. See the compiled code for the Python syntax._
 
+#### `multiset`
+
+**multiset**(_iterable_=`None`, /, **kwds)
+
+Coconut provides `multiset` as a built-in subclass of [`collections.Counter`](https://docs.python.org/3/library/collections.html#collections.Counter) that additionally implements the full [Set and MutableSet interfaces](https://docs.python.org/3/library/collections.abc.html).
+
+For easily constructing multisets, Coconut also provides [multiset literals](#set-literals).
+
+The new methods provided by `multiset` on top of `collections.Counter` are:
+- multiset.**add**(_item_): Add an element to a multiset.
+- multiset.**discard**(_item_): Remove an element from a multiset if it is a member.
+- multiset.**remove**(_item_): Remove an element from a multiset; it must be a member.
+- multiset.**isdisjoint**(_other_): Return True if two multisets have a null intersection.
+- multiset.**\_\_xor\_\_**(_other_): Return the symmetric difference of two multisets as a new multiset. Specifically: `a ^ b = (a - b) | (b - a)`
+- multiset.**count**(_item_): Return the number of times an element occurs in a multiset. Equivalent to `multiset[item]`, but additionally verifies the count is non-negative.
+- multiset.**\_\_fmap\_\_**(_func_): Apply a function to the contents of the multiset, preserving counts; magic method for [`fmap`](#fmap).
+
+Coconut also ensures that `multiset` supports [rich comparisons and `Counter.total()`](https://docs.python.org/3/library/collections.html#collections.Counter) on all Python versions.
+
+##### Example
+
+**Coconut:**
+```coconut
+my_multiset = m{1, 1, 2}
+my_multiset.add(3)
+my_multiset.remove(2)
+print(my_multiset)
+```
+
+**Python:**
+```coconut_python
+from collections import Counter
+my_counter = Counter((1, 1, 2))
+my_counter[3] += 1
+my_counter[2] -= 1
+if my_counter[2] <= 0:
+    del my_counter[2]
+print(my_counter)
+```
+
+#### `frozendict`
+
+**frozendict**(_mapping_=`()`, /, **kwargs)
+
+Coconut provides Python 3.15's built-in [`frozendict`](https://docs.python.org/3.15/library/stdtypes.html#frozendict) ([PEP 814](https://peps.python.org/pep-0814/)) on all Python versions. On Python 3.15+, `frozendict` is Python's built-in, and on earlier versions, Coconut provides a backport that behaves the same way: a `frozendict` is an immutable mapping that's hashable (if its values are), and that keeps insertion order, but whose equality and hash don't depend on that order. Like `frozenset` for `set`, `frozendict` isn't a subclass of `dict` (though it equals a `dict` with the same items), and it doesn't support any of `dict`'s methods that would change it. `frozendict | mapping` makes a new `frozendict` (while `dict | frozendict` makes a new `dict`), and `fd |= mapping` rebinds `fd` to a new `frozendict`. [`fmap`](#fmap) of a `frozendict` is also a `frozendict`.
+
+For easily constructing frozendicts, Coconut also provides [frozendict literals](#dict-literals).
+
+Since immutable values can be shared between threads without any synchronization, `frozendict` is especially useful for passing data between threads (e.g. with [`thread_map`](#process_map-and-thread_map)), particularly on [free-threaded Python](#thread-safety-and-free-threaded-python).
+
+##### Example
+
+**Coconut:**
+```coconut
+defaults = fd{"color": "red", "size": 1}
+settings = defaults | {"size": 2}
+assert settings == {"color": "red", "size": 2} and defaults["size"] == 1
+cache = {settings: "cached"}  # frozendicts can be dict keys
+```
+
+**Python:**
+```coconut_python
+from types import MappingProxyType
+defaults = MappingProxyType({"color": "red", "size": 1})
+settings = MappingProxyType({**defaults, "size": 2})
+assert settings == {"color": "red", "size": 2} and defaults["size"] == 1
+cache = {tuple(settings.items()): "cached"}  # MappingProxyType isn't hashable
+```
+
+#### `sentinel`
+
+**sentinel**(_name_, /, \*, _repr_=`None`)
+
+Coconut provides Python 3.15's built-in [`sentinel`](https://docs.python.org/3.15/library/functions.html#sentinel) ([PEP 661](https://peps.python.org/pep-0661/)) on all Python versions. On Python 3.15+, `sentinel` is Python's built-in, and on earlier versions, Coconut provides a backport that behaves the same way. `sentinel("NAME")` makes a unique object for representing a special value, such as a missing argument, that can't be confused with any value that a user might pass (as `None` can). It should be assigned to a variable of the same name.
+
+Compared to the usual `object()`, a `sentinel`:
+
+- shows up as its name (or _repr_, if it's given), e.g. in the signatures that `help` shows,
+- stays the same object when it's copied, or when it's pickled if it was assigned to its name at the top level of a module (so it can be passed to [`process_map`](#process_map-and-thread_map)), and
+- can be used as its own type, e.g. `int | MISSING`, which type checkers narrow when it's compared using `is` or matched against an [`is` pattern](#match).
+
+_Note: MyPy supports sentinels as types as of MyPy 2.5, and Pyright doesn't accept the `repr` argument yet._
+
+##### Example
+
+**Coconut:**
+```coconut
+MISSING = sentinel("MISSING")
+
+def first(xs, default=MISSING):
+    match [x] :: _ in xs:
+        return x
+    if default is MISSING:
+        raise ValueError("first() of an empty iterable")
+    return default
+```
+
+**Python:**
+```coconut_python
+class Missing:
+    def __repr__(self):
+        return "MISSING"
+    def __reduce__(self):
+        return "MISSING"
+
+MISSING = Missing()
+
+def first(xs, default=MISSING):
+    for x in xs:
+        return x
+    if default is MISSING:
+        raise ValueError("first() of an empty iterable")
+    return default
+```
+
 #### `MatchError`
 
 A `MatchError` is raised when a [destructuring assignment](#destructuring-assignment) or [pattern-matching function](#pattern-matching-functions) fails, and thus `MatchError` is provided as a built-in for catching those errors. `MatchError` objects support three attributes:
@@ -5905,7 +4934,6 @@ When Coconut code that was compiled separately is used together (for example, se
 
 `CoconutWarning` is the [`Warning`](https://docs.python.org/3/library/exceptions.html#Warning) subclass used for all runtime Coconut warnings; see [`warnings`](https://docs.python.org/3/library/warnings.html). As with [`MatchError`](#matcherror), all Coconut code in the same program uses the same `CoconutWarning` class, even when it was [compiled separately](#using-separately-compiled-code-together).
 
-
 ### Generic Built-In Functions
 
 ```{contents}
@@ -5914,78 +4942,6 @@ local:
 depth: 1
 ---
 ```
-
-#### `makedata`
-
-**makedata**(_data\_type_, *_args_)
-
-Coconut provides the `makedata` function to construct a container given the desired type and contents. This is particularly useful when writing alternative constructors for [`data`](#data) types by overwriting `__new__`, since it allows direct access to the base constructor of the data type created with the Coconut `data` statement.
-
-`makedata` takes the data type to construct as the first argument, and the objects to put in that container as the rest of the arguments.
-
-`makedata` can also be used to extract the underlying constructor for [`match data`](#match-data) types that bypasses the normal pattern-matching constructor.
-
-Additionally, `makedata` can also be called with non-`data` type as the first argument, in which case it will do its best to construct the given type of object with the given arguments. This functionality is used internally by `fmap`.
-
-##### `datamaker`
-
-**DEPRECATED:** Coconut also has a `datamaker` built-in, which partially applies `makedata`; `datamaker` is defined as:
-```coconut
-def datamaker(data_type):
-    """Get the original constructor of the given data type or class."""
-    return makedata$(data_type)
-```
-_Note: Passing `--strict` disables deprecated features._
-
-##### Example
-
-**Coconut:**
-```coconut
-data Tuple(elems):
-    def __new__(cls, *elems):
-        return elems |> makedata$(cls)
-```
-
-**Python:**
-_Can't be done without a series of method definitions for each data type. See the compiled code for the Python syntax._
-
-#### `derive_data_methods`
-
-**derive\_data\_methods**(_cls_)
-
-Coconut provides the `derive_data_methods` class decorator to derive the comparison and sequence methods that a [`data`](#data) type doesn't define from the ones that it does, so that all of them agree, rather than the ones that it doesn't define still using the tuple of its fields. Without it, Coconut warns about a `data` type that defines only some of these methods (see [`data`](#data)).
-
-- **Ordering.** From any of `__lt__`, `__le__`, `__gt__`, and `__ge__` (and `__eq__`, which is the `data` type's own unless it defines one), `derive_data_methods` derives the rest, as [`functools.total_ordering`](https://docs.python.org/3/library/functools.html#functools.total_ordering) does for other classes (but can't for `data` types, since `tuple` defines all four).
-- **Sequence methods.** From `__getitem__` and `__len__`, `derive_data_methods` derives `__iter__`, and from `__iter__` (the derived one, or the `data` type's own), it derives `__contains__`, `count`, and `index`, as [`collections.abc.Sequence`](https://docs.python.org/3/library/collections.abc.html#collections.abc.Sequence) does. `reversed` and [iterator slicing](#iterator-slicing) already go through `__getitem__` and `__len__`. A `data` type that defines any of `__iter__`, `__reversed__`, and `__iter_getitem__` without both `__getitem__` and `__len__` makes `derive_data_methods` raise a `TypeError` saying which of them to define, since they would otherwise still use the tuple of its fields.
-
-`derive_data_methods` keeps whatever methods the `data` type defines itself, including ones that it inherits, and never derives `__hash__`, so a `data` type that defines `__eq__` should still define a `__hash__` to go with it. Everything about the fields themselves, such as accessing them by name, equality, pickling, [`fmap`](#fmap), and data patterns, still uses the fields, as it does for any other `data` type.
-
-For a [`union`](#union), put `@derive_data_methods` before each of its `data` variants, rather than before the `union` line (which raises a `TypeError`); it then derives each variant's methods from the ones that the variant and the `with:` block of its union define.
-
-`derive_data_methods` only works on `data` types: for other classes, use `functools.total_ordering` for comparisons, or inherit from [`collections.abc.Sequence`](https://docs.python.org/3/library/collections.abc.html#collections.abc.Sequence) for sequence methods.
-
-Type checkers see what a `data` type decorated with `derive_data_methods` gives when it's iterated over as whatever its `__getitem__` returns (or, if it defines its own `__iter__`, what that gives; see [`data`](#data)). They don't see the other methods that it derives, but see `tuple`'s versions of them instead, which can do the same things but take more types: they accept anything in `in`, `count`, and `index`, and any `tuple` in the comparisons that the `data` type doesn't define itself.
-
-##### Example
-
-**Coconut:**
-```coconut
-@derive_data_methods
-data Version(major, minor):
-    def __lt__(self, other) = (self.major, -self.minor) < (other.major, -other.minor)
-
-assert Version(1, 3) <= Version(1, 2) and Version(2, 0) > Version(1, 9)
-
-@derive_data_methods
-data Span(lo, hi):
-    def __getitem__(self, i) = range(self.lo, self.hi)[i]
-    def __len__(self) = self.hi - self.lo
-
-assert list(Span(3, 6)) == [3, 4, 5] and 4 in Span(3, 6)
-```
-
-**Python:**
-_Can't be done without a series of method definitions for each data type. See the compiled code for the Python syntax._
 
 #### `fmap`
 
@@ -6035,7 +4991,6 @@ Nothing() |> fmap$(x => x*2) == Nothing()
 
 **Python:**
 _Can't be done without a series of method definitions for each data type. See the compiled code for the Python syntax._
-
 
 #### `call`
 
@@ -6305,6 +5260,77 @@ async def load_and_send_data():
     return await send_data(proc_data(await load_data_async()))
 ```
 
+#### `makedata`
+
+**makedata**(_data\_type_, *_args_)
+
+Coconut provides the `makedata` function to construct a container given the desired type and contents. This is particularly useful when writing alternative constructors for [`data`](#data) types by overwriting `__new__`, since it allows direct access to the base constructor of the data type created with the Coconut `data` statement.
+
+`makedata` takes the data type to construct as the first argument, and the objects to put in that container as the rest of the arguments.
+
+`makedata` can also be used to extract the underlying constructor for [`match data`](#match-data) types that bypasses the normal pattern-matching constructor.
+
+Additionally, `makedata` can also be called with non-`data` type as the first argument, in which case it will do its best to construct the given type of object with the given arguments. This functionality is used internally by `fmap`.
+
+##### `datamaker`
+
+**DEPRECATED:** Coconut also has a `datamaker` built-in, which partially applies `makedata`; `datamaker` is defined as:
+```coconut
+def datamaker(data_type):
+    """Get the original constructor of the given data type or class."""
+    return makedata$(data_type)
+```
+_Note: Passing `--strict` disables deprecated features._
+
+##### Example
+
+**Coconut:**
+```coconut
+data Tuple(elems):
+    def __new__(cls, *elems):
+        return elems |> makedata$(cls)
+```
+
+**Python:**
+_Can't be done without a series of method definitions for each data type. See the compiled code for the Python syntax._
+
+#### `derive_data_methods`
+
+**derive\_data\_methods**(_cls_)
+
+Coconut provides the `derive_data_methods` class decorator to derive the comparison and sequence methods that a [`data`](#data) type doesn't define from the ones that it does, so that all of them agree, rather than the ones that it doesn't define still using the tuple of its fields. Without it, Coconut warns about a `data` type that defines only some of these methods (see [`data`](#data)).
+
+- **Ordering.** From any of `__lt__`, `__le__`, `__gt__`, and `__ge__` (and `__eq__`, which is the `data` type's own unless it defines one), `derive_data_methods` derives the rest, as [`functools.total_ordering`](https://docs.python.org/3/library/functools.html#functools.total_ordering) does for other classes (but can't for `data` types, since `tuple` defines all four).
+- **Sequence methods.** From `__getitem__` and `__len__`, `derive_data_methods` derives `__iter__`, and from `__iter__` (the derived one, or the `data` type's own), it derives `__contains__`, `count`, and `index`, as [`collections.abc.Sequence`](https://docs.python.org/3/library/collections.abc.html#collections.abc.Sequence) does. `reversed` and [iterator slicing](#iterator-slicing) already go through `__getitem__` and `__len__`. A `data` type that defines any of `__iter__`, `__reversed__`, and `__iter_getitem__` without both `__getitem__` and `__len__` makes `derive_data_methods` raise a `TypeError` saying which of them to define, since they would otherwise still use the tuple of its fields.
+
+`derive_data_methods` keeps whatever methods the `data` type defines itself, including ones that it inherits, and never derives `__hash__`, so a `data` type that defines `__eq__` should still define a `__hash__` to go with it. Everything about the fields themselves, such as accessing them by name, equality, pickling, [`fmap`](#fmap), and data patterns, still uses the fields, as it does for any other `data` type.
+
+For a [`union`](#union), put `@derive_data_methods` before each of its `data` variants, rather than before the `union` line (which raises a `TypeError`); it then derives each variant's methods from the ones that the variant and the `with:` block of its union define.
+
+`derive_data_methods` only works on `data` types: for other classes, use `functools.total_ordering` for comparisons, or inherit from [`collections.abc.Sequence`](https://docs.python.org/3/library/collections.abc.html#collections.abc.Sequence) for sequence methods.
+
+Type checkers see what a `data` type decorated with `derive_data_methods` gives when it's iterated over as whatever its `__getitem__` returns (or, if it defines its own `__iter__`, what that gives; see [`data`](#data)). They don't see the other methods that it derives, but see `tuple`'s versions of them instead, which can do the same things but take more types: they accept anything in `in`, `count`, and `index`, and any `tuple` in the comparisons that the `data` type doesn't define itself.
+
+##### Example
+
+**Coconut:**
+```coconut
+@derive_data_methods
+data Version(major, minor):
+    def __lt__(self, other) = (self.major, -self.minor) < (other.major, -other.minor)
+
+assert Version(1, 3) <= Version(1, 2) and Version(2, 0) > Version(1, 9)
+
+@derive_data_methods
+data Span(lo, hi):
+    def __getitem__(self, i) = range(self.lo, self.hi)[i]
+    def __len__(self) = self.hi - self.lo
+
+assert list(Span(3, 6)) == [3, 4, 5] and 4 in Span(3, 6)
+```
+
+**Python:**
+_Can't be done without a series of method definitions for each data type. See the compiled code for the Python syntax._
 
 ### Built-Ins for Working with Iterators
 
@@ -7126,7 +6152,6 @@ range(10) |> map$((x) => x**2) |> map$(print) |> consume
 collections.deque(map(print, map(lambda x: x**2, range(10))), maxlen=0)
 ```
 
-
 ### Built-Ins for Parallelization
 
 #### Thread Safety and Free-Threaded Python
@@ -7350,7 +6375,6 @@ async def load_pages(urls):
     return results
 ```
 
-
 ### Typing-Specific Built-Ins
 
 ```{contents}
@@ -7454,6 +6478,934 @@ reveal_type(fmap)
 ```
 
 
+## Integrations
+
+```{contents}
+---
+local:
+depth: 2
+---
+```
+
+#### Syntax Highlighting
+
+Text editors with support for Coconut syntax highlighting are:
+
+- **VSCode**: Install [Coconut (Official)](https://marketplace.visualstudio.com/items?itemName=evhub.coconut) (for **VSCodium**, install from Open VSX [here](https://open-vsx.org/extension/evhub/coconut) instead).
+- **SublimeText**: See SublimeText section below.
+- **Spyder** (or any other editor that supports **Pygments**): See Pygments section below.
+- **Vim**: See [`coconut.vim`](https://github.com/manicmaniac/coconut.vim).
+- **Emacs**: See [`emacs-coconut`](https://codeberg.org/kobarity/emacs-coconut)/[`emacs-ob-coconut`](https://codeberg.org/kobarity/emacs-ob-coconut).
+- **Atom**: See [`language-coconut`](https://github.com/enilsen16/language-coconut).
+- **JetBrains IDEs** (IntelliJ IDEA, PyCharm, etc.): Install the community [Xonsh, xoxo, Coconut](https://plugins.jetbrains.com/plugin/31595-xonsh-xoxo-coconut) plugin (which also runs Coconut's [language server](#language-server)).
+
+Alternatively, if none of the above work for you, you can just treat Coconut as Python. Simply set up your editor so it interprets all `.coco` files as Python and that should highlight most of your code well enough (e.g. for IntelliJ IDEA see [registering file types](https://www.jetbrains.com/help/idea/creating-and-registering-file-types.html)).
+
+##### SublimeText
+
+Coconut syntax highlighting for SublimeText requires that [Package Control](https://packagecontrol.io/installation), the standard package manager for SublimeText, be installed. Once that is done, simply:
+
+1. open the SublimeText command palette by pressing `Ctrl+Shift+P` (or `Cmd+Shift+P` on Mac),
+2. type and enter `Package Control: Install Package`, and
+3. finally type and enter `Coconut`.
+
+To make sure everything is working properly, open a `.coco` file, and make sure `Coconut` appears in the bottom right-hand corner. If something else appears, like `Plain Text`, click on it, select `Open all with current extension as...` at the top of the resulting menu, and then select `Coconut`.
+
+_Note: Coconut syntax highlighting for SublimeText is provided by the [sublime-coconut](https://github.com/evhub/sublime-coconut) package._
+
+##### Pygments
+
+The same `pip install coconut` command that installs the Coconut command-line utility will also install the `coconut` Pygments lexer. How to use this lexer depends on the Pygments-enabled application being used, but in general simply use the `.coco` file extension (should be all you need to do for Spyder) and/or enter `coconut` as the language being highlighted and Pygments should be able to figure it out.
+
+For example, this documentation is generated with [Sphinx](https://www.sphinx-doc.org/en/master/), with the syntax highlighting you see created by adding the line
+```coconut_python
+highlight_language = "coconut"
+```
+to Coconut's `conf.py`.
+
+#### Language Server
+
+Coconut includes a [language server](https://microsoft.github.io/language-server-protocol/) that provides editor support for Coconut code, including:
+- live error and warning diagnostics as you type (using the actual Coconut compiler, with [all of the syntax errors](#syntax-errors) that it can find in a file), plus linting of the compiled code with [`pyflakes`](https://github.com/PyCQA/pyflakes) (undefined names, unused imports and variables, ...) and type checking with [Pyright](#pyright-integration) (or [MyPy](#mypy-integration)), all mapped back to the Coconut source;
+- hover information (types, signatures, and docstrings, plus Coconut's own documentation for built-ins, keywords, and operators like `fmap`, `match`, and `|>`);
+- completions (including while the line being typed doesn't compile yet) and signature help;
+- go to definition, declaration, type definition, and implementations (the classes that inherit from a class, such as the variants of a [`union`](#union), or the methods that override a method), find references, highlighting of other uses of the name under the cursor, and rename, in all of the Coconut (and Python) files in the workspace, including ones that haven't been compiled or that are compiled into another directory;
+- document outlines and workspace symbol search, folding (of blocks, cases, brackets, docstrings, comments, and imports), and expanding the selection to what's around it;
+- semantic highlighting, which colors each name as what it is (such as a parameter, field, [`union`](#union), type parameter, or built-in), and words like `data`, `match`, and `type` as keywords only where they are;
+- inlay hints that show the types of names and functions that don't have type annotations, where the source says what they are;
+- quick fixes for undefined names that import them, from the standard library or from other files in the workspace;
+- adding the cases that a [`match`](#match) block or [`case def`](#case-functions) is missing, as a quick fix for [exhaustiveness errors](#exhaustiveness-checking), or, even without type checking, as a refactoring wherever there are any;
+- refactorings, such as rewriting nested calls as a pipeline (and back), extracting a variable or function, and inlining a variable (see below);
+- quick fixes for removing unused imports and unnecessary `from __future__` imports, suppressing warnings with `# NOQA`, and making the changes that Coconut's errors and warnings suggest (e.g. `map(f)` to `map$(f)` in `xs |> map(f)`, `elsif` to `elif`, `"\d"` to `"\\d"`, or removing the `(object)` in `class A(object):`), which can also all be made at once (e.g. on save in VS Code, with `"editor.codeActionsOnSave": {"source.fixAll": "explicit"}`); and
+- [formatting](#formatting).
+
+To use it, install `coconut[lsp]` (the server itself runs on Python 3.8+; the extra installs [`jedi`](https://github.com/davidhalter/jedi) and `pyflakes` on Python 3.9+), then configure your editor to run `coconut --lsp` (or `python -m coconut.lsp`) as the language server for `.coco` files; the server communicates over stdio. The [VS Code extension](https://marketplace.visualstudio.com/items?itemName=evhub.coconut) and [Sublime Text package](https://packagecontrol.io/packages/Coconut) use it automatically. In Neovim:
+```coconut_python
+vim.lsp.config("coconut", {cmd = {"coconut", "--lsp"}, filetypes = {"coconut"}})
+vim.lsp.enable("coconut")
+```
+In [Helix](https://helix-editor.com/), add this to your `languages.toml` (the language server also [formats](#formatting) Coconut code, with `:format`, or whenever you save if you add `auto-format = true`):
+```toml
+[language-server.coconut]
+command = "coconut"
+args = ["--lsp"]
+
+[[language]]
+name = "coconut"
+scope = "source.coconut"
+file-types = ["coco"]
+grammar = "python"  # (to highlight the Python parts of Coconut code)
+comment-tokens = "#"
+indent = { tab-width = 4, unit = "    " }
+language-servers = ["coconut"]
+```
+In Emacs, with [`emacs-coconut`](https://codeberg.org/kobarity/emacs-coconut) installed, run `M-x eglot` in a Coconut buffer after adding this to your configuration:
+```elisp
+(with-eval-after-load 'eglot
+  (add-to-list 'eglot-server-programs '(coconut-mode "coconut" "--lsp")))
+```
+In JetBrains IDEs (IntelliJ IDEA, PyCharm, etc.), the community [Xonsh, xoxo, Coconut](https://plugins.jetbrains.com/plugin/31595-xonsh-xoxo-coconut) plugin runs `coconut --lsp` for you (the one on your `PATH`, or otherwise through `uvx` or `pipx`).
+
+The server also applies each file's [project configuration](#project-configuration). Flags passed along with `--lsp` set the server's defaults, so e.g. `coconut --lsp --strict --pure --target 3.10` checks code with [`--strict`](#strict-mode) and [`--pure`](#pure-mode) for Python 3.10 unless the editor overrides those settings. Passing `--pyright` or `--mypy` along with `--lsp` turns the corresponding type checking on by default. Editors can set these initialization options (also accepted through `workspace/didChangeConfiguration`):
+- `target`: the Python version to target, defaulting to `"sys"`,
+- `strict`: enable [`--strict`](#strict-mode) checks,
+- `pure`: enable [`--pure`](#pure-mode) checks,
+- `lint`: pyflakes linting, on by default,
+- `pyright`: type checking with [Pyright](#pyright-integration) on open and save, off by default (requires `pyright`, and is recommended over `mypy`; `"auto"` turns it on only if Pyright is installed; so that later checks take less time, Pyright keeps running, usually taking up to about 1 GB of memory for each of up to two workspace folders, until it hasn't been needed for 10 minutes),
+- `mypy`: the same with [MyPy](#mypy-integration) (requires `mypy`),
+- `python`: the Python environment your code uses, as described below,
+- `compileTimeout`: in seconds, default `60`, and
+- `showsStatus`: for editors that show by themselves that the server can't load Coconut, going by the server's `coconut/status` notifications, so that the server doesn't send a message about it too.
+
+The server analyzes code using the packages installed in your project's Python environment, even if that isn't the environment Coconut is installed in (as when Coconut is installed as a tool, with e.g. `uv tool install "coconut[lsp]"` or `pipx install "coconut[lsp]"`). It uses the first of these that there is:
+- the environment given by the `python` initialization option (an interpreter or an environment directory, relative to the workspace folder, e.g. `".venv/bin/python"`, or the directory that `poetry env info --path` prints),
+- the activated virtual environment (from the `VIRTUAL_ENV` environment variable), or
+- the nearest virtual environment named `.venv` or `venv` in the file's directory or one of its parents (where uv and `python -m venv` usually put them).
+
+It finds the packages in that environment from the directories they're installed in, without running anything there, except when type checking with MyPy, which runs the environment's interpreter to find them (unless MyPy's own configuration sets `python_executable`). Code is still compiled for the version of Python that the server runs on, unless you set `target` (e.g. to your project's version of Python).
+
+How the server finds what it shows:
+- **Go to definition, find references, rename, and the features like them** work by analyzing the source of the Coconut and Python files in the workspace, so they work in files that have errors in them or have never been compiled. Only what's defined outside of the workspace, such as in Python packages, is found with `jedi`. If there's no way to tell what something is an attribute of (such as a parameter without a type annotation), go to definition shows everything in the workspace with an attribute of that name, as long as there are only a few.
+- **Renaming doesn't guess:** if there's a use that may or may not be of what's being renamed, the server says where it is instead of only changing the others. (It can't know about names in strings, such as in `getattr(x, "name")`, except for the ones in `__all__`, which it does change.)
+- **Adding the missing cases** also works from the source, and is only offered if there's definitely something that the cases don't handle: a variant of a [`union`](#union), a member of an enum, a value of a `Literal` type, `True`, `False`, or `None`. The server has to be able to tell what's being matched, either from its type or from the other cases, and never offers anything for a match that has a case for everything else. The bodies of the new cases are placeholders for you to replace: `raise NotImplementedError`, or [`(raise)(NotImplementedError())`](#operator-functions) in cases that use `=`.
+- **Refactorings** never change what the code does, so they're only offered where the server can tell that from the source. For example, nothing's extracted from the middle of an expression if that would call something earlier than what comes before it, or if it might not be evaluated at all, as on the right of an `and`. These are offered for what's selected or, for those other than extracting, what the cursor is on:
+    - **Rewrite as a pipeline** turns nested calls into a [pipeline](#pipes), as in `sum(map((.*2), xs))` to `xs |> map$((.*2)) |> sum`, and **Rewrite as nested calls** does the reverse.
+    - **Extract variable** assigns the selected expression to a variable just before the statement that it's in.
+    - **Extract function** moves the selected expression or statements to a new function, which gets the variables that they use as its parameters and returns the ones they assign to that are used afterwards. For an expression, it's an [assignment function](#assignment-functions), as in `def new_function(xs) = max(xs) + 1`.
+    - **Inline variable** replaces a local variable that's only assigned to once with its value.
+    - **Rewrite as an operator section or partial** turns lambdas like `x => x + 1`, `x => f(1, x)`, and `x => x.name` into `(. + 1)`, `f$(1)`, and `.name`, and **Rewrite as a lambda** turns [ones like `(. + 1)` and `.name`](#implicit-partial-application) back into lambdas.
+    - **Rewrite as a comprehension** turns a `for` loop that only appends to a new list into a list comprehension.
+    - **Rewrite as an assignment function** turns `def f(x): return x + 1` into `def f(x) = x + 1`, and an `if` and `else` that both return something into a conditional expression.
+
+    New variables and functions get names that aren't used anywhere in the file (like `new_function`), for you to rename.
+- **Inlay hints** only show types that are written in the source: those of the [`data`](#data) fields and tuple items that patterns match, and of what functions that say what they return give. They never run a type checker, and show nothing where they can't tell.
+- **While a file has an error in it,** highlighting, folding, and inlay hints stay as they were on the lines that haven't changed since it last compiled.
+- **Hover, completions, and the other code intelligence features** work by analyzing the compiled Python with `jedi` and mapping the results back to the Coconut source. Compilation happens in a background process that reuses parsing work between edits, and when the current version of a file doesn't compile, the server analyzes it with the broken lines neutralized, so the rest of the file stays analyzable.
+
+The language server also supports [Jupyter notebooks](#ipythonjupyter-support), in editors that send them to language servers (which is part of [version 3.17 of the protocol](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#notebookDocument_synchronization)), such as VS Code with the [Coconut extension](https://marketplace.visualstudio.com/items?itemName=evhub.coconut). Everything above works in the cells whose language is Coconut, which are analyzed together, in the order that they're in in the notebook:
+- Names, imports, and [custom operators](#custom-operators) from one cell are known in the others, and going to a definition, finding references, and renaming work across cells and from and to the files in the workspace. (Only the notebooks that are open are searched.)
+- An error in one cell is only shown in that cell, and everything keeps working in the others.
+- `%magics`, `!commands`, and `obj?` aren't errors, and neither is what's only normal in notebooks: `await` outside of a function, imports that aren't used yet, names that IPython defines (such as `display` and `Out`), and defining a name again in another cell. An undefined name is only shown as one if no cell defines it, since cells can be run in any order.
+- If a magic or shell command, a Python cell, or a cell with an error in it could be using a name, the server doesn't rename it, and says why.
+- Quick fixes put imports in the cell that needs them, refactorings only change the cell that they're used in, and formatting formats one cell at a time.
+- As in the [Coconut kernel](#kernel), the [project configuration](#project-configuration) of a notebook's folder isn't used, except for `line-length`.
+- In Python notebooks, that's only for cells that start with `%%coconut`, if their language has been set to Coconut in the editor.
+
+The same analysis is also available from the command line, for scripts, CI, and AI agents:
+- `python -m coconut.lsp check <files or dirs>` reports errors and warnings (exiting with code 1 on errors; add `--pyright` or `--mypy` to type check),
+- `python -m coconut.lsp compile <file>` prints the compiled Python,
+- `python -m coconut.lsp hover`, `definition`, `references`, and `implementations` query code intelligence at a (1-based) position (looking for uses in all of the Coconut and Python files under the current directory),
+- `python -m coconut.lsp symbols <file>` lists what's defined in a file,
+- `python -m coconut.lsp missing-cases <files or dirs>` finds the `match` blocks and `case def`s that don't handle everything, and what to add to them,
+- `python -m coconut.lsp format <files or dirs>` [formats](#formatting) files in place (or, with `--check`, lists the files that would change), and
+- `python -m coconut.lsp docs <name>` looks up Coconut's documentation for a built-in, keyword, or operator.
+
+The commands that take files also work on [Jupyter notebooks](#ipythonjupyter-support) (`.ipynb` files, including the ones in directories), in the same way as in an editor (see above), including type checking. In a Python notebook, that's only for its `%%coconut` cells. Positions in a notebook are in a cell, written as in [Ruff](https://docs.astral.sh/ruff/): `notebook.ipynb:cell 3:2:5` is line 2, column 5 of the third cell, counting all of the cells, including the ones with text. In the JSON, that's `"cell": 3, "line": 2, "column": 5`, and for the commands that take a position, it's `python -m coconut.lsp definition notebook.ipynb 2 5 --cell 3`.
+
+Add `--json` for machine-readable output, and run `python -m coconut.lsp --help` for details. `coconut --mcp` serves the same tools over the [Model Context Protocol](https://modelcontextprotocol.io) for AI coding assistants (see [below](#ai-coding-assistant-support)).
+
+#### Type Checking
+
+Coconut supports static type checking, including precise types for all of Coconut's built-ins, with either [Pyright](https://github.com/microsoft/pyright) (the recommended type checker, and the one Coconut itself is tested against first) or [MyPy](https://mypy-lang.org/). To use them, install `coconut[pyright]` or `coconut[mypy]` (or both), then pass `--pyright` or `--mypy`. You can also pass both at once, as in `--pyright --mypy` (in that order, since `--mypy` passes everything after it to MyPy). Your code then only gets compiled once, for MyPy (see [`--use-mypy-types`](#mypy-integration)), which Pyright checks just as well, except that it sees type parameters as invariant on targets below 3.12 and doesn't check calls to [pattern-matching functions](#pattern-matching-functions) against their patterns.
+
+With either, Coconut also rewrites the type checker's errors to talk about your Coconut code rather than the code it compiles to: for example, the type of `(.+1)` is shown as `(. + int)`, that of `(a=1, b="x")` as `(a: int, b: str)`, and that of `add$(?, 1)` as `partial[int]`, rather than as the internal classes they compile to, and a match that doesn't handle every variant of a [`union`](#union) gets an error saying which variants it doesn't handle (see [exhaustiveness checking](#exhaustiveness-checking)). The same goes for the type-checking diagnostics from [Coconut's language server](#language-server).
+
+When type checking, compile for the Python version your code will run on (e.g. with `--target sys`, which the [language server](#language-server) uses by default), since type checkers see the most precise types there. On targets below 3.6 (including the default universal target), variable annotations compile to [type comments](https://peps.python.org/pep-0484/#type-comments), which type checkers don't count as the fields of a `@dataclass`, `NamedTuple`, or `TypedDict` (so, e.g., `Point(1, 2)` for a `@dataclass` `Point` is an error, though [`data` types](#data), whose fields aren't variable annotations, are checked the same on every target), and [anonymous `namedtuple`s](#anonymous-namedtuples) are plain tuples to type checkers.
+
+Whichever target you use, type checkers check your code as the newest Python version that the target allows, so they won't report using something that only newer Pythons have (e.g. `itertools.batched`, which is new in 3.12, with `--target 3.10`). To have MyPy check it as another version, use e.g. `--mypy --python-version 3.10`.
+
+##### Pyright Integration
+
+Simply pass `--pyright` to `coconut` to automatically run Pyright on all compiled code. Pyright errors are reported with the file name and line number of the original Coconut source (along with the offending line of Coconut code) rather than the compiled Python. To adjust Pyright options, rather than pass them at the command-line, add your settings to the file `~/.coconut_pyrightconfig.json` (automatically generated the first time `coconut --pyright` is run). As with MyPy, the root of the package each compiled file is in (or its directory, if it isn't in a package) is added to Pyright's import search path, so packages can import their own modules. Since Pyright doesn't support Python 2, `--pyright` is skipped (with a warning) when compiling for a Python 2 target.
+
+Coconut remembers what Pyright said about each file (in `~/.coconut_pyright_cache`), so that running `coconut --pyright` again only checks the files whose errors could be different now, which are the ones that have changed and the ones that import something that has (other than in its comments), directly or not, including any stub files and installed packages (or every file, if Pyright itself or its configuration has changed). The errors in the rest of the files are still shown. To have Pyright check every file anyway, pass `--force`, or pass `--no-cache` to also not use or save any results. Some Pyright options that change where it looks for imports (`extends`, `executionEnvironments`, `stubPath`, `typeshedPath`, `venv`, and `venvPath`) turn this off, so that every file is always checked.
+
+On large projects, Coconut has Pyright check files in several processes at once (with Pyright's `--threads`). That can take half as long, but takes more memory, since each process has to know about most of the project: on a project with about 1,800 files, two processes took up to 12 GB in total, rather than 7 GB for just one. By default, there's one for every 50 files that have to be checked, up to 4 (more than that rarely helps much), and never more than there are processors, than [`--jobs`](#usage) allows, or than there's probably enough memory for. To set how many there are yourself, pass `--pyright-threads N` (e.g. `--pyright-threads 1` if checking your project takes too much memory). This doesn't change what Pyright finds, except where that depends on the order that it checks files in (see below).
+
+With `--watch`, each file that you save is checked right after it's compiled, and then so are the rest of the files being watched whose errors could be different now, such as those that import the one you saved. For those, only errors that weren't there before are shown. If you save something else while they're being checked, it's compiled and checked first. If the results of checking each file aren't being remembered (such as with `--no-cache`), only the files that you save are checked (and with `--mypy`, only those and what they import).
+
+Where modules infer types from each other (such as two modules that import each other, with functions that don't have return types), Pyright's own answers can depend on which files it checks and in what order. In that case, a file that isn't checked again can show the results of an earlier check, which can be different from what checking every file would show. To be sure, pass `--force`, or add type annotations to the functions that the modules use from each other.
+
+Pyright is recommended over MyPy since it supports more of the typing features that Coconut compiles to, such as inferring the variance of [type parameters](#type-parameter-syntax) on targets below 3.12.
+
+You can also run `pyright`—or any other static type checker—directly on the compiled Coconut. If it's unable to find the necessary stub files, however, then you may need to:
+
+1. run `coconut --mypy install` (which installs Coconut's stub files, whether or not you use MyPy) and
+2. tell your static type checker of choice to look in `~/.coconut_stubs` for stub files (for Pyright, by adding it to [`extraPaths`](https://microsoft.github.io/pyright/#/configuration?id=main-configuration-options); for MyPy, by adding it to your [`MYPYPATH`](https://mypy.readthedocs.io/en/latest/running_mypy.html#how-imports-are-found)).
+
+To [distribute your code](#publishing-a-library) with checkable type annotations, include a [`py.typed`](https://peps.python.org/pep-0561/) file. For type checkers to also see the types of things that come from Coconut, such as the fields of [`data`](#data) types, whoever uses your code needs Coconut's stub files, which installing `coconut` makes available (`pip install coconut --no-deps` is enough).
+
+##### MyPy Integration
+
+Coconut also has built-in MyPy support. Simply pass `--mypy` to `coconut` to enable MyPy integration, though be careful to pass it only as the last argument, since all arguments after `--mypy` are passed to `mypy`, not Coconut. When compiling files, MyPy errors are reported with the file name and line number of the original Coconut source, followed by the location in the compiled Python in parentheses (and, with MyPy's `--pretty`, which Coconut passes by default, the offending line of Coconut code).
+
+If you run MyPy on compiled code yourself, compile with `--use-mypy-types` (which `--mypy` implies, and which was called `--no-infer-variance` before), since MyPy doesn't support the `TypeVar(..., infer_variance=True)` that [type parameters](#type-parameter-syntax) compile to on targets below 3.12, or the conditional base classes that classes with keyword arguments (e.g. `class A(B, metaclass=M)`) compile to on Python 2 targets (including the default universal target). On targets 3.10 and up, it also shows MyPy the types of the names that [patterns capture](#exhaustiveness-checking), which MyPy otherwise sees as `Any` wherever more than one assignment could have bound them.
+
+##### Syntax
+
+To explicitly annotate your code with types to be checked, Coconut supports (on all Python versions):
+* [Python 3 function type annotations](https://peps.python.org/pep-0484/),
+* [Python 3.6 variable type annotations](https://peps.python.org/pep-0526/),
+* [Python 3.12 type parameter syntax](#type-parameter-syntax) for easily adding type parameters to classes, functions, [`data` types](#data), and type aliases,
+* Coconut's own [enhanced type annotation syntax](#enhanced-type-annotation),
+* Coconut's [type expressions](#type-expressions) for using types outside of type annotations, and
+* Coconut's [protocol intersection operator](#protocol-intersection).
+
+By default, all type annotations are compiled to Python-2-compatible type comments, which means they should all work on any Python version.
+
+Sometimes, a type checker will not know how to handle certain Coconut constructs. In that case, either hide the offending code using [`TYPE_CHECKING`](#type_checking) or put a `# type: ignore` comment (or, for Pyright, a `# pyright: ignore[<rule>]` comment) on the Coconut line which is generating the line the type checker is complaining about (or, if that's part of a statement that spans multiple lines, on any of them), and the comment will be added to every generated line.
+
+##### Interpreter
+
+Coconut even supports `--mypy` (though not `--pyright`) in the interpreter, which will intelligently scan each new line of code, in the context of previous lines, for newly-introduced MyPy errors. For example:
+```coconut_pycon
+>>> a: str = count()[0]
+<string>:77: error: Incompatible types in assignment (expression has type "int", variable has type "str")  [assignment]
+>>> reveal_type(a)
+0
+<string>:84: note: Revealed type is "str"
+```
+_For more information on `reveal_type`, see [`reveal_type` and `reveal_locals`](#reveal_type-and-reveal_locals)._
+
+#### Formatting
+
+Passing `--format` when compiling formats the Coconut files in place before compiling them: `coconut src dest --format` formats the files in `src` (a file, or a folder and its subfolders) and then compiles them into `dest` as usual. `--format-check` instead shows the changes `--format` would make as a diff, without changing anything, and then compiles the files as usual, exiting with an error at the end if any file would be reformatted (for CI).
+
+To just format files, run `python -m coconut.formatter <files or folders>`, which formats any number of files and folders in place, without writing any compiled Python. Add `--check` to only show what it would change, as a diff, exiting with an error if it would change anything. To use the formatter from an editor, pass `-` instead of files: `python -m coconut.formatter -` formats the code on standard input and writes it to standard output (writing nothing there if the code doesn't compile), and `--stdin-filename <path>` says which file the code is from, so that the project configuration for that file applies.
+
+All of these also format the Coconut code in [Jupyter notebooks](#ipythonjupyter-support) (`.ipynb` files, including the ones in folders): every code cell of a notebook that uses the [Coconut kernel](#kernel), and the [`%%coconut`](#extension) cells of any other notebook. They leave everything else in the file exactly as it was, including the outputs, the metadata, and the cells and notebooks without any Coconut in them, as well as what isn't Coconut in a cell that is (`%magic` and `!shell` commands, and help lines like `obj?`). A cell that doesn't compile is left as it was too, with a message that says which one it is, and the rest of the notebook still gets formatted. Notebooks can only be formatted, not compiled.
+
+The formatter splits lines that are 90 characters or longer, so that every line it can split is shorter than that. To use a different line length, set `line-length` in your project's [`[tool.coconut]` configuration](#project-configuration) (e.g. `line-length = 88` for Black's), which `coconut --format`, `python -m coconut.formatter`, the pre-commit hooks below, and the [language server](#language-server) all use, or pass `--line-length N` to `coconut --format` or `python -m coconut.formatter` (or add `args: [--line-length=N]` to a pre-commit hook).
+
+To format your Coconut files with [pre-commit](https://pre-commit.com/), add this to your `.pre-commit-config.yaml` (with `rev` set to v3.4.0 or a later release of Coconut, which `pre-commit autoupdate` can do for you), or use the `coconut-format-check` hook (`python -m coconut.formatter --check`) instead to have pre-commit only show what needs formatting:
+```yaml
+repos:
+-   repo: https://github.com/evhub/coconut
+    rev: vX.Y.Z  # the version of Coconut to use
+    hooks:
+    -   id: coconut-format
+```
+
+Other than replacing deprecated and discouraged syntax and writing nested calls and lambdas more simply (see below), the formatter only changes whitespace (and adds parentheses and trailing commas when it splits lines), following [Black](https://black.readthedocs.io/)'s conventions wherever they apply:
+- indentation is four spaces per level, and inside a bracket that ends its line, the contents are indented one more level than that line (or two, as in [PEP 8](https://peps.python.org/pep-0008/#indentation), in a line that opens a block, like a `def`'s parameters, unless the closing bracket is on a line of its own), with a closing bracket that starts a line back at that line's indentation (other lines that continue a statement, like ones lined up with what comes after a bracket, stay lined up);
+- spaces go around binary operators (including Coconut's, like `|>` and `=>`) and after commas and colons, but not inside brackets (other than those of [lazy lists](#lazy-lists), as in `(| x, y |)`), with the same exceptions as in Black for keyword arguments (`f(x=1)`), simple powers (`x**2`), and slices (`xs[1:2]`, but `xs[i + 1 :]`), while Coconut-specific syntax like [operator functions](#operator-functions) and sections (`(+)`, `(.+1)`), [partial application](#partial-application) (`f$(x)`), and equality patterns (`case ==x:`) keeps its usual spacing, [custom operators](#custom-operators) (which are single operators from the line after the one that declares or imports them, as they are to the compiler) get a space on each side when they're between two operands (`x <op> y`, and likewise `x <op>= y`) and otherwise keep the spacing they have (`<op> x`, `x <op>`), and comments get two spaces before them (when they follow code) and a space after the `#` (except for comments like `#!` and `#:`);
+- trailing whitespace is removed, as are blank lines at the start of the file and right after a block opener or decorator, and runs of blank lines are capped at two at the top level and one inside blocks;
+- definitions that take up more than one line get two blank lines around them at the top level and one inside blocks (single-line definitions, like `def f(x) = x + 1` or `data Point(x, y)`, can stay grouped together); and
+- a [pipeline](#pipes) with two or more pipes gets each step on its own line, in parentheses, if it's on a line of its own and is a whole statement, the value of an assignment or an [assignment function](#assignment-functions), what's returned, yielded, or asserted, or the only argument of a call, as in:
+  ```coconut
+  ys = (
+      xs
+      |> map$(.+1)
+      |> filter$(.>0)
+      |> list
+  )
+  ```
+  and
+- lines that are 90 characters or longer (or as long as the [configured](#formatting) line length, not counting a comment at the end) are split the way Black splits them:
+  - The body of a compound statement that's on the same line as the statement, as in `case <pattern>: return <value>`, goes on a line of its own, if the line is too long.
+  - What's inside a pair of brackets goes on its own lines: all on one line if it fits (unless it's the items of a list, dict, set, or tuple), or else with each item on its own line and a trailing comma (except after a [statement lambda](#statement-lambdas), which would have the comma in it).
+  - The parameters of a function definition, a `case` or `type` line of a [`case def`](#case-functions), or a [`data`](#data) type, unlike in Black, always each go on their own line (unless the value after them is longer), with a trailing comma unless they end with a guard or a statement lambda. The items of a tuple type like `(int; str)`, or the rows of an [array](#multidimensional-array-literalconcatenation-syntax) with semicolons, always each go on their own line too.
+  - The items in the brackets of a pattern (in a `case`, a `match` statement, a [destructuring assignment](#destructuring-assignment), or after the `for` or `as` of a loop, comprehension, or `with` statement) also each go on their own line, and a pattern made of others with an operator, as in `case <pattern> or <pattern>:`, gets parentheses around it, with each of them on its own line.
+  - The value of an assignment, `return`, `yield`, or `assert`, an expression on its own (like the last one in an [assignment function](#assignment-functions)), the condition of an `if`, `elif`, `while`, or `for`, what a `match` matches, the guard of a `case` or `except`, and what a comprehension loops over get parentheses around them if that's needed to split them (each split at its loosest operators if it doesn't fit on one line).
+  - Parentheses around all of the body of an [assignment function](#assignment-functions) (or of a case like `case(x) = ...`) that are on lines of their own start on the line that ends with the `=` instead, as in `def f(x) = (`.
+
+  For example:
+  ```coconut
+  def process(
+      first_argument,
+      second_argument,
+      third_argument,
+      fourth_argument,
+      fifth_argument,
+  ):
+      if (
+          first_argument in some_collection
+          and second_argument is not None
+          or third_argument
+          and fourth_argument is not None
+      ):
+          result = some_function(
+              first_argument,
+              some_other_function(second_argument, third_argument),
+              fourth_argument=fourth_argument,
+              fifth=fifth_argument,
+          )
+          match result:
+              case {
+                  "status": "done",
+                  "value": {"items": [first_item, *other_items], "count": int(count)},
+                  **other_fields,
+              }:
+                  return first_item
+  ```
+  Only lines that are a whole statement, or that are inside brackets and have no unclosed brackets, are split. The [errors](#matcherror) for a pattern show it as if it were on one line, along with what's on the same lines as it.
+
+When the parameters of a definition are already on lines of their own (rather than on the same line as either bracket), each one gets its own line and a trailing comma too, however long those lines are. The formatter doesn't otherwise wrap or join lines (and it can't split lines that have no brackets or operators to split them at), and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
+
+The formatter also replaces deprecated syntax that has a direct replacement: `f{}` becomes `fs{}`, `...=x` becomes `x=`, equality patterns like `=x` become `==x`, `<=` and `:` for [type parameter](#type-parameter-syntax) bounds become `<:` (`:` stays for constraints), `case x:` blocks with `match` clauses become `match x:` blocks with `case` clauses, the cases of [`match` expressions](#match-expressions) [written with `:`](#old-match-expression-syntax-deprecated) become `case <pattern> = <result>` (and their `else`, a final `case _ = <result>`), and [`case data`](#case-data-deprecated) blocks become [`union`](#union)s (with `data` rather than `case` before each variant, and the other statements in a `with:` block at the end, keeping comments and decorators with what they're on). 
+
+Likewise, where Coconut gives a warning (or an [error with `--strict`](#strict-mode)) about code that there's a clearer way to write, and it can't be about a mistake that rewriting the code would hide, the formatter rewrites the code:
+- a [`??`](#none-coalescing) expression next to an operator that will group it differently in Coconut v4 gets parentheses that keep what it means now, as in `(d ?? 1) == 1` for `d ?? 1 == 1`;
+- Python-style lambdas and ones with the deprecated `->` become [`=>` lambdas](#lambdas), as in `x => x + 1` for `lambda x: x + 1` or `x -> x + 1`;
+- backslash continuations become [parentheses](#enhanced-parenthetical-continuation) around the value they continue, with the same line breaks (or no line break, for a backslash right before a value that fits on the line, as in `x = \`), except in statements that can't have parentheses there;
+- `from __future__` imports are removed (except for `annotations`, which keeps [annotations](#enhanced-type-annotation) as strings, and ones with comments that could be about them), as are the `(object)` of a class that only inherits from `object`, the `u` of strings like `u"abc"`, and semicolons at the ends of lines (except at the very end of the code, where a semicolon hides the value of a notebook's cell);
+- dotted names in patterns get the `==` that shows that they aren't bound, as in `case ==a.b:` for `case a.b:`;
+- strings with invalid escape sequences and no valid ones become raw strings, as in `r"\d+"` for `"\d+"`;
+- a message that's split at spaces or newlines into several strings on lines of their own gets a `+` between them, if it's a keyword argument, a value in a dictionary, or the only string among the items in its brackets (otherwise, there could be a missing comma between the strings); and
+- the old names of built-ins that have been renamed become their current ones, as in `call` for `of`.
+
+It leaves all other warnings, such as the one for `(.%2==0)`, for you to look at, and any code with a `# NOQA` comment that turns off the warning as it is.
+
+The formatter also makes two of the [language server's refactorings](#language-server), but only in the cases where the result is clearer nearly every time:
+- nested calls that put some items through [`map`](#enhanced-built-ins), `filter`, `filterfalse`, `takewhile`, `dropwhile`, `starmap`, `reduce`, [`scan`](#scan), [`thread_map`, or `process_map`](#process_map-and-thread_map) and at least two other functions (or one, if the innermost call is on several lines, such as because it's too long for one) become a [pipeline](#pipes), if they're all of a statement or its value, as in `xs |> map$(f) |> set |> sorted` for `sorted(set(map(f, xs)))`, with each step on its own line as above; and
+- lambdas that are given to a built-in like `map`, `filter`, or `sorted` (as its `key`) or are a step of a pipeline become an [operator section, implicit partial](#implicit-partial-application), or just the function that they call, if that's all that they are, as in `(.+1)` for `x => x + 1`, `.name` for `x => x.name`, and `f` for `x => f(x)`. Since a lambda looks up the names in it each time it's called, while an operator section only does so once, the formatter leaves lambdas alone that use anything that could change in between (or, in notebooks, anything from another cell).
+
+It leaves lines with comments for other tools on them (such as `# NOQA` or `# type: ignore`) alone here as well, and only does this when it runs on Python 3.
+
+The formatter only makes each of these replacements if the result does the same thing as before: it has to compile to the same Python, apart from messages that show the changed line and the names, `object`s, `+`s, and lambdas above.
+
+To leave code exactly as you wrote it (a hand-aligned table, say), put it between a `# fmt: off` comment and a `# fmt: on` comment, each on a line of its own (without a `# fmt: on`, the rest of the file is left alone), or end a line with `# fmt: skip` (after any other comment, as in `# NOQA  # fmt: skip`) to leave the whole statement that line is part of alone, as in Black. The formatter then changes nothing in those lines, including deprecated syntax, except that a statement moves along with the block it's in when that block's indentation changes, so that the code still lines up:
+```coconut
+# fmt: off
+rotation = [
+    0, -1,
+    1,  0,
+]
+# fmt: on
+identity = [1,0,0,1]  # fmt: skip
+```
+
+The [language server](#language-server) formats Coconut files with the same formatter (e.g. on save, if your editor is set to do that), and can also format just the statements you've selected (e.g. VS Code's **Format Selection**, or only the lines you've changed, with VS Code's `"editor.formatOnSaveMode": "modifications"`). The formatter is also available from Python as [`coconut.api.format_code`](#format_code).
+
+#### IPython/Jupyter Support
+
+If you use [IPython](https://ipython.org/) (the Python kernel for the [Jupyter](https://jupyter.org/) framework) notebooks or console, Coconut can be used as a Jupyter kernel or IPython extension.
+
+##### Kernel
+
+If Coconut is used as a kernel, all code in the console or notebook will be sent directly to Coconut instead of Python to be evaluated. Otherwise, the Coconut kernel behaves exactly like the IPython kernel, including support for `%magic` commands. Magics that run code, such as `%time`, `%timeit`, `%prun`, and `%debug`, take Coconut code, and `%run` can also run `.coco` files.
+
+Simply installing Coconut should add a `Coconut` kernel to your Jupyter/IPython notebooks. If you are having issues accessing the Coconut kernel, however, the special command `coconut --jupyter install` will re-install the `Coconut` kernel to ensure it is using the current Python as well as add the additional kernels `Coconut (Default Python)`, `Coconut (Default Python 2)`, and `Coconut (Default Python 3)` which will use, respectively, the Python accessible as `python`, `python2`, and `python3` (these kernels are accessible in the console as `coconut_py`, `coconut_py2`, and `coconut_py3`). Coconut also supports `coconut --jupyter install --user` for user installation. Furthermore, the Coconut kernel fully supports [`nb_conda_kernels`](https://github.com/Anaconda-Platform/nb_conda_kernels) to enable accessing the Coconut kernel in one Conda environment from another Conda environment.
+
+The Coconut kernel will always compile using the parameters: `--target sys --line-numbers`, so [annotations are evaluated lazily](#enhanced-type-annotation), as they are in compiled code. Errors, tracebacks, and `<object>??` show the Coconut code in your cells, and in any Coconut files that they import, rather than the Python that it was compiled to. `%run` can also run Coconut files, and `%autoreload` also reloads the Coconut files that you import when they change.
+
+[JupyterLab's debugger](https://jupyterlab.readthedocs.io/en/stable/user/debugger.html) works in notebooks that use the Coconut kernel. Once it's been turned on, with the bug icon at the top of the notebook, breakpoints in cells, stepping, the call stack, and the variables all go by your Coconut code, as when [debugging](#debugging) a Coconut file, and conditions of breakpoints and expressions to evaluate can be written in Coconut. The same goes for any Coconut files that you import after turning the debugger on. For ones that were already imported, it shows the compiled Python, so to debug those, restart the kernel first. Keep in mind that:
+- It needs CPython 3.8 or later and `ipykernel` 6 or later (which comes with [`debugpy`](https://github.com/microsoft/debugpy)). If the bug icon is missing, the kernel was probably installed by an older version of Coconut, which `coconut --jupyter install` fixes.
+- Breakpoints don't work in `%%coconut` cells in Python notebooks.
+- VS Code only offers to debug the cells of Python notebooks, so it can't debug Coconut ones.
+
+Coconut also provides the following commands:
+
+- `coconut --jupyter notebook` will ensure that the Coconut kernel is available and launch a Jupyter/IPython notebook.
+- `coconut --jupyter console` will launch a Jupyter/IPython console using the Coconut kernel.
+- `coconut --jupyter lab` will ensure that the Coconut kernel is available and launch [JupyterLab](https://github.com/jupyterlab/jupyterlab).
+
+Coconut's [formatter](#formatting) also formats the Coconut code in notebooks, as in `coconut notebook.ipynb --format`, and its [language server](#language-server) supports notebooks in editors such as VS Code, with errors, completions, go to definition, and so on in their cells. To check a notebook for errors from the command line, as for CI, use `python -m coconut.lsp check notebook.ipynb` (with `--pyright` or `--mypy` to type check it).
+
+Additionally, [Jupytext](https://github.com/mwouts/jupytext) contains special support for the Coconut kernel and Coconut contains special support for [Papermill](https://papermill.readthedocs.io/en/latest/), such that it can pass parameters to Coconut notebooks.
+
+##### Extension
+
+If Coconut is used as an extension, a special magic command will send snippets of code to be evaluated using Coconut instead of IPython, but IPython will still be used as the default.
+
+The line magic `%load_ext coconut` will load Coconut as an extension, providing the `%coconut` and `%%coconut` magics and adding Coconut built-ins. The `%coconut` line magic will run a line of Coconut with default parameters, and the `%%coconut` block magic will take command-line arguments on the first line, and run any Coconut code provided in the rest of the cell with those parameters (which only apply to that cell). If the code doesn't compile or raises an error, the cell fails, as with any other cell. As with the [kernel](#kernel), tracebacks and `<object>??` show the Coconut code in your `%%coconut` cells and in any Coconut files that you import, rather than the Python that it was compiled to.
+
+_Note: Unlike the normal Coconut command-line, `%%coconut` defaults to the `sys` target rather than the `universal` target._
+
+#### `numpy` Integration
+
+To allow for better use of [`numpy`](https://numpy.org/) objects in Coconut, all compiled Coconut code will do a number of special things to better integrate with `numpy` (if `numpy` is available to import when the code is run). Specifically:
+
+- Coconut's [multidimensional array literal and array concatenation syntax](#multidimensional-array-literalconcatenation-syntax) supports `numpy` objects, including using fast `numpy` concatenation methods if given `numpy` arrays rather than Coconut's default much slower implementation built for Python lists of lists.
+- Many of Coconut's built-ins include special `numpy` support, specifically:
+  * [`fmap`](#fmap) will use [`numpy.vectorize`](https://numpy.org/doc/stable/reference/generated/numpy.vectorize.html) to map over `numpy` arrays.
+  * [`multi_enumerate`](#multi_enumerate) allows for easily looping over all the multidimensional indices in a `numpy` array.
+  * [`cartesian_product`](#cartesian_product) can compute the Cartesian product of given `numpy` arrays as a `numpy` array.
+  * [`all_equal`](#all_equal) allows for easily checking if all the elements in a `numpy` array are the same.
+- [`numpy.ndarray`](https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html) is registered as a [`collections.abc.Sequence`](https://docs.python.org/3/library/collections.abc.html#collections.abc.Sequence), enabling it to be used in [sequence patterns](#semantics-specification).
+- `numpy` objects are allowed seamlessly in Coconut's [implicit coefficient syntax](#implicit-function-application-and-coefficients), allowing the use of e.g. `A B**2` shorthand for `A * B**2` when `A` and `B` are `numpy` arrays (note: **not** `A @ B**2`).
+- Coconut supports `@` for matrix multiplication of `numpy` arrays on all Python versions, as well as supplying the `(@)` [operator function](#operator-functions).
+
+Additionally, Coconut provides the exact same support for [`pandas`](https://pandas.pydata.org/), [`xarray`](https://docs.xarray.dev/en/stable/), [`pytorch`](https://pytorch.org/), and [`jax.numpy`](https://docs.jax.dev/en/latest/jax.numpy.html) objects.
+
+Arrays from any other library that implements the [Python array API standard](https://data-apis.org/array-api/latest/) (that is, arrays with an `__array_namespace__` method, such as [CuPy](https://cupy.dev/) arrays) also work with Coconut's multidimensional array literal and concatenation syntax, `fmap`, `multi_enumerate`, `cartesian_product`, `all_equal`, and implicit coefficients, which use the functions in the array's namespace (e.g. `concat`, `reshape`, and `meshgrid`). That also makes the array API standard the way to give your own array types this support.
+
+#### `pytest` Support
+
+Coconut includes a [`pytest`](https://docs.pytest.org/) plugin that lets you write your tests in Coconut. The plugin is opt-in; to enable it, either run `pytest -p coconut.pytest_plugin`, or add
+```coconut_python
+pytest_plugins = ["coconut.pytest_plugin"]
+```
+to your top-level `conftest.py`. With the plugin enabled, `pytest` will collect Coconut test files matching its normal [`python_files`](https://docs.pytest.org/en/stable/reference/reference.html#confval-python_files) patterns (e.g. `test_*.coco` and `*_test.coco`), and any Coconut modules imported during the test session will be compiled automatically. Coconut test files (and any Coconut modules they import) are compiled in-place, such that `pytest` (including its assertion introspection) works on them exactly as it does on Python files, including for running only some of the tests, as in `pytest test_example.coco::test_name`. Failures show the Coconut source and its line numbers rather than the compiled Python, without any of Coconut's own functions, unless you pass `--full-trace` (or `--tb=native`, which shows both). `pytest`'s [`--doctest-modules`](https://docs.pytest.org/en/stable/how-to/doctest.html) option also runs the doctests in Coconut files, with their examples in Coconut (see [`coconut.doctest`](#coconutdoctest)). Files in a folder that you've already compiled with the `coconut` command are recompiled with the same `--target` and `--strict` setting when they change. Coconut's warnings about files that have to be compiled are in `pytest`'s warnings summary (or are errors, if `pytest`'s `filterwarnings` option makes `SyntaxWarning`s errors). The plugin requires `pytest` 7 or later.
+
+#### `coverage` Support
+
+Coconut includes a [`coverage.py`](https://coverage.readthedocs.io/) plugin that measures and reports the coverage of compiled Coconut code in terms of the Coconut source it was compiled from. To enable it, add it to the plugins in your `coverage.py` configuration, e.g. in `.coveragerc`:
+```ini
+[run]
+plugins = coconut.coverage_plugin
+```
+or in `pyproject.toml`:
+```toml
+[tool.coverage.run]
+plugins = ["coconut.coverage_plugin"]
+```
+Then run `coverage run` on your (compiled) code as usual, or `pytest --cov` with [`pytest-cov`](https://pytest-cov.readthedocs.io/), which reads the same configuration. `coverage report`, `coverage html`, and the rest then report on your Coconut source files, with the lines of each that ran. HTML reports highlight the Coconut source as Coconut.
+
+- **Which files are reported.** Coconut source files that never ran in the source directories or packages (given by `source`, `source_pkgs`, or `source_dirs`) are reported too, while the compiled files themselves and Coconut's `__coconut__.py` header module aren't. Comments like `# pragma: no cover` exclude lines of Coconut code as they do lines of Python.
+- **Where the compiled files are.** The plugin works whether the compiled files are next to their Coconut source (as the [`pytest` plugin](#pytest-support) compiles them), compiled elsewhere, or compiled by [automatic compilation](#automatic-compilation) (as `coconut-run` compiles them). It doesn't work for code that's run without being written to a file (with `--no-write`, `-c`, or in the interpreter), which `coverage.py` can't measure.
+- **Line numbers.** As for [tracebacks](#tracebacks), the lines come from the `#N (line in Coconut source)` comments and the source paths in the headers of compiled files, so files compiled with `--no-line-numbers` are measured and reported as Python instead, with a warning that `disable_warnings = coconut-no-line-numbers` turns off.
+- **Multiprocessing.** As for any code that uses `multiprocessing`, counting the lines that [`process_map`](#process_map-and-thread_map) runs in its worker processes requires `concurrency = multiprocessing` and `parallel = True` in the `[run]` section, and running `coverage combine` before reporting.
+
+With `branch = True` in the `[run]` section, the plugin also measures branch coverage in terms of the Coconut source. A line of Coconut code counts as a branch when the Coconut code itself can go more than one way from it, as from an `if`, a loop, or a `case` (which goes to its body if it matches and to the next case if it doesn't). The code that Coconut generates for pattern-matching, [tail recursion elimination](#tail-call-optimization), `data` types, and the like doesn't add branches of its own. As with the exceptions that Python's own statements can raise, the `MatchError`s raised when a destructuring assignment's pattern doesn't match aren't counted as branches either. Comments like `# pragma: no branch` mark lines whose branches don't all need to be taken, as they do in Python.
+
+`coverage.py` only supports plugins with its C tracer, which only CPython has, so the plugin makes `coverage.py` use it (on Python 3.14+, `coverage.py` uses `sys.monitoring` by default) unless the `core` option, or the `COVERAGE_CORE` environment variable, says otherwise.
+
+#### AI Coding Assistant Support
+
+Coconut ships with a condensed guide to writing idiomatic Coconut that's designed to be given to AI coding assistants, available by running `coconut --ai-docs` or online at [`llms.txt`](https://coconut.readthedocs.io/en/master/llms.txt). To make sure that AI assistants that come across compiled Coconut code know what it is, every compiled file starts with a comment noting the Coconut source file it was compiled from (which should be edited instead of the compiled file) and pointing to that guide.
+
+If you're using an AI coding assistant on a Coconut project, it's recommended to point it at that guide, e.g. by adding a line like "This project is written in Coconut; run `coconut --ai-docs` to learn how to write idiomatic Coconut code, and always edit `.coco` files rather than compiled `.py` files." to your project's `CLAUDE.md`/`AGENTS.md`.
+
+To hold AI-written code to a consistent style, it's also recommended to turn on [`strict`](#strict-mode) checks in your [project configuration](#project-configuration), so that every compile (and the language server) reports style problems no matter how the assistant invokes Coconut. If you want to enforce functional purity as well, you can also turn on [`pure`](#pure-mode) checks there.
+
+AI coding assistants can also use Coconut's [language server](#language-server) tools directly. For [Claude Code](https://code.claude.com), this repository is a plugin marketplace with a Coconut plugin that gives Claude the language server (so it sees Coconut errors right after each edit and can navigate Coconut code), MCP tools for checking and compiling Coconut and looking up its documentation, and a skill pointing it to the guide above. To install it (after installing `coconut[lsp]`, so that `coconut` is on the `PATH` that Claude Code runs with), run
+```
+/plugin install coconut --marketplace evhub/coconut
+```
+in Claude Code (or, before Claude Code 2.1.275, `/plugin marketplace add evhub/coconut` and then `/plugin install coconut@coconut`). The plugin's language server and the `coconut_check` tool also type check with [Pyright](#pyright-integration) whenever it's installed. For other MCP-capable assistants, configure `coconut --mcp` as a stdio MCP server, which provides the tools `coconut_check`, `coconut_compile`, `coconut_format`, `coconut_docs`, `coconut_hover`, `coconut_definition`, `coconut_references`, `coconut_symbols`, and `coconut_missing_cases`.
+
+#### Serialization and Validation Libraries
+
+Since [`data`](#data) types are [`namedtuple`s](https://docs.python.org/3/library/collections.html#namedtuple-factory-function-for-tuples-with-named-fields) with the same names, types, and defaults for their fields that a [`typing.NamedTuple`](https://docs.python.org/3/library/typing.html#typing.NamedTuple) would have, libraries that support `typing.NamedTuple`, such as [`pydantic`](https://docs.pydantic.dev/), [`msgspec`](https://msgspec.dev/), and [`cattrs`](https://catt.rs/), support `data` types in the same way, usually as arrays with the values of the fields (except for starred fields, which `namedtuple`s don't have). `json.dumps` always writes them that way, which doesn't say which variant of a [`union`](#union) a value is.
+
+To keep track of that, use one of those libraries to convert each variant to and from a dictionary that includes the variant's name. At runtime, a `union` is just the base class of its variants, so tell the library what they are with [`__union_variants__`](#union), which `typing.Union` can turn into a type that these libraries understand. For example, using `cattrs`:
+```coconut
+import json
+import typing
+from cattrs import Converter
+from cattrs.cols import is_namedtuple, namedtuple_dict_structure_factory, namedtuple_dict_unstructure_factory
+from cattrs.strategies import configure_tagged_union
+
+converter = Converter()
+
+# use dictionaries rather than arrays for data types
+converter.register_structure_hook_factory(is_namedtuple, namedtuple_dict_structure_factory)
+converter.register_unstructure_hook_factory(is_namedtuple, namedtuple_dict_unstructure_factory)
+
+def register_union(union_type):
+    """Make converter put the name of the variant in the dictionaries for the variants of the given union."""
+    variants: typing.Any = typing.Union[union_type.__union_variants__]
+    converter.register_structure_hook_func((. is union_type), (value, _) => converter.structure(value, variants))
+    converter.register_unstructure_hook_func((. is union_type), converter.unstructure$(unstructure_as=variants))
+    configure_tagged_union(variants, converter, tag_name="type")
+
+data Point(x: float, y: float = 0.0)
+
+union Shape:
+    data Circle(center: Point, radius: float)
+    data Square(side: float)
+    data Group(shapes: tuple[Shape, ...])
+
+register_union(Shape)
+
+def to_json(shape: Shape) -> str =
+    shape |> converter.unstructure$(unstructure_as=Shape) |> json.dumps
+def from_json(text: str) -> Shape =
+    text |> json.loads |> converter.structure$(?, Shape)
+
+shape = Group((Circle(Point(1.0), 2.0), Square(3.0)))
+shape |> to_json |> print
+# {"shapes": [{"center": {"x": 1.0, "y": 0.0}, "radius": 2.0, "type": "Circle"}, {"side": 3.0, "type": "Square"}], "type": "Group"}
+assert shape |> to_json |> from_json == shape
+```
+
+The same goes for other libraries that create values from their types. For example, to have [`hypothesis`](https://hypothesis.readthedocs.io/) generate values of a `union` in your tests, use `st.register_type_strategy(Shape, st.one_of(map(st.from_type, Shape.__union_variants__)))`.
+
+#### `xonsh` Support
+
+Coconut integrates with [`xonsh`](https://xon.sh/) to allow the use of Coconut code directly from your command line. To use Coconut in `xonsh`, simply `pip install coconut` should be all you need to enable the use of Coconut syntax in the `xonsh` shell. In some circumstances, in particular depending on the installed `xonsh` version, adding `xontrib load coconut` to your [`xonshrc`](https://xon.sh/xonshrc.html) file might be necessary.
+
+For an example of using Coconut from `xonsh`:
+```
+user@computer ~ @ xontrib load coconut
+user@computer ~ @ cd ./files
+user@computer ~ @ $(ls -la) |> .splitlines() |> len
+30
+```
+
+Compilation always uses the same parameters as in the [Coconut Jupyter kernel](#kernel).
+
+Coconut code also works inside the `@(<code>)` Python substitutions of subprocess-mode commands, e.g.
+```
+user@computer ~ @ ls @(Path(".").glob("*.py") |> map$(.name) |> sorted)
+```
+
+By default, Coconut only compiles the commands you enter at the prompt—it doesn't touch your `.xonshrc` or any other `.xsh` files, and `execx` only runs Python code. To use Coconut in those too, set `$COCONUT_XONSH_EXEC` to `True`. Then Coconut also compiles `.xsh` scripts, files run with `source`, rc files run after Coconut's xontrib is loaded, and code run with `execx`.
+
+`xonsh` compiles each file in full before running any of it, so Coconut only compiles a file if, when the file starts running, Coconut's xontrib is already loaded and `$COCONUT_XONSH_EXEC` is already set. That means the file that loads Coconut and sets `$COCONUT_XONSH_EXEC` can't use Coconut itself, and neither can rc files that run before it. (`xonsh` only loads xontribs automatically after all the rc files have run.) So to use Coconut in your rc files, load Coconut and set `$COCONUT_XONSH_EXEC` in your main rc file (e.g. `~/.config/xonsh/rc.xsh`):
+```
+xontrib load coconut
+$COCONUT_XONSH_EXEC = True
+```
+and put your Coconut code in another file that runs after it: either a file in your rc directory (e.g. `~/.config/xonsh/rc.d/coconut.xsh`), since those run after the main rc files, or a file that you `source` at the end of your main rc file.
+
+For scripts (which some versions of `xonsh` run without loading rc files), you can instead set `COCONUT_XONSH_EXEC` in the environment of the command that runs `xonsh`:
+```
+COCONUT_XONSH_EXEC=1 xonsh script.xsh
+```
+
+Those files then go through Coconut's compiler before `xonsh` runs them, but `xonsh` caches compiled scripts and rc files (unless `$XONSH_CACHE_SCRIPTS` is off), so each one is only compiled again when it changes, or when you change `$COCONUT_XONSH_EXEC` or upgrade Coconut. Code run with `execx` or `source` isn't cached, though. (`evalx` still only works with Python code.)
+
+#### Quarto Support
+
+[Quarto](https://quarto.org/) (the successor to R Markdown, which RStudio and Positron also support) runs the code in a document with a Jupyter kernel, so it can run Coconut code using the [Coconut kernel](#kernel). Set `jupyter: coconut` in the document's front matter and write Coconut code in `{coconut}` code cells. Cells run in order in the same session, so later cells can use what earlier ones define. For example, `quarto render fib.qmd` runs the cells in
+
+````markdown
+---
+title: "Fibonacci"
+jupyter: coconut
+---
+
+```{coconut}
+def fib(n) = n if n < 2 else fib(n-1) + fib(n-2)
+range(10) |> map$(fib) |> list
+```
+````
+
+and puts `[0, 1, 1, 2, 3, 5, 8, 13, 21, 34]` after the code in the rendered document.
+
+
+## Working on Projects
+
+```{contents}
+---
+local:
+depth: 1
+---
+```
+
+#### Project Configuration
+
+Coconut reads project-wide defaults from the `[tool.coconut]` table of a project's `pyproject.toml`:
+```toml
+[tool.coconut]
+target = "3.10"
+strict = true
+pure = true
+line-length = 100
+```
+The supported options are `target`, `strict`, `pure`, `no-tco`, `no-wrap-types`, `use-mypy-types` (formerly `no-infer-variance`, which still works but is deprecated), and `line-length` (the [formatter](#formatting) splits lines that are this many characters or longer), which work like the [command-line flags](#usage) of the same names. As with other Python tools, the nearest `pyproject.toml` above the files being compiled (searching upwards) is the one that applies, even if it has no `[tool.coconut]` table, and the search never goes above a `site-packages` directory, so installed packages aren't affected by the configuration of a project they happen to be installed inside.
+
+Project configuration applies whenever Coconut compiles (or, for `line-length`, [formats](#formatting)) files, whether from the command line (including `coconut-run`), through [`coconut.api`](#coconut-api) (including [automatic compilation](#automatic-compilation)), or in the [language server](#language-server). A `--target` or `--line-length` passed on the command line (or a `target` set by your editor) takes precedence over the configured one (and `coconut-run` and automatic compilation always target the Python they're running on), and `strict`, `pure`, `no-tco`, `no-wrap-types`, and `use-mypy-types` can only turn those options on. The configuration doesn't apply to `coconut -c` or the interpreter.
+
+#### File Directives
+
+To turn options on for just one file, put a `# coconut:` comment listing them at the top of that file (anywhere before its first line of code, such as right after a shebang line):
+```coconut
+#!/usr/bin/env coconut-run
+# coconut: --strict --pure
+```
+The supported flags are `--strict`, `--pure`, `--no-tco`, `--no-wrap-types`, and `--use-mypy-types` (formerly `--no-infer-variance`, which still works but is deprecated), which work like the [command-line flags](#usage) of the same names. As with [project configuration](#project-configuration), file directives can only turn those options on, never off, and they apply however the file is compiled (from the command line, through [`coconut.api`](#coconut-api), in the [language server](#language-server), or by `coconut -c`).
+
+A `# coconut:` comment that isn't entirely made of flags (e.g. `# coconut: a functional language`) isn't a directive, but an unsupported flag in a directive is a syntax error.
+
+Note that in [`--package`](#usage) mode (the default when compiling a directory), the `__coconut__.py` header that all of a package's files share isn't affected by any one file's directives, so e.g. a `--strict` directive doesn't remove the deprecated built-ins that `--strict` removes from that header (as it does from the header of a file compiled on its own, which is part of the compiled file).
+
+#### Moving a Python Project to Coconut
+
+Since all valid Python is valid Coconut, and Coconut and Python files can import each other, you can move a Python project to Coconut one file at a time. First, set the project up for it:
+
+- In the `pyproject.toml`, set the build backend, the `[tool.coconut]` options, and the [`pytest` plugin](#pytest-support) as in [publishing a library](#publishing-a-library) (even for an application), and add the [`coverage` plugin](#coverage-support) if you use it. Without the build backend, what you build is missing any files that haven't been compiled, and without a `target`, type checkers can't see the fields of [`dataclasses`](https://docs.python.org/3/library/dataclasses.html).
+- Add `__coconut__.py` to the `.gitignore`.
+- Have type checkers skip the `__coconut_cache__` directories that [automatic compilation](#automatic-compilation) makes, with `exclude = "__coconut_cache__"` for MyPy or `ignore = ["**/__coconut_cache__"]` for Pyright.
+
+Then, for each file that you want to move, such as `src/my_app/stats.py`, rename it, ignore what it compiles to, compile the folder, and check that everything still works:
+```
+git mv src/my_app/stats.py src/my_app/stats.coco
+echo "/src/my_app/stats.py" >> .gitignore
+coconut src
+pytest
+git add .gitignore
+git commit -m "Move stats to Coconut"
+```
+Once that's committed (on its own, so that `git` can tell that it's the same file), start using Coconut's features in it.
+
+Some things to keep in mind:
+- **Where to compile to.** Compile next to the source, as above, rather than to another directory, which would only get the Coconut files and not the Python ones that they import. While you're working, `coconut src --watch` keeps the compiled files up to date, and anyone who checks out the project has to run `coconut src` (or `pip install -e .`, which also does) before running it.
+- **Type checking.** `coconut src --pyright` and `coconut src --mypy` only check the Coconut files. To check the Python files too, including how they use the Coconut ones, run `pyright` or `mypy` as you did before, after compiling.
+- **Warnings.** Most of what Coconut warns about in Python code is worth fixing, but the code works the same if you don't. `from functools import reduce` and `from itertools import count`, for example, import what's already [built in](#built-ins), so you can remove them. (Coconut's versions of the `itertools` functions start over each time they're iterated over, so to use `next` on one, call `iter` on it first, as in `ids = iter(count())`.)
+- **Files to leave in Python.** Leave a file in Python if something reads or runs it without compiling the project first, such as `setup.py`, `conftest.py`, or a `_version.py` that `setup.py` runs with `exec`.
+- **Other tools.** Linters and formatters for Python that follow the `.gitignore`, such as Ruff and Black, skip the compiled files. Use [`coconut --format`](#formatting) and [`--strict`](#strict-mode) for the Coconut ones.
+- **Going back.** While a file is still valid Python, `git mv -f src/my_app/stats.coco src/my_app/stats.py` (`-f` since the compiled file is there) and removing it from the `.gitignore` undoes the move. After that, you can keep the Python that it compiles to instead: compile it with `coconut src/my_app/stats.coco --package --no-line-numbers`, delete the `.coco` file and the comment at the top of the `.py` file that says what it was compiled from, and commit the `.py` file and the `__coconut__.py` that it imports (using `git add -f` for that, since it's in the `.gitignore`).
+
+#### Running Modules
+
+The usual way to run Coconut code is to compile it and then run the compiled Python just like any other Python code, e.g. with
+```
+coconut my_package
+python -m my_package.my_module
+```
+or to enable [automatic compilation](#automatic-compilation) (e.g. by running `coconut --site-install` once), after which
+```
+python -m my_package.my_module
+```
+will compile `my_package/my_module.coco` (and anything else in `my_package` that it imports) on the fly before running it. If you can, using automatic compilation like that is the recommended way to run Coconut modules.
+
+As a convenience, Coconut also provides
+```
+coconut -m <module> --argv <args>
+```
+which looks up `<module>` the same way `python -m` would (in the current directory, then the rest of `sys.path`), compiles it along with the rest of the top-level package it's in (in place, exactly as `coconut <package directory>` would, such that the package's relative imports work), and then runs it with `python -m <module> <args>`. If `<module>` isn't in a package, only `<module>` itself is compiled. All the usual compilation options (e.g. `--target`, `--strict`, `--force`, `--mypy`) can be combined with `-m`, but not `--run`, `--interact`, `--watch`, `--no-write`, or a source path, since `-m` determines what to compile and always runs it.
+
+`-m` also works with [`coconut-run`](#coconut-scripts): `coconut-run -m <module> <args>` is equivalent to `coconut --target sys --keep-lines -m <module> --argv <args>`, passing any arguments after the module name to the module, except that it only shows errors and warnings about the code being compiled. Unlike `coconut-run <source>`, `coconut-run -m <module>` doesn't use a `__coconut_cache__` directory for the package that `<module>` is in, since `python -m` has to be able to import the compiled package (unless it can't write there, in which case the package is compiled automatically as it's imported). As with `coconut-run <source>`, [automatic compilation](#automatic-compilation) is enabled while `<module>` runs, with the same compilation options, so it can import any other Coconut code. (With `coconut -m`, that's only the case if automatic compilation is always enabled, with `coconut --site-install`.)
+
+#### Syntax Errors
+
+If a file has several syntax errors, Coconut shows all of the ones that it can find (up to 20) at once, in the order that they come in, so that they can all be fixed together:
+```
+CoconutParseError: expected an expression after '+' (line 1 in 'shapes.coco')
+  def double(x) = x +
+                    ~^
+CoconutParseError: expected ':' (line 4 in 'shapes.coco')
+  if side > 0
+            ^
+CoconutSyntaxError: unclosed open '(' (line 10 in 'shapes.coco')
+  print(area(3)
+       ^
+```
+
+Since one error can change what the code around it means, Coconut only shows an error if it's still there without the ones before it. Thus, there can be more errors once the ones that it did show are fixed. In particular, it only looks for one error in each statement, for none that come after a triple-quoted string that isn't closed, and for none in what uses a [custom operator](#custom-operators) that a statement with an error might have declared.
+
+#### Tracebacks
+
+Whenever [`coconut.api`](#coconut-api) has been imported, which includes running code with the `coconut` command or `coconut-run`, using [automatic compilation](#automatic-compilation), and anything run after `coconut --site-install`, tracebacks show where in the Coconut source each line of compiled Coconut code in them came from, and that line of the Coconut source, under the usual file, line number, and line of the compiled Python. For example:
+```
+Traceback (most recent call last):
+  File "/path/to/demo.py", line 4488, in <module>
+    (print)((list)((starmap)(safe_div, pairs)))
+    compiled from "/path/to/demo.coco", line 5:
+      pairs |> starmap$(safe_div) |> list |> print
+  File "/path/to/demo.py", line 4483, in safe_div
+    return a / b
+    compiled from "/path/to/demo.coco", line 1:
+      def safe_div(a, b) = a / b
+ZeroDivisionError: division by zero
+```
+
+When a statement spans multiple lines of Coconut code, its compiled code is split inside of its brackets (where newlines don't mean anything in Python) such that each of those lines that does something, such as call a function, gets a line of its own there too. So, an error points to the line of the statement that it came from, rather than just to the start of it. For example, if the pipeline above were instead
+```coconut
+(
+    pairs
+    |> starmap$(safe_div)
+    |> list
+    |> print
+)
+```
+then the first frame would be the `|> list`, since going through the `starmap` is what called `safe_div`:
+```
+  File "/path/to/demo.py", line 4490, in <module>
+    (list)(
+    compiled from "/path/to/demo.coco", line 8:
+      |> list
+```
+Likewise, when a call to a [pattern-matching function](#pattern-matching-functions) whose parameters are on several lines raises a [`MatchError`](#matcherror) because one of them didn't match its pattern (or because of the function's `if <cond>` guard), the error points to the line of that parameter (or of the guard).
+
+The exceptions are statements with a comment on them that says something about all of the line that it's on, like `# type: ignore`, `# noqa`, or `# pragma: no cover`, which are always compiled to one line, so that the comment still applies to all of the statement. Below Python 3.8, Python doesn't keep track of what line each part of an expression is on as precisely, so an error can point to another line of the same statement instead.
+
+As with Python's own built-ins, the functions that Coconut's built-ins and operators are implemented with, which are in the header of the compiled code, aren't shown, unless there's nothing else in the traceback. Neither is the compiled code that raises a [`MatchError`](#matcherror), since the error itself says what it does. Since [tail calls](#tail-call-optimization) are only run once the function that made them has returned, functions that ended in one aren't in tracebacks either, so there's a line in their place that says so:
+```
+  [Functions that had already made a tail call aren't shown here; compile with --no-tco to show them]
+```
+
+Warnings issued by compiled Coconut code show where in the Coconut source they came from the same way, e.g.:
+```
+/path/to/demo.py:4920: UserWarning: careful
+  warnings.warn("careful")
+    compiled from "/path/to/demo.coco", line 3:
+      warnings.warn("careful")
+```
+
+To find where each line came from, Coconut uses the `#N (line in Coconut source)` comments that it adds to compiled code unless `--no-line-numbers` is passed, along with the path to the Coconut source that the header of each compiled file gives. That path is relative to the compiled file, so it still works if the Coconut source and the compiled code are moved together. If the Coconut source can't be found, the line from the comment that `--keep-lines` adds is shown instead, if there is one. Those comments aren't shown in the traceback themselves, since they'd only repeat what's under them, except for one that `--keep-lines` added with a line that isn't what's there in the Coconut source now (e.g. since the source was changed after compiling it).
+
+Below Python 3.13, where Python's own `sys.excepthook` and `threading.excepthook` don't use the `traceback` module, importing `coconut.api` also replaces them, unless something else already has. To turn all of this off, call [`coconut.api.use_coconut_tracebacks(False)`](#use_coconut_tracebacks).
+
+#### Debugging
+
+To debug Coconut code by the lines of its Coconut source rather than those of the compiled Python, run it with
+```
+python -m coconut.debugger <source> <args>
+```
+where `<source>` is a Coconut file, a directory with a `__main__.coco` in it, or a Python file that Coconut compiled (`-m <module>` works too). As with [`coconut-run`](#coconut-scripts), any Coconut arguments (e.g. `--no-tco`) go before the `<source>`. This opens Python's debugger, [`pdb`](https://docs.python.org/3/library/pdb.html), with all of its usual commands, e.g.:
+```
+$ python -m coconut.debugger demo.coco
+> /path/to/demo.coco(1)<module>()
+-> def safe_div(a, b) = a / b
+(Pdb) break 8
+Breakpoint 1 at /path/to/demo.coco:8
+(Pdb) continue
+> /path/to/demo.coco(8)<module>()
+-> |> list
+(Pdb) p pairs |> map$(.[1]) |> list
+[2, 0]
+(Pdb) continue
+Traceback (most recent call last):
+  ...
+ZeroDivisionError: division by zero
+Uncaught exception. Entering post mortem debugging
+Running 'cont' or 'step' will restart the program
+> /path/to/demo.coco(1)safe_div()
+-> def safe_div(a, b) = a / b
+(Pdb) p a, b
+(3, 0)
+```
+
+In the debugger:
+- Each Coconut statement is one step, however much Python it compiles to, except that when a statement spans multiple lines of Coconut code, each of them that does something, such as call a function, is a step of its own, in the order that they're run in (so a pipeline goes from top to bottom). Breakpoints can be put on any of those lines too, including in lambdas, while one on any other line of a statement is put on the last line before it that does something. (Below Python 3.8, or on implementations of Python other than CPython, all of a statement is one step, on its first line.)
+- `break <function>` sets a breakpoint in every definition of a function that has more than one (with [`addpattern`](#addpattern)), and `args` shows the arguments that a pattern-matching function was called with.
+- Expressions, statements, and the conditions of breakpoints can be written in Coconut or Python (if something is valid as both, it's Python, except on Python 2). Something that starts with the name of a `pdb` command needs a `!` in front of it (e.g. `!n = 5`), unless what follows is a Coconut operator (e.g. `n |> f`).
+- Code that Coconut generates, such as the header, isn't shown or stepped into.
+- `breakpoint()` stops in the debugger, rather than calling [`coconut.embed`](#coconutembed).
+- Coconut modules that the program imports can be debugged the same way, whether they've been compiled already or are compiled when they're imported.
+
+Since [tail calls](#tail-call-optimization) are only run once the function that made them has returned, a function that ended in a tail call isn't in the stack (which `where` shows) while what it called is running. To see the full stack, pass `--no-tco`.
+
+`coconut.debugger` also has versions of [`pdb`'s functions](https://docs.python.org/3/library/pdb.html#pdb.set_trace) for use from Coconut code, whether or not it's being run in the debugger: `set_trace()` starts debugging where it's called, `post_mortem()` debugs the exception that's being handled (or the one that it's passed), and `pm()`, for use in the interpreter, debugs the last uncaught exception. If the code wasn't run in the debugger, they show the lines of the compiled Python along with the Coconut lines that they came from.
+
+To debug Coconut code in VS Code, open a Coconut file and use **Debug Coconut File** from the [Coconut extension](https://marketplace.visualstudio.com/items?itemName=evhub.coconut). Any other editor that can use [`debugpy`](https://github.com/microsoft/debugpy) can also debug Coconut code, by having `debugpy` run the module `coconut.debugger` with the arguments `--run <source> <args>`. `--run` runs the program without `pdb`, such that whichever debugger is in use sees the Coconut source rather than the compiled Python, so breakpoints, stepping, the call stack, variables, and expressions and conditions written in Coconut all work (though, for the same reason that they aren't in the stack, stepping over a tail call goes into what it calls unless you pass `--no-tco`). For example, in Neovim with [`nvim-dap`](https://github.com/mfussenegger/nvim-dap) and [`nvim-dap-python`](https://github.com/mfussenegger/nvim-dap-python):
+```lua
+require("dap").configurations.coconut = {{
+  type = "python", request = "launch", name = "Debug Coconut file",
+  module = "coconut.debugger", args = { "--run", "${file}" },
+}}
+```
+
+In JupyterLab, notebooks that use the Coconut kernel can be debugged with [JupyterLab's own debugger](#kernel).
+
+Files compiled with `--no-line-numbers` or `--minify` can only be debugged by the lines of the compiled Python.
+
+#### Profiling
+
+Python's profilers work on compiled Coconut code, e.g. `python -m cProfile -s cumtime demo.py` after compiling `demo.coco`. Functions are listed by the names they have in the Coconut code, but with their line numbers in the compiled Python. To find out where those are in the Coconut code, look at the `#N (line in Coconut source)` comments at the ends of those lines. Anything in `__coconut__.py` (or in the header, if the code was compiled in [standalone mode](#compilation-modes)) is one of Coconut's built-ins. As when [debugging](#debugging), since [tail calls](#tail-call-optimization) are only run once the function that made them has returned, that function's cumulative time doesn't include them, and they're shown as called by `tail_call_optimized_func`. To have them counted as part of the function that made them, compile with `--no-tco`.
+
+#### Publishing a Library
+
+People who install a library that's written in Coconut don't need to have Coconut: what's published is the Python that it compiles to, along with a `__coconut__.py` in each top-level package that has the built-ins the code uses. So, publishing one works the same way as for any Python library, except that [`coconut.build_meta`](#coconutbuild_meta), which compiles the code and then builds the library with [setuptools](https://setuptools.pypa.io/), is what builds it. For example, for a library with these files (Coconut and Python files can be mixed):
+```
+pyproject.toml
+src/my_library/__init__.coco
+src/my_library/shapes.coco
+src/my_library/helpers.py
+src/my_library/py.typed
+tests/test_shapes.coco
+```
+the `pyproject.toml` could be:
+```toml
+[build-system]
+requires = ["setuptools>=61", "coconut"]
+build-backend = "coconut.build_meta"
+
+[project]
+name = "my-library"
+version = "0.1.0"
+requires-python = ">=3.10"
+
+[tool.coconut]
+target = "3.10"  # the oldest Python in requires-python
+use-mypy-types = true  # so that MyPy can check code that uses the library
+
+[tool.pytest.ini_options]
+addopts = "-p coconut.pytest_plugin"
+```
+
+To work on the library, install it and what it takes to test it in a virtual environment, then check its types and run its tests (see [type checking](#type-checking), [`pytest`](#pytest-support), and [`coverage`](#coverage-support)):
+```
+pip install -e . "coconut[pyright]" pytest
+coconut src --pyright
+pytest
+```
+
+To publish it, run `python -m build` (from the [`build`](https://build.pypa.io/) package) or `uv build`, and upload what that puts in `dist` as you would for any other library, such as with [`twine`](https://twine.readthedocs.io/). The source distribution has the Coconut code as well as the Python that it compiles to, and the wheel only has the Python.
+
+Some things to keep in mind:
+- **The target.** Code compiled for a target only runs on that version of Python and up, so use the oldest version that the library supports. The default [target](#allowable-targets), `universal`, works everywhere, but on targets below `3`, `help()`, `inspect.signature`, and documentation generators can't see type annotations.
+- **Dependencies.** If the library uses any newer features that need [backports](#backports) on some of the Pythons that it supports, add those backports to its `dependencies`, e.g. `"exceptiongroup; python_version < '3.11'"`.
+- **Public names.** Since Coconut's built-ins are imported into every module, set `__all__` in any module that Python code might use `from my_library import *` with. (In Coconut code, a `*` import at the top level of a module leaves out the built-ins of the module that it imports from.)
+- **Types.** The empty [`py.typed`](https://peps.python.org/pep-0561/) file tells type checkers to use the library's type annotations. They work for ordinary functions and classes without Coconut, but anything whose type comes from Coconut, such as [`data`](#data) types and partial application, is only checked for people who also have Coconut's stub files, which `pip install coconut --no-deps` is enough for.
+- **Compiled files.** They go next to the Coconut code, so you'll probably want to add them (including each `__coconut__.py`) to your `.gitignore`. (The `__coconut_cache__` directories ignore themselves.) If you rename or delete a Coconut file, delete what it was compiled to as well, since it can still be imported (Coconut warns about any such files whenever it compiles the folder that the Coconut file was in, including with `--watch`).
+- **Checking what was built.** To make sure that nothing's missing, install the wheel in a new virtual environment without Coconut and try it there, e.g. with `uv run --isolated --no-project --with dist/my_library-0.1.0-py3-none-any.whl python -c "import my_library"`.
+- **Documentation.** Generators that import the library, like [Sphinx's `autodoc`](https://www.sphinx-doc.org/en/master/usage/extensions/autodoc.html), work on it as they do on any other once it's installed.
+
+To do all of this in GitHub Actions on each push, for each version of Python that the library supports, add a `.github/workflows/test.yml`:
+```yaml
+name: Test
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -e . "coconut[pyright]" pytest build
+      - run: coconut src --pyright
+      - run: pytest
+      - run: python -m build
+```
+
+Other build backends work if they can run code before they look for files. With [Hatch](https://hatch.pypa.io/), for example, use `requires = ["hatchling", "coconut"]` and `build-backend = "hatchling.build"`, add
+```toml
+[tool.hatch.build]
+artifacts = ["*.py"]  # include compiled files even if they're in .gitignore
+
+[tool.hatch.build.hooks.custom]
+```
+to the `pyproject.toml`, and put this in a `hatch_build.py` next to it:
+```coconut_python
+from hatchling.builders.hooks.plugin.interface import BuildHookInterface
+
+
+class CoconutBuildHook(BuildHookInterface):
+    def initialize(self, version, build_data):
+        from coconut.api import cmd
+        cmd(["src", "--jobs", "0"])
+```
+`uv_build` can't do that, but `uv` can use any of the other build backends, including `coconut.build_meta`.
+
+#### Using Separately Compiled Code Together
+
+When Coconut code that was compiled separately is used in the same program (for example, a library that was compiled before it was published and the program that imports it), there can be more than one copy of the header, and so more than one copy of each of Coconut's built-ins:
+
+- Packages compiled in package mode by the same version of Coconut, with the same `--target` and the same `--strict` setting, all use the `__coconut__.py` of whichever of them is imported first, and so share all of their built-ins. (Coconut's output is always the same for the same version and options, so their `__coconut__.py` files are identical anyway.)
+- Packages compiled by different versions of Coconut, or with a different `--target` or `--strict` setting, each use their own `__coconut__.py`, since compiled code depends on the internals of the header it was compiled with. Every file compiled in standalone mode also has its own copy (which includes files run by [`coconut-run`](#coconut-scripts) or `coconut --run` and modules that aren't in a package that are compiled by [automatic compilation](#automatic-compilation)), as does code run in the interpreter (whose built-ins are those in `coconut.__coconut__`).
+
+Coconut makes the built-in types that are passed between such pieces of code work with every copy of the header:
+
+- There is only one [`MatchError`](#matcherror) class and only one [`CoconutWarning`](#coconutwarning) class, so a `MatchError` raised by any of them can be caught by `except MatchError` in any other, and a warning filter for `CoconutWarning` set up by any of them applies to the warnings of all of them. That's the class of whichever copy of the header was loaded first, whatever order the code is imported in, and it keeps the module it's from (and so is pickled as) when other copies are loaded. Since all of the code uses that one class, each version of these classes works with code compiled by any version of Coconut, and they're numbered so that a copy of the header with a newer version of one of them than the one in use updates it, while one with an older version leaves it alone.
+- An [`Expected`](#expected), [`multiset`](#multiset), [`frozendict`](#frozendict), or [`sentinel`](#sentinel) made by one of them is also an instance of the others' `Expected`, `multiset`, `frozendict`, or `sentinel`, so `isinstance` checks and class patterns such as `Expected(result)` accept it, as do `Expected`'s own methods (e.g. `.join()`). `Expected`s, `frozendict`s, and `multiset`s made by different copies are equal whenever their contents are (and such `Expected`s and `frozendict`s also hash the same).
+
+These are instances of each other's classes only when they're the same version of that type (which a version of Coconut that changes what one of them has or does increases). Each object is still an object of the class that made it, which is the class it is pickled and copied as (so that, for example, unpickling an `Expected` made by a library doesn't need a different package that happened to be imported first), and all of this only applies to the classes themselves, not to subclasses of them: an object of a subclass of one copy's `Expected` is an instance of every copy's `Expected`, but an `Expected` is only an instance of that subclass if it was made by it. Coconut's other built-in types (such as `map`, `count`, or `reiterable`) are different classes in each copy of the header, so an `isinstance` check against one of them only accepts objects made by code that uses the same copy, though such objects can otherwise be used by any Coconut (or Python) code as usual.
+
+The above requires all of the code involved to have been compiled by Coconut 3.4.0 or later. Code compiled by Coconut 3.3.1 or older only shares `MatchError` (not `CoconutWarning`), and not from a file compiled in standalone mode, whose `MatchError` other copies of the header can't find; its `Expected`s, `multiset`s, and `frozendict`s are only instances of their own copy's classes. [`addpattern`](#addpattern) can't add to its pattern-matching functions either, as they'd raise the `MatchError` instead of trying the new pattern. Each such copy of the header also changes the module that the shared `MatchError` says it's from to its own when it's loaded.
+
+#### Backported Python Features
+
+Coconut supports newer Python syntax on older targets wherever it can, including Python 3.15's [unpacking in comprehensions](https://peps.python.org/pep-0798/): `[*xs for xs in xss]` flattens one level of nesting, `{*xs for xs in xss}` collects the items into a set, `(*xs for xs in xss)` lazily iterates over them, and `{**d for d in ds}` merges dictionaries (later keys winning). These compile to nested comprehensions on targets below `3.15` and to native syntax on `--target 3.15` and above (which Pyright doesn't support yet, so with [`--pyright`](#pyright-integration), use a lower target).
+
+Python 3's starred assignment also works on every target, as in `a, *b = xs`, `for x, *ys in xss:`, or `with ctx as (a, *b):` (on Python 2 targets, including the universal target, a function that does what Python 3 would do unpacks the value being assigned).
+
+So do keyword-only and positional-only parameters, as in `def f(a, /, b, *, c=1)`, including in methods and lambdas: on targets without them (keyword-only parameters below `3`, and positional-only ones below `3.8`), a decorator makes a function that just has normal parameters take its arguments as Python would, with the same errors for the wrong ones. In CPython 3.8 and above, that changes the function itself, so calling it is just as fast as if the target were higher; elsewhere, it wraps the function in another one that checks its arguments. Type checkers see a signature that's as close as the target's syntax allows, which means that, on Python 2 targets, they don't report a call that leaves out a required keyword-only argument, or any wrong keyword arguments for a function that also has `*args`.
+
+[`except*` clauses](https://peps.python.org/pep-0654/) work on the universal target and on `--target 3` and above: below `3.11`, they compile to a single `except` clause that goes through them, which does the same thing as they do on Python 3.13 and above. Since what they catch is an [`ExceptionGroup`](#backports), an exception that one of them would handle raises an `ImportError` instead where nothing provides that (below Python 3.7, or without the `exceptiongroup` package below Python 3.11), while any other exception still goes through them.
+
+Likewise, Coconut supports Python 3.16's [`yield from` and `return` in `async` generators](https://peps.python.org/pep-0828/) on every target that supports `async` generators (`--target 3.5` and above, where `3.5` uses the [`async_generator` backport](#backports)). In an `async` generator, `yield from` delegates to an asynchronous iterable, forwarding values sent in with `asend`, exceptions thrown in with `athrow`, and closing with `aclose`, and evaluates to the value that iterable returns, while `return value` ends the generator with a `StopAsyncIteration` whose `value` attribute is the returned value (on `--target 3.5`, the value is only the exception's first argument). Below Python 3.16, `yield from` in an `async` generator compiles to an explicit delegation loop, and an `async` generator that returns a value is wrapped in an object that forwards everything to the underlying generator (so `inspect.isasyncgen` doesn't recognize it).
+
+Similarly, generators can return values (with `return value`, which `yield from` then evaluates to) on every target, including the universal target: below `--target 3.3`, where Python itself can't return values from generators, `return value` compiles to raising a `StopIteration`, and since that's an error on Python 3.7 and above ([PEP 479](https://peps.python.org/pep-0479/)), generator functions that return values are wrapped so that they still do there (any other `StopIteration` raised in a generator is still an error).
+
+Classes can also take keyword arguments on every target, as in `class A(B, metaclass=M, flag=True)`: on Python 2 targets (including the universal target), the class's metaclass creates it with them, once, as in Python 3 (so on Python 3.6 and above, they also go to the `__init_subclass__` of its base classes). On Python 3.2 through 3.6, though, the base classes after the first can't have a more derived metaclass than the first base class (or the given `metaclass`) does. Starred base classes, as in `class A(B, *mixins)`, likewise work on every target, though on Python 3.6 and below (including Python 2) they're combined into one intermediate base class, which their metaclass creates first, without the class's keyword arguments.
+
+Finally, while Coconut will try to compile newer Python syntax to an equivalent that every version of Python that the target includes has, the following constructs don't have one, and are errors that say which target they need without the specification of a target of at least `3` (or higher where given):
+
+- the `nonlocal` keyword,
+- names with characters in them that aren't ASCII (which are only an error on Python 2 targets, such as `--target 2` or `--target 2.7`; the universal target leaves them as they are, so code that uses them only runs on Python 3),
+- a `del` of a variable that a function (or anything else with a scope of its own) in the same function uses,
+- `exec` as the name of a variable, module, keyword argument, or data field, or of an attribute that's assigned to (though getting or calling one, as in `app.exec()`, works on every target),
+- more than 255 parameters, or arguments that aren't positional (requires `--target 3.7`),
+- `continue` in a `finally` block (requires `--target 3.8`), unless it's for a loop in the same block,
+- `async` and `await` statements (requires a specific target; Coconut will attempt different [backports](#backports) based on the targeted version), and `async for` and `await` in comprehensions (requires `--target 3.6`, except that `await` in a list comprehension also works on `--target 2` and `2.7`; as on Python 3.11 and above, the comprehensions can be nested in ordinary ones),
+- `except*` clauses (which are only an error on Python 2 targets, such as `--target 2` or `--target 2.7`), and
+- `:=` assignment expressions (requires `--target 3.8`; parentheses are added where they're needed below Python 3.10, as in `xs[i := 1]`).
+
+The built-in functions, and arguments of them, that Coconut makes available on Python versions that don't have them are:
+- `aiter` and `anext` (added in Python 3.10), including `anext`'s default;
+- `breakpoint` (Python 3.7) and `ascii` (Python 3);
+- the `strict` argument of `zip` (Python 3.10) and `map` (Python 3.14);
+- `start` as a keyword argument of `sum`, `base`, `exp`, and `mod` as keyword arguments of `pow`, inverses modulo something, as in `pow(38, -1, 97)`, `key=None` for `min` and `max`, and `reversed` of a `dict` or one of its views (Python 3.8);
+- the `default` argument of `min` and `max` (Python 3.4); and
+- on Python 2, the `flush` argument of `print`, the `encoding` and `errors` arguments of `bytes` (and objects with a `__bytes__` method), and Python 3's `round`, which gives an `int` unless it's given a number of digits, rounds halves to the closest even number, and calls `__round__`.
+
+[`frozendict`](#frozendict) and [`sentinel`](#sentinel) (Python 3.15) are Coconut built-ins as well. Methods that later versions added to the built-in types, such as `str.removeprefix`, aren't backported, and neither are `closure` in `exec`, `opener` in `open`, or the arguments that later versions let `eval` and `exec` take as keywords.
+
+Similarly, exception classes added in later Python versions are available on every Python version, as aliases of the class they subclass on Pythons that don't have them:
+- on Python 2 and Python 3.2, `FileNotFoundError`, `PermissionError`, `TimeoutError`, and the other `OSError` subclasses added in Python 3.3 are `EnvironmentError` (and the `ConnectionError` subclasses are `ConnectionError`);
+- before Python 3.5, `RecursionError` is `RuntimeError`;
+- before Python 3.6, `ModuleNotFoundError` is `ImportError`;
+- before Python 3.13, `PythonFinalizationError` is `RuntimeError`;
+- before Python 3.15, `ImportCycleError` is `ImportError`; and
+- so on, except for `StopAsyncIteration`, which is a new subclass of `Exception` before Python 3.5 (since aliasing `Exception` would make `except StopAsyncIteration` catch everything), and `ExceptionGroup` and `BaseExceptionGroup`, which are [backported](#backports) separately.
+
+Since these aliases are their base classes, an `except` clause for one also catches other exceptions of its base class on Pythons that don't have it (on Python 2, `except FileNotFoundError` catches any `IOError` or `OSError`).
+
+_Note: Coconut universalizes many magic methods, including making `__bool__` and [`__set_name__`](https://docs.python.org/3/reference/datamodel.html#object.__set_name__) work on any Python version._
+
+_Note: below Python 3.5, Python evaluates the keyword arguments of a call before what's unpacked with a `*` in it, even if they come after it. Coconut doesn't change that, so there, `f(*xs(), last=y())` calls `y` first. Otherwise, Coconut evaluates and unpacks what's in a call or display with `*` or `**` in it in the same order as the newest Python does._
+
+_Note: on Python 2, Coconut's `object` is a subclass of Python 2's `object` that gives classes inheriting from it Python 3's `__ne__` and `__bool__` (while `__next__` works in any class compiled with Coconut). Thus, on Python 2, `isinstance(x, object)` (and the class pattern `object()`) is only true for instances of classes that inherit from Coconut's `object`, not for built-in values like `5` or `"abc"`. To check for any object on every Python version, use `py_object` instead._
+
+_Note: Coconut's string literals are unicode strings on Python 2, while the names of classes and functions have to be native strings there, so code that needs to run on Python 2 should wrap a name that it gives to `type` or assigns to `__name__` in `py_str`, as in `type(py_str("Name"), (Base,), {})`._
+
+#### Backports
+
+In addition to the newer Python features that Coconut can backport automatically itself to older Python versions, Coconut will also automatically compile code to make use of a variety of external backports as well. These backports are automatically installed with Coconut if needed and Coconut will automatically use them instead of the standard library if the standard library is not available. These backports are:
+- [`typing`](https://pypi.org/project/typing/) for backporting [`typing`](https://docs.python.org/3/library/typing.html).
+- [`typing_extensions`](https://pypi.org/project/typing-extensions/) for backporting individual `typing` objects.
+- [`backports.functools-lru-cache`](https://pypi.org/project/backports.functools-lru-cache/) for backporting [`functools.lru_cache`](https://docs.python.org/3/library/functools.html#functools.lru_cache).
+- [`exceptiongroup`](https://pypi.org/project/exceptiongroup/) for backporting [`ExceptionGroup` and `BaseExceptionGroup`](https://docs.python.org/3/library/exceptions.html#ExceptionGroup).
+- [`dataclasses`](https://pypi.org/project/dataclasses/) for backporting [`dataclasses`](https://docs.python.org/3/library/dataclasses.html).
+- [`aenum`](https://pypi.org/project/aenum) for backporting [`enum`](https://docs.python.org/3/library/enum.html).
+- [`async_generator`](https://github.com/python-trio/async_generator) for backporting [`async` generators](https://peps.python.org/pep-0525/) and [`asynccontextmanager`](https://docs.python.org/3/library/contextlib.html#contextlib.asynccontextmanager).
+- [`trollius`](https://pypi.org/project/trollius/) for backporting [`async`/`await`](https://docs.python.org/3/library/asyncio-task.html) and [`asyncio`](https://docs.python.org/3/library/asyncio.html) (only when running on Python 3.4 or below, since on Python 3.5 and above, `async` functions compiled for targets below `3.5` run as native coroutines).
+- [`tstr`](https://github.com/ilotoki0804/tstr) for backporting [template strings (`t"..."`)](https://peps.python.org/pep-0750/) and [`string.templatelib`](https://docs.python.org/3/library/string.templatelib.html) on Python < 3.14 (`tstr` itself needs Python 3.10).
+- [`futures`](https://pypi.org/project/futures/) for backporting [`concurrent.futures`](https://docs.python.org/3/library/concurrent.futures.html) on Python 2.
+
+Coconut also installs [`anyio`](https://pypi.org/project/anyio/), which [`async_map`](#async_map) needs.
+
+Compiled code only imports one of these packages once it uses something that needs it (except that, below Python 3.8, it always uses `typing` and `typing_extensions` if they're installed), so code that never does so runs just as well without it. If a package that's needed isn't installed, the `ImportError` says what needs it and how to install it, as in `template strings (t"...") need the tstr package below Python 3.14 (run 'pip install tstr' to fix)`. Without `exceptiongroup`, that only happens when an `ExceptionGroup` has to be created: until then, nothing can be one, so `except ExceptionGroup:` and `isinstance(err, ExceptionGroup)` just don't match.
+
+As in Python, the `.expression` of each interpolation in a template string is the source of what's in it, without any whitespace or comments at the end, as in `t"{x+1}".interpolations[0].expression == "x+1"`. Where that uses anything Python doesn't have, it's the Python that Coconut compiles it to instead, as in `(x) + 1` or the like for `t"{x |> (.+1)}"`, so that `eval` can still evaluate it. That Python depends on the target and the version of Coconut, and can use names that start with `_coconut`. The exception is what doesn't compile to a single Python expression, such as anything with a [statement lambda](#statement-lambdas), a [`matches` test](#matches), or a [type expression](#type-expressions) in it, for which `.expression` is the Coconut source.
+
+Note that, when [distributing compiled Coconut code](#publishing-a-library), if you use any of these packages, you'll need to make sure that the requisite package is included as a dependency.
+
+#### Environment Variables
+
+Coconut reads these environment variables when it starts. The ones that turn something on or off accept `true`/`false`, `yes`/`no`, `on`/`off`, and `1`/`0`.
+
+- `COCONUT_HOME`: the directory where Coconut keeps the interpreter's history, the type stubs that `--mypy` and `--pyright` use, and what `--pyright` remembers between runs. Defaults to your home directory. If you type-check with different versions of Coconut at the same time, give each its own, since they'd otherwise replace each other's stubs.
+- `COCONUT_HISTORY_FILE`: the file for the interpreter's history. Defaults to `.coconut_history` in `COCONUT_HOME`.
+- `COCONUT_STYLE`: the default for [`--style`](#usage), the Pygments style that the interpreter highlights code with.
+- `COCONUT_VI_MODE`: whether the interpreter uses vi mode by default, as with [`--vi-mode`](#usage).
+- `COCONUT_USE_COLOR`: whether messages are colored. By default, they are when they're shown in a terminal, unless `PYTHON_COLORS`, `NO_COLOR`, or `FORCE_COLOR` says otherwise.
+- `COCONUT_USE_CACHE_DIR`: whether [automatic compilation](#automatic-compilation) puts compiled files in `__coconut_cache__` directories (the default) or next to their source files.
+- `COCONUT_XONSH_EXEC`: whether to compile `xonsh`'s scripts and rc files too (see [`xonsh` Support](#xonsh-support)).
+- `COCONUT_INCREMENTAL_PARSING`: whether to parse files incrementally, which is off by default since it's usually slower (see [`use_incremental_parsing`](#use_incremental_parsing)).
+- `COCONUT_LS_LOG`: a file for the [language server](#language-server) to log to, along with stderr.
+- `COCONUT_PURE_PYTHON`: whether to use the pure-Python `pyparsing` even if the much faster [`cPyparsing`](https://github.com/evhub/cpyparsing) is installed. Off by default.
+
+
 ## Coconut API
 
 ```{contents}
@@ -7463,7 +7415,6 @@ depth: 2
 ---
 ```
 
-
 ### `coconut.embed`
 
 **coconut.embed**(_kernel_=`False`, _depth_=`0`, \*\*_kwargs_)
@@ -7471,7 +7422,6 @@ depth: 2
 If _kernel_=`False` (default), embeds a Coconut Jupyter console initialized from the current local namespace. If _kernel_=`True`, launches a Coconut Jupyter kernel initialized from the local namespace that can then be attached to. The _depth_ indicates how many additional call frames to ignore. _kwargs_ are as in [IPython.embed](https://ipython.readthedocs.io/en/stable/api/generated/IPython.terminal.embed.html#IPython.terminal.embed.embed) or [IPython.embed_kernel](https://ipython.readthedocs.io/en/stable/api/generated/IPython.html#IPython.embed_kernel) based on _kernel_.
 
 Recommended usage is as a debugging tool, where the code `from coconut import embed; embed()` can be inserted to launch an interactive Coconut shell initialized from that point. To step through code instead, see [Debugging](#debugging).
-
 
 ### Automatic Compilation
 
@@ -7495,7 +7445,6 @@ Automatic compilation is always available in the Coconut interpreter or when usi
 
 If using the Coconut interpreter, a `reload` built-in is always provided to easily reload (and thus recompile) imported modules.
 
-
 ### Coconut Encoding
 
 While automatic compilation is the preferred method for dynamically compiling Coconut files, as it caches the compiled code as a `.py` file to prevent recompilation, Coconut also supports a special
@@ -7503,7 +7452,6 @@ While automatic compilation is the preferred method for dynamically compiling Co
 # coding: coconut
 ```
 declaration which can be added to `.py` files to have them treated as Coconut files instead. To use such a coding declaration, you'll need to either run `coconut --site-install` or `import coconut.api` at some point before you first attempt to import a file with a `# coding: coconut` declaration. Like automatic compilation, the Coconut encoding is always available from the Coconut interpreter. Compilation always uses the same parameters as in the [Coconut Jupyter kernel](#kernel).
-
 
 ### `coconut.api`
 
@@ -7727,7 +7675,6 @@ Errors in the code being compiled raise a `CoconutSyntaxError` (a subclass of `C
 
 The location attributes are `None` if the location is unknown. Warnings (`CoconutSyntaxWarning`, a subclass of `CoconutSyntaxError`, as collected by [`collect_warnings`](#collect_warnings)) have the same attributes.
 
-
 ### `coconut.build_meta`
 
 `coconut.build_meta` is a [build backend](https://peps.python.org/pep-0517/) for packaging Coconut projects (see [publishing a library](#publishing-a-library) for an example of a whole project): it compiles the project's Coconut code and then builds the project with [setuptools](https://setuptools.pypa.io/en/latest/build_meta.html), exactly as setuptools' own `setuptools.build_meta` backend would. To use it, put this in your `pyproject.toml`:
@@ -7749,7 +7696,6 @@ Then building the project (as `pip install .` and `python -m build` do) first co
 - **What the built package needs.** Since packages are compiled in [package mode](#usage), each one gets its own `__coconut__.py` header, so the built package doesn't need Coconut to be installed to run (though, as with any compiled Coconut code, it does need any [backports](#backports) it uses).
 
 Source distributions include both the compiled code and all of the project's Coconut code (including tests, but not what's in hidden folders or virtual environments, or what running your code leaves in `__coconut_cache__`), and building a wheel from one only compiles it again if that's done with a different version of Coconut. Wheels only include the compiled code. To change either, use your project's [`MANIFEST.in`](https://setuptools.pypa.io/en/latest/userguide/miscellaneous.html), as with any other files: `global-exclude *.coco` leaves the Coconut code out of source distributions too, and `global-include *.coco` adds it to wheels too. Editable installs (`pip install -e .`) compile the code when they're installed, so after editing it, recompile it (e.g. with `coconut src/my_package`, or `coconut src/my_package --watch` to recompile it whenever it changes) to see the changes.
-
 
 ### `coconut.builtins`
 

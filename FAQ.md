@@ -28,7 +28,7 @@ Coconut supports Python 2.6, 2.7, and every version from 3.2 on. In fact, by def
 
 Yes! But only in the backporting direction: Coconut can turn Python 3 code into code that runs on any supported Python version (2.6, 2.7, and 3.2 on), but it can't turn Python 2 code into Python 3 code. That covers Python 3's syntax, its built-ins, and its imports of standard library modules that were renamed.
 
-There are a couple of caveats to this, however: Coconut can't make your third-party packages work on other versions, and some constructs require a particular `--target` (for a full list, see [compatible Python versions](./DOCS.md#compatible-python-versions)).
+There are a couple of caveats to this, however: Coconut can't make your third-party packages work on other versions, and some constructs require a particular `--target` (for a full list, see [backported Python features](./DOCS.md#backported-python-features)).
 
 ### How do I release a Coconut package on PyPI?
 
@@ -81,7 +81,7 @@ You're exactly the person Coconut was built for! Everything you know still works
 - **Pipelines** read in the order that things happen in, as in `users |> filter$(.active) |> map$(.name) |> sorted`, where Python would nest the calls inside out.
 - **[`union`s](./DOCS.md#union) and [`case def`s](./DOCS.md#case-functions)** let you say what kinds of values there are and what to do with each of them, and your type checker tells you about the ones that you forgot.
 - **[Tail recursion](./DOCS.md#tail-call-optimization)** compiles to a loop, so it never hits the recursion limit.
-- **[New Python syntax](./DOCS.md#compatible-python-versions)** works on old Python versions.
+- **[New Python syntax](./DOCS.md#backported-python-features)** works on old Python versions.
 
 If you've ever used a functional programming language before, you'll know that functional code is often much simpler, cleaner, and more readable (but not always, which is why Coconut isn't purely functional). Python is a wonderful imperative language, but it wasn't designed for modern functional programming, and Coconut makes up for that.
 
