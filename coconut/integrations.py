@@ -198,7 +198,7 @@ def is_coconut_header_frame(frame):
 def show_source_in_ipython_tracebacks(formatter, is_hidden_frame=is_coconut_header_frame, is_coconut_cell=lambda filename: False):
     """Make the given IPython traceback formatter show the Coconut source of compiled Coconut code (see show_source_in_record), and
     leave out hidden frames."""
-    from coconut.tracebacks import to_text, get_coconut_source_line
+    from coconut.tracebacks import to_text, get_coconut_source_line, is_match_error, explain_match_error
 
     if getattr(formatter, "shows_coconut_source", False):
         return
@@ -250,6 +250,22 @@ def show_source_in_ipython_tracebacks(formatter, is_hidden_frame=is_coconut_head
         return shown or extracted
     if extract_tb is not None:
         formatter._extract_tb = extract_source_tb
+
+    def explaining_match_errors(format_exception):
+        """Make a method that formats just what an exception says also say why a pattern didn't match."""
+        def format_and_explain(etype, evalue, *args, **kwargs):
+            formatted = format_exception(etype, evalue, *args, **kwargs)
+            # (%xmode Docs is for copying into doctests)
+            if formatted and is_match_error(evalue) and getattr(formatter, "mode", None) != "Docs":
+                explanation = explain_match_error(evalue)
+                formatted = list(formatted)
+                formatted[0] += explanation if formatted[0].endswith("\n") else ("\n" + explanation).rstrip()
+            return formatted
+        return format_and_explain
+    # (the second is what %xmode Plain and %xmode Minimal use)
+    for method in ("format_exception", "_format_exception_only"):
+        if hasattr(formatter, method):
+            setattr(formatter, method, explaining_match_errors(getattr(formatter, method)))
 
 
 def get_class_codes(cls):

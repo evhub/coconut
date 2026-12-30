@@ -127,6 +127,22 @@ def register_coconut_source(compiled_filename, source=None, source_path=None):
     unwritten_sources[to_text(compiled_filename)] = (to_text(compiled_filename if source_path is None else source_path), source_lines)
 
 
+# filename that compiled code was run under with the line numbers of its Coconut source (by the Jupyter kernel or the debugger) ->
+#  [(its compiled code, its source), ...], with the last ones last, for the code that can raise a MatchError (see coconut.match_explainer)
+remapped_code = {}
+max_remapped_per_file = 5
+
+
+def register_remapped_code(filename, compiled_code, source):
+    """Register the compiled code that's about to be run under filename with the line numbers of the given Coconut source."""
+    if raise_match_error_regex.search(compiled_code):
+        versions = remapped_code.setdefault(filename, [])
+        if (compiled_code, source) in versions:
+            versions.remove((compiled_code, source))
+        versions.append((compiled_code, source))
+        del versions[:-max_remapped_per_file]
+
+
 def get_source_lines(filename, source_name):
     """Get the lines of the Coconut source with the given name (see get_coconut_source_line) of what was compiled to the given file."""
     _, source_lines = unwritten_sources.get(filename, (None, None))
@@ -564,6 +580,33 @@ def add_coconut_source_lines(formatted_frames):
     return out
 
 
+def is_match_error(exc_value):
+    """Whether the given exception is one of Coconut's MatchErrors, without importing Coconut's header if nothing has used it."""
+    MatchError = sys.__dict__.get("_coconut_MatchError")
+    return MatchError is not None and isinstance(exc_value, MatchError)
+
+
+# whether each thread is in explain_match_error
+explaining = threading.local()
+
+
+def explain_match_error(exc_value):
+    """Get text that says which part of the pattern didn't match which part of the value for the given MatchError, or "" if there isn't
+    anything (that's certain) to say."""
+    if getattr(explaining, "is_explaining", False):
+        # (this shows the values that didn't match, whose __repr__s could themselves get the traceback that's being shown)
+        return ""
+    explaining.is_explaining = True
+    try:
+        from coconut.match_explainer import get_explanation
+        return "".join("  " + " ".join(line.split("\n")) + "\n" for line in get_explanation(exc_value))
+    except Exception:
+        # (showing a traceback should never fail because of this)
+        return ""
+    finally:
+        explaining.is_explaining = False
+
+
 def format_frame_summary(self, frame_summary, *args, **kwargs):
     """StackSummary.format_frame_summary that also shows where in the Coconut source the frame came from."""
     out = original_functions["format_frame_summary"](self, frame_summary, *args, **kwargs)
@@ -593,11 +636,21 @@ def format_list(extracted_list):
     return add_coconut_source_lines(original_functions["format_list"](extracted_list))
 
 
+def init_traceback_exception(self, exc_type, exc_value, exc_traceback, *args, **kwargs):
+    """TracebackException.__init__ that also finds what to say about why a pattern didn't match if it raised a MatchError."""
+    original_functions["init_traceback_exception"](self, exc_type, exc_value, exc_traceback, *args, **kwargs)
+    # (this is also used for just what the exception says, without its traceback, which has to stay the same, e.g. for doctests)
+    if exc_traceback is not None and is_match_error(exc_value):
+        self.coconut_explanation = explain_match_error(exc_value)
+
+
 def format_traceback_exception_only(self, *args, **kwargs):
     """TracebackException.format_exception_only that calls statement lambdas what Python calls lambdas, as in the TypeError for calling
-    one with the wrong arguments."""
+    one with the wrong arguments, and says why a pattern didn't match after its MatchError."""
+    explanation = getattr(self, "coconut_explanation", "")
     for line in original_functions["format_traceback_exception_only"](self, *args, **kwargs):
-        yield lambda_name_regex.sub("<lambda>", line)
+        yield lambda_name_regex.sub("<lambda>", line) + explanation
+        explanation = ""
 
 
 def format_exception_only(*args, **kwargs):
@@ -708,6 +761,8 @@ def use_coconut_tracebacks(on=True):
         if TracebackException is not None:
             original_functions["format_traceback_exception_only"] = TracebackException.format_exception_only
             TracebackException.format_exception_only = format_traceback_exception_only
+            original_functions["init_traceback_exception"] = TracebackException.__init__
+            TracebackException.__init__ = init_traceback_exception
         # (Python's own sys.excepthook and threading.excepthook only use the traceback module on Python 3.13+,
         #  so we replace them below that, unless something else has replaced them already)
         if sys.version_info < (3, 13) and sys.excepthook is sys.__excepthook__:
@@ -749,6 +804,9 @@ def use_coconut_tracebacks(on=True):
             elif name == "format_traceback_exception_only":
                 if traceback.TracebackException.format_exception_only is format_traceback_exception_only:
                     traceback.TracebackException.format_exception_only = func
+            elif name == "init_traceback_exception":
+                if traceback.TracebackException.__init__ is init_traceback_exception:
+                    traceback.TracebackException.__init__ = func
             else:
                 setattr(traceback, name, func)
         original_functions = None

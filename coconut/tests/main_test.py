@@ -6482,6 +6482,9 @@ for i in range(20):
         assert 'File "<coconut -c>", line 2, in f\n    case def f:\nMatchError: ' in match_traceback, match_traceback
         for not_shown in ("_coconut_FunctionMatchError", "compiled from", "<string>"):
             assert not_shown not in match_traceback, match_traceback
+        # (it does say which part of the pattern didn't match, except on Python 2, which doesn't have what that needs)
+        if not PY2:
+            assert match_traceback.endswith(" in (3,)\n  the argument is 3, but the pattern needs 1\n"), match_traceback
         # (as should warnings issued by compiled code, though only on Python 3.8+, since below that the warnings module
         #  says code run without a __file__ came from sys.argv[0] rather than from the filename it was compiled with)
         if sys.version_info >= (3, 8):
@@ -9222,7 +9225,7 @@ assert not imported, imported
                         # (older Pythons only know that it's in this statement, not which of its lines it's on)
                         "\nplugin_helpers.coco:7: in total_area\n    |> sum\n" if CPYTHON and sys.version_info >= (3, 8) else ": in total_area\n    |> ",
                         "\nshape = 3\n\n>   def area(shape) = match shape:\nE   ",
-                        "MatchError: pattern-matching failed for 'def area(shape) = match shape:' in 3\n\nplugin_helpers.coco:2: MatchError\n",
+                        "MatchError: pattern-matching failed for 'def area(shape) = match shape:' in 3\nE     the value is an int, but the pattern needs a sequence\n\nplugin_helpers.coco:2: MatchError\n",
                         "\nFAILED test_plugin_example.coco::test_fails - ",
                         "2 failed, 1 passed",
                     )),
@@ -11724,7 +11727,7 @@ def run_all(*codes):
         shell.run_cell(code)
 run_all("import tb_mod", "tb_mod.match_fail(1)", "%xmode Verbose", "tb_mod.match_fail(1)", "%xmode Plain", "tb_mod.match_fail(1)", "%xmode Context", "tb_mod.recurse(0)")
 with open("tb_mod.coco") as tb_mod:
-    run_all("%load_ext coconut", "%%coconut --strict\\n" + tb_mod.read(), "match_fail(1)", "%xmode Plain", "match_fail(1)", "%xmode Context", "%%coconut\\nx = 1\\nx |> match_fail |> print", "%coconut 2 |> fail")
+    run_all("%load_ext coconut", "%%coconut --strict\\n" + tb_mod.read(), "match_fail(1)", "%xmode Plain", "match_fail(1)", "%xmode Context", "%%coconut\\nx = 1\\nx |> match_fail |> print", "%coconut 2 |> fail", "%coconut (y, 1) = (1, 2)", "%xmode Plain", "%coconut (y, 1) = (1, 2)")
 """,
                 }) as temp_dir:
                     stdout, stderr, _ = call_output([sys.executable, "run_shell.py"], cwd=temp_dir, color=False)
@@ -11741,7 +11744,7 @@ with open("tb_mod.coco") as tb_mod:
                     assert "tb_mod.coco" in tb and "_coconut" not in tb and "line in Coconut source" not in tb, (tb, stderr)
                     assert "at line" not in tb or "recurse at line 10 (" in tb, (tb, stderr)
                 # (the line that %%coconut is on counts too)
-                cell_tb, plain_cell_tb, run_cell_tb, run_line_tb = tbs[4:]
+                cell_tb, plain_cell_tb, run_cell_tb, run_line_tb = tbs[4:8]
                 assert "    case(x) = 1 + fail(x)\n" in plain_cell_tb, (plain_cell_tb, stderr)
                 assert re.search(r"\n +2 x = 1\n-+> 3 x \|> match_fail \|> print\n", run_cell_tb), (run_cell_tb, stderr)
                 assert re.search(r"\n-+> 1 2 \|> fail\n", run_line_tb), (run_line_tb, stderr)
@@ -11750,6 +11753,8 @@ with open("tb_mod.coco") as tb_mod:
                 for tb in (cell_tb, plain_cell_tb, run_cell_tb, run_line_tb):
                     assert re.search(r"\n(-+> 4 )?    xs\[0\] / 0  # not a line number: #100\n", tb), (tb, stderr)
                     assert "_coconut" not in tb and "line in Coconut source" not in tb, (tb, stderr)
+                # (what didn't match is under what the MatchError says)
+                assert stdout.count("MatchError: pattern-matching failed for '(y, 1) = (1, 2)' in (1, 2)\n  [1] is 2, but the pattern needs 1\n") == 2, (stdout, stderr)
 
         @unittest.skipIf(not PY38, "IPython doesn't highlight tracebacks this way before Python 3.8")
         def test_ipython_traceback_highlighting(self):

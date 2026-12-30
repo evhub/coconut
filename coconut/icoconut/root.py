@@ -55,7 +55,7 @@ from coconut.util import override, replace_all
 from coconut.compiler import Compiler
 from coconut.compiler.util import paren_change, get_comment, rem_comment
 from coconut.command.util import Runner, ignoring_compile_warnings
-from coconut.tracebacks import to_text
+from coconut.tracebacks import to_text, register_remapped_code
 from coconut.debugger import (
     use_source_line_numbers,
     use_debug_importer,
@@ -296,6 +296,7 @@ if LOAD_MODULE:
             with ignoring_compile_warnings(COMPILER.compiled_code_runs_here()):
                 tree = super(CoconutCompiler, self).ast_parse(compiled, filename, *args, **kwargs)
             use_source_line_numbers(tree, compiled, source, debugging=self.debugging)
+            register_remapped_code(filename, compiled, source)
             if self.debugging and not filename.startswith("<"):
                 tree = set_up_debugpy_for_cell(tree, filename, self.flags)
             return tree

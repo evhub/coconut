@@ -62,6 +62,8 @@ from coconut.tracebacks import (
     get_line_number_comment,
     getline,
     is_in_coconut_header,
+    is_match_error,
+    explain_match_error,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -321,7 +323,10 @@ def pytest_ignore_collect(collection_path, config):
 def pytest_runtest_makereport(item, call):
     """Show failures in terms of the Coconut source."""
     outcome = yield
-    show_coconut_source(outcome.get_result(), item.config)
+    report = outcome.get_result()
+    if call.excinfo is not None:
+        explain_match_errors(report, call.excinfo.value)
+    show_coconut_source(report, item.config)
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -378,6 +383,20 @@ def show_coconut_source(report, config):
                 crash.path, crash.lineno = source[:2]
             elif loc is not None:
                 crash.path, crash.lineno = os.path.abspath(loc.path), loc.lineno
+
+
+def explain_match_errors(report, exc):
+    """Add why the pattern didn't match to every MatchError in the traceback of the given report, which is for the given exception."""
+    for traceback, _, _ in reversed(getattr(report.longrepr, "chain", None) or ()):
+        entry = traceback.reprentries[-1] if traceback.reprentries else None
+        error_lines = [line for line in getattr(entry, "lines", ()) if line.startswith("E ")]
+        if error_lines and is_match_error(exc):
+            indent = re.match(r"E\s+", error_lines[0]).group()
+            entry.lines += [indent + line for line in explain_match_error(exc).splitlines()]
+        # (this is how pytest gets the exceptions to show)
+        exc = exc.__cause__ if exc.__cause__ is not None or exc.__suppress_context__ else exc.__context__
+        if exc is None:
+            break
 
 
 def set_error_lines(entry, error_lines):

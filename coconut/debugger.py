@@ -66,6 +66,7 @@ from coconut.tracebacks import (
     get_compiled_file_source,
     get_coconut_source_path,
     get_compiled_line_map,
+    register_remapped_code,
     get_source_line_before,
     join_param_lines,
     has_code_without_line_numbers,
@@ -326,11 +327,16 @@ def make_line_numbers_increase(stmts, ln=1):
     return ln
 
 
+def get_source_line_finder(compiled_code, source_code):
+    """Get a function from the line numbers of the given compiled code to those of the given Coconut source that it was compiled from."""
+    line_map = join_param_lines(compiled_code, get_compiled_line_map(compiled_code), join_errors=PY2)
+    return make_source_line_finder(compiled_code.split("\n"), line_map, source_code.split("\n"))
+
+
 def use_source_line_numbers(tree, compiled_code, source_code, debugging=False):
     """Give the syntax tree of the given compiled Coconut code, which doesn't have a header, the line numbers of the given Coconut
     source that it was compiled from (see map_line_numbers). If debugging, it's also changed to be better to step through."""
-    line_map = join_param_lines(compiled_code, get_compiled_line_map(compiled_code), join_errors=PY2)
-    get_source_line = make_source_line_finder(compiled_code.split("\n"), line_map, source_code.split("\n"))
+    get_source_line = get_source_line_finder(compiled_code, source_code)
     if debugging:
         nest_all_cases(tree, get_source_line)
     map_line_numbers(tree, get_source_line)
@@ -629,6 +635,7 @@ class MappedCode(object):
         if PY2:
             make_line_numbers_increase(tree.body)
         code = self.compile(tree, native_filename(self.source_path))
+        register_remapped_code(native_filename(self.source_path), compiled_code, "\n".join(source_lines))
         if hasattr(code, "replace"):  # Python 3.8+
             # (so that stepping doesn't go into them, and a breakpoint on the line of the data type isn't one in all of them)
             generated_filename = generated_filename_prefix + self.source_path + ">"

@@ -4926,6 +4926,8 @@ A `MatchError` is raised when a [destructuring assignment](#destructuring-assign
 - `value`: the object that failed to match that pattern. For a pattern-matching function, that's the tuple of the positional arguments that it was called with.
 - `message`: the full error message. For a pattern-matching function, it also names any keyword arguments that were left unmatched. If a [data](#data) pattern didn't match because of the fields that it leaves out, which have to have their defaults, it says which those are (and that `class <name>(...)` or adding `**_` would ignore them). To avoid unnecessary `repr` calls, `MatchError` only computes the `message` once it is actually requested.
 
+[Tracebacks](#tracebacks) also say which part of the pattern didn't match which part of the value, e.g. `items[1].price is None, but the pattern needs an int`.
+
 Additionally, if you are using [view patterns](#match), you might need to raise your own `MatchError` (though you can also just use a destructuring assignment or pattern-matching function definition to do so). To raise your own `MatchError`, just `raise MatchError(pattern, value)` (both arguments are optional).
 
 When Coconut code that was compiled separately is used together (for example, several installed Coconut packages, or a compiled package imported in the interpreter), every copy of Coconut's built-ins uses the same `MatchError` class, so a `MatchError` raised by any of that code can be caught by `except MatchError` in any other. See [Using Separately Compiled Code Together](#using-separately-compiled-code-together) for what else is shared, and for the limits when some of the code was compiled by an older version of Coconut.
@@ -7138,6 +7140,21 @@ As with Python's own built-ins, the functions that Coconut's built-ins and opera
   [Functions that had already made a tail call aren't shown here; compile with --no-tco to show them]
 ```
 
+When a [`MatchError`](#matcherror) is what was raised, the traceback also says which part of the pattern didn't match which part of the value, under what the error itself says:
+```
+Traceback (most recent call last):
+  File "/path/to/demo.py", line 4508, in <module>
+    total(Order(3, [Item("pen", 2), Item("ink", None)]))
+    compiled from "/path/to/demo.coco", line 5:
+      total(Order(3, [Item("pen", 2), Item("ink", None)]))
+  File "/path/to/demo.py", line 4498, in total
+    compiled from "/path/to/demo.coco", line 4:
+      def total(Order(num, [Item(_, int(a)), Item(_, int(b))])) = a + b
+MatchError: pattern-matching failed for 'def total(Order(num, [Item(_, int(a)), Item(_, int(b))]))' in (Order(num=3, items=[Item(name='pen', price=2), Item(name='ink', price=None)]),)
+  items[1].price is None, but the pattern needs an int
+```
+If there are several cases, it says that for each of them (or, if there are a lot, only for the one that got the furthest). Coconut works this out from what the compiled code left in its variables only once the traceback is shown, so it doesn't make matching any slower, and it doesn't run any of your code again or take anything more from an iterator. If it can't be sure why the pattern didn't match (e.g. since only an object's own `__eq__` could say whether it's equal to something), or if the compiled code can't be read, it doesn't say anything. It never does in Python 2, for just the error without its traceback (as in `str(err)` and doctests), or for compiled code that's run without `coconut.api` ever being imported.
+
 Warnings issued by compiled Coconut code show where in the Coconut source they came from the same way, e.g.:
 ```
 /path/to/demo.py:4920: UserWarning: careful
@@ -7618,7 +7635,7 @@ Switches the [`breakpoint` built-in](https://peps.python.org/pep-0553/) which Co
 
 **coconut.api.use_coconut_tracebacks**(_on_=`True`)
 
-Makes tracebacks show, under each line of compiled Coconut code in them, where in the Coconut source it came from (or undoes that if `on=False`), as described in [Tracebacks](#tracebacks). This works by patching the [`traceback`](https://docs.python.org/3/library/traceback.html) module and how the [`warnings`](https://docs.python.org/3/library/warnings.html) module formats warnings, and below Python 3.13 also `sys.excepthook` and `threading.excepthook` if nothing else has replaced them. This function is called automatically when `coconut.api` is imported.
+Makes tracebacks show, under each line of compiled Coconut code in them, where in the Coconut source it came from, and why the pattern didn't match under each [`MatchError`](#matcherror) (or undoes that if `on=False`), as described in [Tracebacks](#tracebacks). This works by patching the [`traceback`](https://docs.python.org/3/library/traceback.html) module and how the [`warnings`](https://docs.python.org/3/library/warnings.html) module formats warnings, and below Python 3.13 also `sys.excepthook` and `threading.excepthook` if nothing else has replaced them. This function is called automatically when `coconut.api` is imported.
 
 #### `find_packages` and `find_and_compile_packages`
 
