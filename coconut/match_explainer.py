@@ -91,6 +91,7 @@ compare_ops = {
     ast.GtE: lambda x, y: x >= y,
 }
 
+unknown_place = "unknown"
 closest_alternative = "the closest alternative in "
 # what a pattern for something without any items needs
 needs_empty = "it to be empty"
@@ -961,7 +962,7 @@ class Explainer(object):
 
     def describe_not(self):
         """Get what failed if the pattern of a not pattern matched."""
-        if self.not_place is None:
+        if self.not_place is None or self.not_place is unknown_place:
             return None
         return Failure(message=(str(self.not_place) + " matches what the 'not' in ", " rules out"))
 
@@ -982,7 +983,8 @@ class Explainer(object):
         if place is not None and not place.is_root():
             shown += " for " + str(place)
         if self.not_place is None:
-            self.not_place = place
+            # (it's what the function was called with that matched, not its result)
+            self.not_place = unknown_place if place is None else place
         if not self.is_set_by(stmt, surely_ran=not self.doubtful):
             return
         self.env[name] = Look(self.frame_vars[name], Place(shown), fixed=True, code=stmt.value)

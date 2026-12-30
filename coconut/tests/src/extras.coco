@@ -13347,6 +13347,7 @@ def test_match_explanations() -> bool:
 
     defs = """
 import enum
+import collections.abc
 data P(x, y)
 data D(x, y=0)
 class Color(enum.Enum):
@@ -13368,6 +13369,11 @@ class Eq:
     __hash__ = object.__hash__
     def __repr__(self) = "Eq()"
 eq = Eq()
+class Seq(collections.abc.Sequence):
+    def __init__(self, xs):
+        self.xs = xs
+    def __len__(self) = len(self.xs)
+    def __getitem__(self, i) = self.xs[i]
 def seen_len(x):
     calls.append("seen_len")
     return len(x)
@@ -13442,6 +13448,11 @@ changed = 5
         ("[int() and x, y]", [("[1.5, 2]", ["[0] is 1.5 (a float), but the pattern needs an int"])]),
         ("[not 1, _]", [("[1, 2]", ["[0] is 1, but the pattern needs something other than 1"])]),
         ("[not [1, _]]", [("[[1, 2]]", ["[0] matches what the 'not' in the pattern rules out"])]),
+        ("[not (len -> _), _]", [
+            ("[[1], 2]", ["[0] matches what the 'not' in the pattern rules out"]),
+            # (nor is there anything to say about an item that only the user's own code could get)
+            ("Seq([[1], 2])", []),
+        ]),
         ("[in (1, 2)]", [("[3]", ["[0] is 3, but the pattern needs something in (1, 2)"])]),
         ("[x, y] if x > y", [("[1, 2]", ["the pattern matches, but its 'if' guard failed with x = 1, y = 2"])]),
         ("[x `isinstance` int]", [("('a',)", ["[0] is 'a', but the pattern needs it to satisfy `isinstance` int"])]),
