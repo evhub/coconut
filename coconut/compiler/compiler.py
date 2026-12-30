@@ -23737,10 +23737,14 @@ else:
     call_name_regex = lazy_compile_regex(r"(?<![\w.])([^\W\d]\w*(?:\.\w+)*)\s*\Z", re.U)
     # what pairs up the items of one iterator with each other in Python, as in 'zip(it, it)' and 'zip(*[it] * 2)'
     same_zip_regex = lazy_compile_regex(
-        r"(?<![\w.])zip\s*\(\s*(?:\*\s*(?:[(\[]\s*)?(?:\w+\s*\*\s*)?[(\[]\s*(?P<repeated>[^\W\d]\w*)\s*,?\s*[)\]](?:\s*\*\s*\w+)?"
-        + r"|(?P<given>[^\W\d]\w*)\s*(?:,\s*(?P=given)\s*)+)\s*[,)]",
+        r"(?<![\w.])(?P<func>zip|(?:\w+\s*\.\s*)?zip_longest)\s*\((?P<same>\s*(?:\*\s*(?:[(\[]\s*)?(?:(?P<size_before>\w+)\s*\*\s*)?"
+        + r"[(\[]\s*(?P<repeated>[^\W\d]\w*)\s*,?\s*[)\]](?:\s*\*\s*(?P<size_after>\w+))?(?:\s*[)\]])?"
+        + r"|(?P<given>[^\W\d]\w*)\s*(?:,\s*(?P=given)\s*)+))(?P<after>\s*[,)])",
         re.U,
     )
+    # what takes groups of items from an iterator, where the name is what comes before this
+    taken_group_regex = lazy_compile_regex(r"(?<![\w.])(?:\w+\s*\.\s*)?islice\s*\(\s*\Z", re.U)
+    group_size_regex = lazy_compile_regex(r"\s*,\s*(\w+)\s*,?\s*\)", re.U)
     range_call_regex = lazy_compile_regex(r"\s*range\s*\(")
     next_reversed_range_regex = lazy_compile_regex(r"(?<![\w.])next\s*\(\s*(reversed\s*\(\s*range\s*\()")
 
@@ -23823,21 +23827,24 @@ else:
 
     def check_paired_iterator(self, original, lines, scope_lns, name, builtin, call_loc, call_endpoint):
         """Warn when the given name, whose only value is the call of the given built-in from call_loc to call_endpoint, is zipped with
-        itself, as in 'zip(it, it)' or 'zip(*[it] * 2)', which gives the items next to each other in Python, where both are the same
-        iterator, but every item together with itself in Coconut. Returns whether it is."""
-        if self.is_shadowed_builtin("zip"):
-            return False
+        itself, as in 'zip(it, it)' or 'zip_longest(*[it] * 2)', which gives the items next to each other in Python, where both are the
+        same iterator, but every item together with itself in Coconut. Returns whether it is."""
         for ln in scope_lns:
             line_start, line_end = lines[ln][:2]
             for zip_match in self.same_zip_regex.finditer(original, line_start, line_end):
                 if (zip_match.group("repeated") or zip_match.group("given")) != name or zip_match.start() < call_endpoint:
                     continue
+                size = zip_match.group("size_before") or zip_match.group("size_after") if zip_match.group("repeated") else str(zip_match.group("same").count(",") + 1)
+                func = self.known_iterating_func("".join(zip_match.group("func").split()))
+                if size is None or func not in ("zip", "zip_longest", "itertools.zip_longest"):
+                    continue
                 if not self.has_noqa_comment(original, zip_match.start()):
                     call = self.reformat(original[call_loc:call_endpoint], ignore_errors=True)
                     self.strict_err_or_warn(
                         "zipping '{name}' with itself on line {ln} puts each item together with itself, since Coconut's '{builtin}' can be iterated over again,"
-                        " where Python's gives the items that are next to each other (use 'iter({builtin}(...))' for that, or 'list({builtin}(...))' for each item together with itself)".format(
+                        " where Python's gives the items that are next to each other (use {next_to}, or 'list({builtin}(...))' for each item together with itself)".format(
                             name=name,
+                            next_to=self.next_to_each_other_hint(original, zip_match, name, func, size, builtin),
                             ln=self.adjust(lineno(zip_match.start(), original)),
                             builtin=builtin,
                         ),
@@ -23849,6 +23856,33 @@ else:
                     )
                 return True
         return False
+
+    def next_to_each_other_hint(self, original, zip_match, name, func, size, builtin):
+        """Get what to use instead of a match of same_zip_regex, which zips the given name with itself using the given function, for groups
+        of the given size of the items that are next to each other, as Python gives."""
+        iter_hint = "'iter(" + builtin + "(...))' "
+        # (anything else that's zipped with them has to be a keyword argument)
+        args_end = closing_bracket(original, zip_match.start("after"), line_bounds(original, zip_match.start())[1])
+        other_args = original[zip_match.start("after"):args_end] if args_end is not None else None
+        if (
+            other_args is None
+            or self.is_shadowed_builtin("groupsof")
+            or not all(not arg.strip() or re.match(r"\s*\w+\s*=(?!=)", arg) for arg in split_top_level(other_args, ","))
+        ):
+            return iter_hint + "for that"
+        elif func == "zip":
+            return "'groupsof(" + size + ", " + name + ")' for that, " + iter_hint + "to also leave out a last group that's shorter"
+        else:
+            fill_match = re.search(r",\s*fillvalue\s*=\s*(-?\w+)\s*(?:,|\Z)", other_args)
+            return "'groupsof(" + size + ", " + name + ", fillvalue=" + (fill_match.group(1) if fill_match else "None") + ")' for that"
+
+    def taken_group_hint(self, original, loc, name):
+        """Get what to use instead of taking groups of items from the given name at the given location in a loop with islice, if that's
+        what's happening there."""
+        size_match = self.group_size_regex.match(original, loc + len(name))
+        if size_match is None or not self.taken_group_regex.search(original[line_bounds(original, loc)[0]:loc]) or self.is_shadowed_builtin("groupsof"):
+            return ""
+        return "'groupsof(" + size_match.group(1) + ", " + name + ")' for groups of its items, "
 
     def is_iterator(self, original, arg):
         """Whether what's given to one of Coconut's iterator built-ins is known to be an iterator, which can only be iterated over once,
@@ -24080,8 +24114,9 @@ else:
                 self.strict_err_or_warn(
                     (
                         what + ", since Coconut's '{builtin}' can be iterated over again, where Python's carries on from where it was (use"
-                        + " 'iter({builtin}(...))' to carry on from where it was, or '{again}' to start over)"
+                        + " {groups}'iter({builtin}(...))' to carry on from where it was, or '{again}' to start over)"
                     ).format(
+                        groups=self.taken_group_hint(original, first_loc, name) if later_kind == "again" else "",
                         name=name,
                         builtin=builtin,
                         first_ln=self.adjust(lineno(first_loc, original)),
