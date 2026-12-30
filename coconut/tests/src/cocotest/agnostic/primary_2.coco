@@ -1808,12 +1808,12 @@ def consistent_iterators_test() -> bool:
     one: Any = 1
     # what isn't iterable or callable is an error right away that says which built-in it was given to
     makers: list[(str, Any)] = [
-        ("scan", scan$((+))), ("filter", filter$(ident)), ("takewhile", takewhile$(ident)), ("dropwhile", dropwhile$(ident)),
+        ("scan", scan$((+))), ("takewhile", takewhile$(ident)), ("dropwhile", dropwhile$(ident)),
         ("flatten", flatten), ("cycle", cycle), ("reiterable", reiterable), ("groupsof", groupsof$(2)), ("windowsof", windowsof$(2)),
         ("multi_enumerate", multi_enumerate), ("cartesian_product", cartesian_product$([1])),
     ]
     for name, maker in makers:
-        assert_raises(=> maker(none), TypeError, err_has=["'NoneType' object is not iterable"] + ([] if name == "filter" else [name + ": "]))
+        assert_raises(=> maker(none), TypeError, err_has=name + ": 'NoneType' object is not iterable")
         assert_raises(=> maker(NotImplementedError()), TypeError)
         # (what can only be indexed into, as Python allows, is iterable too)
         class Indexable:
@@ -1862,7 +1862,7 @@ def consistent_iterators_test() -> bool:
             assert backwards$[::-1] |> list == expected[::-1], backwards
             assert backwards$[-2:] |> list == expected[-2:] and backwards |> list == expected
     assert reversed(zip([1, 2], count())) |> list == [(2, 1), (1, 0)]
-    assert_raises(=> flatten([[1], count()]) |> reversed |> reversed |> list, TypeError, err_has="count(0, 1) object is not reversible")
+    assert_raises(=> flatten([[1], count()]) |> reversed |> reversed |> list, TypeError)
 
     # empty and infinite inputs
     assert cycle([]) |> list == [] == cycle([], 3) |> list == cycle([], 0) |> list

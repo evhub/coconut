@@ -627,9 +627,9 @@ class _coconut_baseclass{object}:
         if not _coconut.isinstance(reduced, _coconut.tuple):{COMMENT.pickled_by_name_as_the_global_that_it_is}
             return None
         parts = (reduced[0],) + _coconut.tuple(reduced[1])
-        iters = _coconut.getattr(self, "iters", None) or (_coconut.getattr(self, "iter", None),)
-        if _coconut.any(_coconut_type(it) is {_coconut_}reiterable for it in iters):{COMMENT.which_copying_this_puts_in_place_of_what_it_was_given}
-            parts = _coconut.tuple(part.iter if _coconut_type(part) is {_coconut_}reiterable and _coconut.any(part is it for it in iters) else part for part in parts)
+        for ind, part in _coconut.enumerate(parts):
+            if _coconut_type(part) is {_coconut_}reiterable and (part is _coconut.getattr(self, "iter", None) or _coconut.any(part is it for it in _coconut.getattr(self, "iters", ()))):{COMMENT.which_copying_this_puts_in_place_of_what_it_was_given}
+                parts = parts[:ind] + (part.iter,) + parts[ind + 1:]
         if _coconut.len(reduced) > 2:
             state = reduced[2]
             if _coconut.isinstance(state, _coconut_py_dict):{COMMENT.keyword_attributes_like_the_repeat_of_cartesian_product}
@@ -1017,15 +1017,14 @@ def _coconut_check_iterable(cls, iterable):
     if not _coconut.hasattr(_coconut_type(iterable), "__getitem__"):
         try:
             _coconut.iter(iterable)
-        except _coconut.TypeError as err:
-            err_msg = _coconut.str(err)
+        except _coconut.TypeError:
+            is_iterable = False
         else:
-            return
-        raise _coconut.TypeError(cls.__name__ + ": " + err_msg)
-def _coconut_check_callable(cls, func):
-    """Raise an error that says what cls is called if func can't be called."""
-    if not _coconut.callable(func):
-        raise _coconut.TypeError(cls.__name__ + ": '" + _coconut_type(func).__name__ + "' object is not callable")
+            is_iterable = True
+        if not is_iterable:{COMMENT.outside_of_the_except_so_that_it_doesnt_come_from_another_error}
+            raise _coconut.TypeError(cls.__name__ + ": '" + _coconut_type(iterable).__name__ + "' object is not iterable"){COMMENT.not_pythons_message_since_that_depends_on_the_implementation}
+def _coconut_not_callable_error(cls, func):
+    return _coconut.TypeError(cls.__name__ + ": '" + _coconut_type(func).__name__ + "' object is not callable")
 class _coconut_has_iter(_coconut_baseclass):
     __slots__ = ("iter",)
     _coconut_sources = _coconut_iter_source
@@ -1290,8 +1289,11 @@ def _coconut_get_lens(iterables):
             return None
         iter_lens.append(iter_len)
     return iter_lens
+_coconut_plain_sequences = (_coconut.list, _coconut.tuple){COMMENT.the_exact_types_for_which_its_faster_not_to_check_anything_else}
 def _coconut_is_in(iterable, elem):
     """Whether elem is one of the items of the given reiterable iterable."""
+    if _coconut_type(iterable) in _coconut_plain_sequences:
+        return elem in iterable
     if not _coconut.isinstance(iterable, _coconut.str_like_types):{COMMENT.whose_in_count_and_index_look_for_substrings}
         try:
             return elem in iterable
@@ -1301,6 +1303,8 @@ def _coconut_is_in(iterable, elem):
     return _coconut.any(item is elem or item == elem for item in iterable)
 def _coconut_count_in(iterable, elem):
     """Count the number of times elem appears in the given reiterable iterable."""
+    if _coconut_type(iterable) in _coconut_plain_sequences:
+        return iterable.count(elem)
     if _coconut.isinstance(iterable, (_coconut.abc.Set, _coconut.abc.Mapping)):{COMMENT.a_multiset_only_gives_each_of_its_items_once}
         return _coconut.int(_coconut_is_in(iterable, elem))
     count_method = _coconut.getattr(iterable, "count", None)
@@ -2087,8 +2091,8 @@ class scan(_coconut_has_iter):
     optionally starting from initial."""
     __slots__ = ("func", "initial")
     def __new__(cls, function, iterable, initial=_coconut_sentinel):
-        if function is not None:{COMMENT.itertools_accumulate_takes_None_as_addition}
-            _coconut_check_callable(cls, function)
+        if not _coconut.callable(function) and function is not None:{COMMENT.which_itertools_accumulate_takes_as_addition}
+            raise _coconut_not_callable_error(cls, function)
         self = _coconut.super({_coconut_}scan, cls).__new__(cls, iterable)
         self.func = function
         self.initial = initial
@@ -2183,6 +2187,8 @@ class reversed(_coconut_has_iter):
             raise _coconut_no_len_error(self)
         return _coconut.len(self.iter)
     def __contains__(self, elem):
+        if _coconut_type(self.iter) in _coconut_plain_sequences:
+            return elem in self.iter
         return _coconut_is_in(self.get_new_iter(), elem)
     def count(self, elem):
         """Count the number of times elem appears in the reversed iterable."""
@@ -2206,7 +2212,11 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
                 raise _coconut.ValueError("flatten: levels cannot be negative")
             if levels == 0:
                 return iterable
-        if cls is {_coconut_}flatten and _coconut_type(iterable) is {_coconut_}reiterable:{COMMENT.faster_which_matters_since_this_runs_for_every_chain}
+        if cls is {_coconut_}flatten:{COMMENT.faster_which_matters_since_this_runs_for_every_chain}
+            try:
+                _coconut_type(iterable).__iter__
+            except _coconut.AttributeError:
+                _coconut_check_iterable(cls, iterable)
             self = _coconut.object.__new__(cls)
             self.iter = iterable
         else:
@@ -2262,12 +2272,12 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
         return (self.__class__, self.iter if self._given is _coconut_sentinel else self._given, self.levels)
     def __contains__(self, elem):
         if self.levels == 1:
-            return _coconut.any(_coconut_is_in(it, elem) for it in self.get_new_iter())
+            return _coconut.any(elem in it if _coconut_type(it) in _coconut_plain_sequences else _coconut_is_in(it, elem) for it in self.get_new_iter())
         return _coconut_iter_contains(self, elem)
     def count(self, elem):
         """Count the number of times elem appears in the flattened iterable."""
         if self.levels == 1:
-            return _coconut.sum(_coconut_count_in(it, elem) for it in self.get_new_iter())
+            return _coconut.sum(it.count(elem) if _coconut_type(it) in _coconut_plain_sequences else _coconut_count_in(it, elem) for it in self.get_new_iter())
         return _coconut_iter_count(self, elem)
     index = _coconut_iter_index
     def __fmap__(self, func):
@@ -3085,7 +3095,8 @@ class count(_coconut_baseclass):
                     return _coconut.range(new_start, self.start + self.step * stop, new_step)
                 return {_coconut_}map(self.__getitem__, _coconut.range(index.start if index.start is not None else 0, stop, index.step if index.step is not None else 1))
             raise _coconut.IndexError("count() indices cannot be negative")
-        index = _coconut.operator.index(index)
+        if _coconut_type(index) is not _coconut.int:
+            index = _coconut.operator.index(index)
         if index < 0:
             raise _coconut.IndexError("count() indices cannot be negative")
         return self.start + self.step * index if self.step else self.start
@@ -3098,7 +3109,8 @@ class count(_coconut_baseclass):
         """Find the index of elem in the count."""
         if elem not in self:
             raise _coconut.ValueError("%r is not in %r" % (elem, self))
-        return _coconut.int((elem - self.start) // self.step) if self.step else 0
+        index = (elem - self.start) // self.step if self.step else 0
+        return index if _coconut_type(index) is _coconut.int else _coconut.int(index)
     def __reversed__(self):
         if not self.step:
             return self
@@ -3124,19 +3136,19 @@ class cycle(_coconut_has_iter):
     def __repr__(self):
         return "cycle(%s, %r)" % (_coconut.repr(self.iter), self.times)
     def __iter__(self):
-        return _coconut.itertools.chain.from_iterable(self._iter_iters())
+        if self.times is None:
+            iters = self._iter_iters()
+        else:
+            iters = _coconut.itertools.starmap(self.get_new_iter, _coconut.itertools.repeat((), self.times))
+        return _coconut.itertools.chain.from_iterable(iters){COMMENT.gets_each_new_iter_only_once_the_last_one_runs_out}
     def _iter_iters(self):
-        """Get each new iterator to go through once the last one runs out, unless there's nothing in the first one."""
-        if self.times != 0:
-            new_iter = _coconut.iter(self.get_new_iter())
-            for first in new_iter:
-                yield (first,)
-                yield new_iter
-                break
-            else:{COMMENT.no_break}
-                return
-        for _ in _coconut.itertools.repeat(None) if self.times is None else _coconut.itertools.repeat(None, self.times - 1):
-            yield self.get_new_iter()
+        """Get each new iterator to go through once the last one runs out, forever, unless there's nothing in the first one."""
+        new_iter = _coconut.iter(self.get_new_iter())
+        for first in new_iter:
+            yield (first,)
+            yield new_iter
+            while True:
+                yield self.get_new_iter()
     def __contains__(self, elem):
         return self.times != 0 and _coconut_is_in(self.get_new_iter(), elem)
     def __getitem__(self, index):
@@ -3301,7 +3313,8 @@ class iterate(_coconut_baseclass):
     Indexing and slicing are efficient: iterate(func, seed)$[n] just applies func n times."""
     __slots__ = ("func", "seed", "times")
     def __init__(self, func, seed=None, times=None):
-        _coconut_check_callable(self.__class__, func)
+        if not _coconut.callable(func):
+            raise _coconut_not_callable_error(self.__class__, func)
         self.func = func
         self.seed = seed
         if times is None:
@@ -3386,7 +3399,8 @@ class unfold(_coconut_baseclass):
     Iterating over an unfold object again starts over from seed, so func should be pure."""
     __slots__ = ("func", "seed")
     def __init__(self, func, seed=None):
-        _coconut_check_callable(self.__class__, func)
+        if not _coconut.callable(func):
+            raise _coconut_not_callable_error(self.__class__, func)
         self.func = func
         self.seed = seed
     def __reduce__(self):
@@ -5583,7 +5597,8 @@ def reduce(function, iterable, initial=_coconut_sentinel):
 class _coconut_base_while(_coconut_has_iter):
     __slots__ = ("func", "next_iter")
     def __new__(cls, predicate, iterable):
-        _coconut_check_callable(cls, predicate)
+        if not _coconut.callable(predicate):
+            raise _coconut_not_callable_error(cls, predicate)
         self = _coconut.super(_coconut_base_while, cls).__new__(cls, iterable)
         self.func = predicate
         self.next_iter = None
