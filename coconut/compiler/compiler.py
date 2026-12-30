@@ -5653,8 +5653,7 @@ class Compiler(Grammar, CompilerSettings):
                 line = line[line.rfind("\x0c", 0, len(line) - len(line.lstrip())) + 1:]
                 continued_lines = [(self.adjust(ln), line)]
                 check = self.leading_whitespace(line, self.adjust(ln))
-                if self.strict:
-                    terminal_indents = self.check_unreachable(line, check, ln, terminal_indents)
+                terminal_indents = self.check_unreachable(line, check, ln, terminal_indents)
                 if current is None:
                     if check:
                         raise self.make_err(CoconutSyntaxError, "illegal initial indent", line, 0, self.adjust(ln))
@@ -5722,7 +5721,7 @@ class Compiler(Grammar, CompilerSettings):
             continued_lines.append((ln, line))
 
     def check_unreachable(self, line, indent, ln, terminal_indents):
-        """Raise an error on a statement that comes after a return, raise, break, or continue
+        """Warn about a statement that comes after a return, raise, break, or continue
         statement at the same indentation level, which can never run. Returns the new terminal_indents.
         (Based on the unreachable code detection nae3x designed in #904.)"""
         # blocks deeper than this line have ended (and so have any blocks that this line starts a new one of)
@@ -5737,11 +5736,11 @@ class Compiler(Grammar, CompilerSettings):
             terminal_indents.discard(indent)
             comment = self.reformat(" ".join(self.comment_marker_regex.findall(line)), ignore_errors=True)
             if not self.noqa_regex.search(comment):
-                self.strict_err(
+                self.strict_err_or_warn(
                     "found unreachable code after a return, raise, break, or continue statement (add '# NOQA' to suppress)",
                     line,
                     len(indent),
-                    self.adjust(ln),
+                    ln=self.adjust(ln),
                 )
         if self.terminal_stmt_regex.match(line, len(indent)):
             terminal_indents.add(indent)
@@ -9825,6 +9824,18 @@ if TYPE_CHECKING:
             self.check_pipe_into_call(loc, func, composed=True)
         return compose_expr_handle(tokens)
 
+    # what the code of an expression that gives a list starts with (functions that are piped into are in parentheses)
+    list_start_regex = lazy_compile_regex(r"\[|\(?(list|sorted)\)?\(")
+
+    def is_clearly_list(self, code):
+        """Whether the given compiled code is a list display or comprehension, or a call of list or sorted."""
+        match = self.list_start_regex.match(code)
+        return (
+            match is not None
+            and closing_bracket(code, match.end(), len(code)) == len(code) - 1
+            and not (match.group(1) and self.is_shadowed_builtin(match.group(1)))
+        )
+
     def warn_in_place_method_pipe(self, original, loc, method, what_gets_none):
         """Warn about piping into a method that changes its object in place and returns None, like '.sort()', where
         what_gets_none (e.g. 'the rest of the pipeline') gets that None."""
@@ -10006,18 +10017,15 @@ if TYPE_CHECKING:
 
                 # (piping into a method that changes its object in place and returns None, as in 'xs |> .sort() |> f'
                 #  or 'ys = xs |> .sort()', where the rest of the pipeline or the assignment gets None)
-                #  (only with the arguments 'list.sort' and 'list.reverse' take, since other types' methods with those
-                #  names, like a polars DataFrame's 'sort("col")', can return a sorted copy)
+                #  (only on something that's clearly a list, since other types' methods with those names, like the ones of a polars
+                #  Series or a numpy-like tensor, can return a sorted copy)
                 if (
                     name == "implicit partial"
                     and len(split_item) == 1
                     and split_item[0][0] == "call"
                     and split_item[0][1] in in_place_method_alternatives
                     and not stars
-                    and all(
-                        re.match(r"[ \t\x0c]*(?:key|reverse)[ \t\x0c]*=(?!=)", arg) if split_item[0][1] == "sort" else not arg.strip()
-                        for arg in split_top_level(split_item[0][2], ",") if arg.strip() or split_item[0][2].strip()
-                    )
+                    and self.is_clearly_list(subexpr)
                 ):
                     if not outer:
                         self.warn_in_place_method_pipe(original, loc, split_item[0][1], "the rest of the pipeline")
@@ -10357,8 +10365,10 @@ if TYPE_CHECKING:
     #  (without any strings in it) one that doesn't call anything when it's evaluated
     attr_partial_regex = lazy_compile_regex(r"(?:\.[^\W\d]\w*(?:\( *\)|\[ *\])*)+\Z", re.U)
     inert_attr_partial_regex = lazy_compile_regex(r"(?:\.[^\W\d]\w*(?:\([^()\[\]{}]*\))?)+\Z", re.U)
-    # what doesn't give anything that a .name on the line below it could have been meant for
-    valueless_call_regex = lazy_compile_regex(r"print\s*\(")
+    # what a statement that isn't just an expression, or that's just a string, starts with
+    not_expr_regex = lazy_compile_regex(
+        r"(?:" + r"|".join(kwd for kwd in keyword_vars if kwd not in ("lambda", "not", "await", "yield", "is", "in", "and", "or")) + r")\b|[bBuUrRfFtT]*" + strwrapper,
+    )
     # what a statement that ends with an expression starts with, or, if that's not what it starts with, has in it (along with
     #  what find_top_level_assign finds)
     ends_with_expr_regex = lazy_compile_regex(r"(?:return|raise|assert|yield)\b")
@@ -10398,9 +10408,9 @@ if TYPE_CHECKING:
         later_stmts = split_top_level(original[loc:line_end], ";")[1:] + [original[line_end:]]
         return not in_block and not self.comment_ref_regex.sub("", "".join(later_stmts)).strip("\n" + default_whitespace_chars + openindent + closeindent)
 
-    def follows_assign_or_return(self, original, loc):
+    def follows_assign_or_return(self, original, loc, or_expr=False):
         """Determine whether the statement at loc starts right below one in the same block that ends with an expression but
-        isn't just an expression, such as an assignment or a return."""
+        isn't just an expression, such as an assignment or a return, or, if or_expr, one that is just an expression."""
         line_start = line_bounds(original, loc)[0]
         if strip_line(original[line_start:loc]):
             return False
@@ -10412,6 +10422,7 @@ if TYPE_CHECKING:
             find_top_level_assign(prev_stmt) != -1
             or self.ends_with_expr_regex.match(prev_stmt) is not None
             or self.coconut_augassign_regex.search(prev_stmt) is not None
+            or or_expr and self.not_expr_regex.match(prev_stmt) is None
         )
 
     def is_attr_partial(self, source):
@@ -10430,17 +10441,6 @@ if TYPE_CHECKING:
         continued = self.continued_line_regex.match(original, end) if end != -1 else None
         is_type_expr = self.type_expr_only_regex.match(stmt)
         may_be_inert = is_type_expr or self.inert_expr_start_regex.match(original, loc) or self.inert_lambda_regex.match(stmt)
-        # (a pipeline, for example, can start with a .name(...) that's supposed to be a function)
-        if continued and continued.group("op").startswith("."):
-            next_line = strip_comment(original[continued.start("op"):line_bounds(original, continued.start("op"))[1]])
-            next_is_partial = (
-                self.is_attr_partial(next_line)
-                and not self.valueless_call_regex.match(original, loc)
-                # (a docstring can be above the function that a function returns)
-                and inert_expr_kind(self.str_ref_regex.sub("''", strip_comment(original[loc:end]))) not in ("string", "placeholder")
-            )
-        else:
-            next_is_partial = False
         if not continued and not may_be_inert:
             return self.check_unreturned_value(original, loc, end)
 
@@ -10464,11 +10464,11 @@ if TYPE_CHECKING:
                 return None
 
         # (with a space after it, a + or - can't have been meant as a sign, as the one in 'print(x)' and then '-x' could be, while
-        #  a .name(...) that's on a line of its own could only be a function that nothing calls, or that's returned)
+        #  a .name(...) after 'print(x)' could be a function that's returned)
         already_found = loc in self.continued_line_locs
         if continued and (
             len(stmts) > 1
-            or kind is None and (not (already_found or continued.group("space") or next_is_partial) or find_top_level_assign(source) != -1)
+            or kind is None and (not (already_found or continued.group("space")) or find_top_level_assign(source) != -1)
         ):
             continued = None
         if continued:
@@ -10481,7 +10481,7 @@ if TYPE_CHECKING:
             kind is not None
             or is_partial and not self.expr_stmt_is_wanted(original, loc, "expression")
             or source[1:2].isspace() and stmt.startswith(source[0]) and not self.expr_stmt_is_wanted(original, loc, "expression")
-        ) and self.follows_assign_or_return(original, loc)
+        ) and self.follows_assign_or_return(original, loc, or_expr=is_partial)
 
         if kind is not None:
             msg = "this statement does nothing, since it's just an expression whose value is thrown away"
@@ -21059,15 +21059,14 @@ async with {iter_item} as {temp_var}:
         if len(tokens) == 1:
             return tokens[0]
         else:
-            if not allow_silent_concat:
+            if self.strict and not allow_silent_concat and not self.has_noqa_comment(original, loc):
                 # (pointing at just the strings)
                 strings_match = self.implicit_concat_regex.match(original, loc)
-                self.strict_err_or_warn(
-                    "found implicit string concatenation (use explicit '+' instead)",
+                self.strict_err(
+                    "found implicit string concatenation (use explicit '+' instead) (add '# NOQA' to suppress)",
                     original,
                     loc,
                     endpoint=strings_match.end() if strings_match else None,
-                    noqa_able=True,
                 )
             # (or t-strings, on targets that have them)
             has_f_str = any(s.startswith(("f", "t")) for s in tokens)
