@@ -1277,6 +1277,9 @@ class Compiler(Grammar, CompilerSettings):
         self.f_str_expr_comments = []
         self.err_lines_cache = None
         self.last_err_results = {}
+        # (the source, {key: result}) for cached_for_source, and (code, its pieces) for top_level_blocks
+        self.source_cache = None
+        self.last_top_level_blocks = None
         self.indchar = None
         self.comments = defaultdict(dictset)
         # the lines of each statement that spans several, by the number of its first one: [(line number, preprocessed line), ...]
@@ -4200,7 +4203,7 @@ class Compiler(Grammar, CompilerSettings):
                     if name in string_annotation_names:
                         continue
                     # (and so are ones that are deleted, as in 'import zlib; del zlib' to check whether it can be imported)
-                    if compile_regex(self.del_name_regex_template.format(name=re.escape(name)), re.U).search(original):
+                    if "del" in original and compile_regex(self.del_name_regex_template.format(name=re.escape(name)), re.U).search(original):
                         continue
                     fallback_locs = info["stmt_assigned"] - self.get_import_name_locs(original, name)
                     # always pass an endpoint, since otherwise it'll be the end of the file, since we've finished parsing
@@ -10034,7 +10037,7 @@ if TYPE_CHECKING:
         if self.is_literal_methodcaller_args(expr):
             return True
         if plain_name_regex.match(expr):
-            return not re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(expr) + r"\b", original)
+            return not self.might_be_declared(original, expr)
         if is_lambda_expr(expr):
             return "=" not in expr.split(":", 1)[0]
         in_brackets = expr[:1] in ("[", "{") and split_at_top_level(expr, "", start=1, stop_at=close_chars)[1] == len(expr) - 1
@@ -10570,7 +10573,7 @@ if TYPE_CHECKING:
         is bound in the scope that it's from). If types_only, any scope where it's something else is ignored."""
         # (names are also recorded as bound where the parser tried them as, e.g., that of the data type that a 'match data Atom(x)'
         #  that turns out to be 'match data Atom(x) in y:' would define)
-        referenced = self.name_info[name]["referenced"] if name in self.name_info else ()
+        referenced = self.name_info[name]["referenced"] if name in self.name_info else frozenset()
         scope = self.current_parsing_context("scope")
         in_scope = True
         while scope is not None:
@@ -10581,10 +10584,10 @@ if TYPE_CHECKING:
                 break
             # (the names of a class around the scope aren't visible in it)
             if in_scope or not scope.get("is_class"):
-                bindings = set(scope["bindings"].get(name, ())).difference(referenced)
-                if name in scope["type_infos"] or bindings and not types_only and name not in scope["param_names"]:
+                bindings = scope["bindings"].get(name, ())
+                if name in scope["type_infos"] or bindings and not types_only and name not in scope["param_names"] and not referenced.issuperset(bindings):
                     # (without any type_infos, it's something else, such as a parameter or an ordinary class)
-                    return scope["type_infos"].get(name, {}), bindings
+                    return scope["type_infos"].get(name, {}), set(bindings).difference(referenced)
             # (what's in an f-string, in the base classes of a class, or in the pattern of a matches test can see the same names
             #  as what's around it)
             in_scope = in_scope and (scope.get("assigns_to") is not None or "inner_pattern" in scope)
@@ -10611,20 +10614,56 @@ if TYPE_CHECKING:
         if len(bindings) > 1 or name in self.global_names:
             return True
         original, loc = outer_text(original, loc)
-        binds_regex = compile_regex(self.binds_type_name_regex_template.format(name=re.escape(name)), re.U | re.M)
-        if binds_regex.search(original, original.rfind("\n", 0, loc) + 1):
-            return True
-        # (the parameters of functions, lambdas, and comprehensions aren't in the bindings of their scopes yet)
-        param_regex = compile_regex(r"[(,*][ \t]*\\?" + re.escape(name) + r"[ \t]*(?:[,)=]|:(?!=))", re.U)
-        if any(param_regex.search(params_match.group(1)) for params_match in self.def_params_regex.finditer(original)):
-            return True
-        return self.might_be_expr_bound(original, name)
+        return self.last_binding_line(original, name) >= original.rfind("\n", 0, loc) + 1 or self.might_be_param(original, name)
+
+    def cached_for_source(self, original, key, get_result):
+        """Get the result of the given function, which has to only depend on the given (pre-processed) source and key, and remember it
+        for as long as it keeps getting asked about the same source."""
+        if self.source_cache is None or self.source_cache[0] is not original:
+            self.source_cache = original, {}
+        results = self.source_cache[1]
+        if key not in results:
+            results[key] = get_result()
+        return results[key]
+
+    def might_be_declared(self, original, name):
+        """Whether any of the global and nonlocal statements in the given (pre-processed) source might have the given name in them."""
+        declarations = self.cached_for_source(original, "declarations", lambda: "\n".join(re.findall(r"\b(?:global|nonlocal)\b[^\n]*", original)))
+        return re.search(r"\b" + re.escape(name) + r"\b", declarations) is not None
+
+    def last_binding_line(self, original, name):
+        """Get where the last line of the given (pre-processed) source with a statement that binds the name of a data type starts, or
+        -1 if there aren't any."""
+        def find_last_line():
+            binds_regex = compile_regex(self.binds_type_name_regex_template.format(name=re.escape(name)), re.U | re.M)
+            line_start = len(original) + 1
+            while line_start > 0:
+                # (looking for the name first is much faster)
+                name_start = original.rfind(name, 0, line_start - 1)
+                if name_start == -1:
+                    break
+                line_start, line_end = line_bounds(original, name_start)
+                if binds_regex.search(original[line_start:line_end]) is not None:
+                    return line_start
+            return -1
+        return self.cached_for_source(original, ("last_binding_line", name), find_last_line)
+
+    def might_be_param(self, original, name):
+        """Whether any of the functions, lambdas, and comprehensions in the given (pre-processed) source might have a parameter of the
+        given name, which isn't in the bindings of their scopes yet."""
+        def find_param():
+            all_params = self.cached_for_source(original, "def_params", lambda: "\n".join(self.def_params_regex.findall(original)))
+            param_regex = compile_regex(r"[(,*][ \t]*\\?" + re.escape(name) + r"[ \t]*(?:[,)=]|:(?!=))", re.U)
+            return name in all_params and param_regex.search(all_params) is not None or self.might_be_expr_bound(original, name)
+        return self.cached_for_source(original, ("might_be_param", name), find_param)
 
     def might_be_expr_bound(self, original, name):
         """Whether any of the lambdas and comprehensions in the given (pre-processed) source might bind the given name."""
-        # (what's in the type of a parameter isn't one, including in a def with a return type, whose arrow looks like a lambda's)
-        in_type_regex = compile_regex(r"(:|\||[\w\])]\[)[ \t]*" + re.escape(name) + r"(?!\w)", re.U)
-        return name in expr_bound_names(in_type_regex.sub(r"\1", original))
+        def find_expr_bound():
+            # (what's in the type of a parameter isn't one, including in a def with a return type, whose arrow looks like a lambda's)
+            in_type_regex = compile_regex(r"(:|\||[\w\])]\[)[ \t]*" + re.escape(name) + r"(?!\w)", re.U)
+            return name in self.cached_for_source(original, "expr_bound_names", lambda: expr_bound_names(original)) and name in expr_bound_names(in_type_regex.sub(r"\1", original))
+        return self.cached_for_source(original, ("might_be_expr_bound", name), find_expr_bound)
 
     def get_own_type_infos(self, name):
         """Get the dictionaries for what's known about the data type, union, or type alias of the given name whose definition, which
@@ -22539,7 +22578,7 @@ else:
         elif (
             self.target_info >= (3, 6)
             and not self.in_class_where_block(self.current_parsing_context("scope")["parent"])
-            and not re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(name) + r"\b", original)
+            and not self.might_be_declared(original, name)
         ):
             type_alias_def = name + ": _coconut.typing.TypeAlias = " + self.wrap_typedef(typedef, for_py_typedef=False)
         else:
@@ -25583,7 +25622,7 @@ else:
             return None
         new_arrow = "=>" if arrow == "->" else "\u21d2"
         # (after another operator, as in 'f(key=-> _)', it needs a space, since '==>' would be something else)
-        needs_space = arrow == "->" and re.search(r"[^\w\s()\[\]{},;]\Z", original[:loc]) is not None
+        needs_space = arrow == "->" and re.match(r"[^\w\s()\[\]{},;]", original[max(0, loc - 1):loc]) is not None
         if needs_space:
             new_arrow = " " + new_arrow
         kwargs = {"endpoint": arrow_end, "suggestion": (arrow, new_arrow), "keeps_meaning": True}

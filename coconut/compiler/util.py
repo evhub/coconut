@@ -4022,7 +4022,9 @@ def expr_bound_names(line):
             bound_code.append(params_match.group(1) or params_match.group(2))
             continue
         # find the parentheses before the arrow
-        params_end = len(line[:params_match.start()].rstrip())
+        params_end = params_match.start()
+        while params_end > 0 and line[params_end - 1].isspace():
+            params_end -= 1
         depth = 0
         for i in range(params_end - 1, -1, -1):
             if line[i] in close_chars:
