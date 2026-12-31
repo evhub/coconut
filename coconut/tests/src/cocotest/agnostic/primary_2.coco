@@ -963,6 +963,29 @@ def nested_match_expr_test() -> bool:
     where:
         i = 2
     assert ks == [0, 0, 20] and i == [2]
+    # a pattern that doesn't match doesn't assign anything, but one that does stays assigned if only its guard fails, as in Python
+    def after_guards(val, guard=False) =
+        x: Any = 0
+        y: Any = 0
+        z: Any = 0
+        match [x, 3] in val:
+            pass
+        after_no_match = x
+        match [x, _] in val if guard:
+            pass
+        else:
+            pass
+        after_match = x
+        match val:
+            case [y, 3] if guard:
+                pass
+            case [_, y] if guard:
+                pass
+        in_expr = match val:
+            case [z] :: _ if guard = z
+            case _ = None
+        after_no_match, after_match, y, z, in_expr
+    assert after_guards([1, 2]) == (0, 1, 2, 1, None)
     # a name that a pattern binds is only that in the pattern's case, even where the case's guard fails
     def bound(x) = match x:
         case [n] if n > 5 = n
