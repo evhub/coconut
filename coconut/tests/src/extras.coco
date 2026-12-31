@@ -1690,12 +1690,20 @@ duplicate data field 'x' (line 1)
         ("ys = map(.x += 1, xs)", "(.x += 1)"),
         ("ys = xs |> map$(.x = 1, zs)", "(.x = 1)"),
         ('ys = map(.x = "a", xs)', "f((.x = 1), y)"),
+        #  (at the start of a statement too)
+        ("map(.x = 1, xs)", "(.x = 1)"),
+        ("def f(xs) =\n    map(.x[0] = 1, xs)", "(.x[0] = 1)"),
+        ("map(.x += 1, xs) |> list", "(.x += 1)"),
+        ("print(map(.x = 1, xs))", "(.x = 1)"),
     ):
         assert_raises(
             => parse_with_state(bad_code),
             CoconutParseError,
             err_has="an update section needs its own parentheses next to other arguments, as in '" + example + "'",
         )
+    for bad_code in ("f(xs, .x = 1)", "y = f(xs, .x = 1)", "f(a=1, .x = 1)"):
+        assert_raises(=> parse_with_state(bad_code), CoconutParseError, err_has="an update section needs its own parentheses, as in '(.x = ...)'")
+    assert_raises(=> parse_with_state("xs.map(.x = 1, .y = 2)"), CoconutParseError, err_has="chain update sections with '..>': '(.x = 1) ..> (.y = 2)')")
     # (where other things with a comma after an '=' keep their own explanations)
     assert_raises(=> parse_with_state("y = (a = 1, b)"), CoconutParseError, err_has="an anonymous namedtuple needs a name for every item")
     assert_raises(=> parse_with_state("match def f(x, *, x as y, x, y) = x"), CoconutSyntaxError, err_has="duplicate keyword-only pattern-matching function argument 'x'")

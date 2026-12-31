@@ -4741,6 +4741,35 @@ def multiple_updates_message(original, endpoint):
     return ("expected ')' after the update section's value (a tuple as the value needs its own parentheses, as in '(.x = (1, 2))')", comma_loc)
 
 
+call_open_re = lazy_regex(r"(?<=[\w)\]])\$?\(", re.U)
+
+
+def update_next_to_args_message(original, endpoint):
+    """Get the message for the first update section without its own parentheses that's next to other arguments in a call on the line
+    that the parser stopped on, if it's before where it stopped, as in 'map(.x = 1, xs)' at the start of a statement, where the
+    parser gets to the end (since that could have been an assignment to something that's called), or None."""
+    line_start, _ = line_bounds(original, endpoint)
+    for open_match in call_open_re.finditer(original, line_start, endpoint):
+        close_loc = closing_bracket(original, open_match.end(), len(original))
+        if close_loc is None or original[close_loc] != ")" or hard_keyword_at_end_re.search(original, line_start, open_match.start()):
+            continue
+        args = split_top_level(original[open_match.end():close_loc], ",")
+        if len(args) < 2:
+            continue
+        arg_loc = open_match.end()
+        for i, arg in enumerate(args):
+            arg_end = arg_loc + len(arg)
+            if arg_end > endpoint:
+                break
+            if looks_like_update(arg.strip(" \t\x0c")):
+                if i == 0:
+                    return multiple_updates_message(original, arg_end)
+                op_match = assign_eq_re.search(top_level_text(arg))
+                return update_path_message(original, arg_loc + op_match.start())
+            arg_loc = arg_end + 1
+    return None
+
+
 def match_in_pattern_at(original, endpoint):
     """If the parser stopped at the start of the block of a 'match <pattern> in <value>:', which it does when it couldn't parse
     the pattern, since the header also parses as that of a 'match <value>:' block of 'case' blocks, get (where the pattern
@@ -9578,7 +9607,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         )
 
     # more than one update in an update section, as in '(.x = 1, .y = 2)'
-    updates_message = multiple_updates_message(original, endpoint)
+    updates_message = multiple_updates_message(original, endpoint) or update_next_to_args_message(original, endpoint)
     if updates_message is not None:
         return updates_message
 
