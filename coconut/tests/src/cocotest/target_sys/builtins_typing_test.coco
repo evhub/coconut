@@ -130,6 +130,14 @@ def error_line_or_limit(exp: Expected[int, AtLineError | TooBigError]) -> int:
             return err.line
         case Expected(error=TooBigError(limit=limit)):
             return limit
+# (the type of the error of what a bare Expected(x) returns is an Any)
+def parsed_or_zero(line: str) -> int:
+    parsed = line_num(line) if line else Expected(0)
+    match parsed:
+        case Expected(num):
+            return num
+        case Expected(error=err):
+            return -len(err.args)
 case def negative_line_or_num:
     type(exp: Expected[int, AtLineError]) -> int
     case(Expected(error=err)) = -err.line
@@ -2130,6 +2138,7 @@ def expected_typing_test() -> bool:
     assert result_or_shown_error(Expected(error=KeyError(1))) == "1"
     assert (error_line(line_num("5")), error_line(line_num("a"))) == (5, 3) == (error_line(next_line_num("4")), error_line(line_num("a")))
     assert [error_line_or_limit(small_line_num(line)) for line in ("7", "a", "99")] == [7, 3, 10]
+    assert [parsed_or_zero(line) for line in ("7", "a", "")] == [7, -1, 0]
     if sys.version_info >= (3, 7):
         # (at runtime, the type of the error does nothing, but has to work everywhere that the type of the result does)
         class LineExpected(Expected[int, AtLineError])

@@ -294,7 +294,8 @@ def pattern_coverage(tokens, data_type_fields):
                 result_cov = pos_covs[0] if pos_covs else kwd_covs.get("result", no_cov)
                 error_cov = pos_covs[1] if len(pos_covs) == 2 else kwd_covs.get("error", no_cov)
                 if is_any(error_cov) and not is_any(result_cov):
-                    error_cov = ("or", (class_coverage("_coconut.BaseException"), no_cov))
+                    # (rather than checking for an exception, which would leave over an error that type checkers see as an Any)
+                    error_cov = ("or", (("not", (no_cov,)), no_cov))
                 # (the result is always None if there's an error)
                 accepts_no_result = is_any(result_cov) or no_cov in (result_cov[1] if result_cov[0] == "or" else (result_cov,))
                 return ("or", tuple(
