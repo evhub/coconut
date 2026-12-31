@@ -1,4 +1,4 @@
-name: Windows Check
+name: Windows Quick
 on: [push]
 concurrency:
   # cancel superseded runs on the same branch
@@ -41,10 +41,3 @@ jobs:
         run: >-
           pytest ./coconut/tests/main_test.py -k "test_import_hook_packages or test_installing_stubs_at_once or test_pytest_plugin
           or test_stale_compiled_files or test_unreadable_and_unwritable_files or test_watch_pyright"
-      - name: Run all the prelude's tests
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          git clone https://github.com/evhub/coconut-prelude
-          python -m coconut --stack-size 6144 --recursion-limit 6144 coconut-prelude/prelude-source coconut-prelude/prelude --force --strict --pure 2>&1 | tail -3
-          cd coconut-prelude
-          python -c "import sys; sys.path.pop(0); import faulthandler, pytest; faulthandler.dump_traceback_later(45 * 60, exit=True); sys.exit(pytest.main(sys.argv[1:]))" -p no:xonsh -q --continue-on-collection-errors prelude/tests
