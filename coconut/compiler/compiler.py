@@ -7258,16 +7258,14 @@ else:
 
     # (whether a function is a static method doesn't change anything other than what type checkers see)
     staticmethod_decorator_regex = lazy_compile_regex(r"@[ \t]*(?:\w+\.)*staticmethod\b", re.U)
-    # decorators that never look at the annotations of what they decorate
-    ignores_annotations_regex = lazy_compile_regex(
-        r"@[ \t]*(?:(property|staticmethod|classmethod)|\w+\.(?:setter|getter|deleter)|(?:\w+\.)*(?:abstractmethod|override|final|overload))\s*\Z",
-        re.U,
-    )
+    # built-in decorators, which never look at the annotations of what they decorate
+    builtin_decorator_regex = lazy_compile_regex(r"@[ \t]*(property|staticmethod|classmethod)\s*\Z")
 
     def ignores_annotations(self, decorator):
-        """Whether the given decorator is known to never look at the annotations of what it decorates."""
-        decorator_match = self.ignores_annotations_regex.match(decorator)
-        return bool(decorator_match) and not (decorator_match.group(1) and self.is_shadowed_builtin(decorator_match.group(1)))
+        """Whether the given decorator is known to never look at the annotations of what it decorates. (Something else called override
+        or setter could, so what those do isn't assumed from their names.)"""
+        decorator_match = self.builtin_decorator_regex.match(decorator)
+        return decorator_match is not None and not self.is_shadowed_builtin(decorator_match.group(1))
 
     # (the comment that typedef_handle puts a return type in, any other comments, and a docstring)
     stub_body_regex = lazy_compile_regex(
