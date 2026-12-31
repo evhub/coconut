@@ -1,6 +1,6 @@
 import sys
 import asyncio
-from typing import get_type_hints
+from typing import Any, get_type_hints
 
 from .util import assert_raises, assert_needs_package, hidden_modules
 
@@ -284,8 +284,8 @@ def copyclosure_nonlocal_test() -> bool:
             n += 1
             return n
         return f, => n
-    count, get_n = counter(5)
-    assert (count(), count(), get_n()) == (6, 7, 5) and counter(1)[0]() == 2 and count() == 8
+    add_one, get_n = counter(5)
+    assert (add_one(), add_one(), get_n()) == (6, 7, 5) and counter(1)[0]() == 2 and add_one() == 8
 
     # (where each function has its own state)
     in_loop = []
@@ -361,13 +361,14 @@ def copyclosure_nonlocal_test() -> bool:
             nonlocal n
             n += k
             return n
-    copyclosure def HasCopied.count_dotted(self):
+    untyped_class: Any = HasCopied  # (since type checkers don't know about the method that's added)
+    copyclosure def untyped_class.count_dotted(self):
         nonlocal n
         n += 1
         return n
     has_copied = HasCopied()
     assert (has_copied.count_method(), has_copied.count_method(2), has_copied.add_method(5), has_copied.add_method(5)) == (1, 3, 5, 10)
-    assert (has_copied.count_dotted(), HasCopied().count_dotted()) == (1, 2)
+    assert (untyped_class.count_dotted(has_copied), untyped_class().count_dotted()) == (1, 2)
     copyclosure def in_except():
         try:
             pass
