@@ -351,8 +351,16 @@ def find_missing_cases(engine, paths):
 
 def format_missing_cases(found, path):
     """Describe a result of find_missing_cases, given what to call the file."""
-    edits = ["(to add before line {line})\n{text}".format(**edit) if edit["column"] == 1 else "(to add at the end of line {line}){text}\n".format(**edit) for edit in found["edits"]]
-    return format_place(path, found.get("cell"), found["line"], found["column"]) + ": {message} ".format(**found) + "".join(edits)
+    edits, imports = [], []
+    for edit in found["edits"]:
+        if edit["column"] == 1:
+            edits.append("(to add before line {line})\n{text}".format(**edit))
+        elif edit["text"].startswith("\n"):
+            edits.append("(to add at the end of line {line}){text}\n".format(**edit))
+        else:
+            # (with commas and spaces for where it goes between the names that are already there)
+            imports.append("(where {name} has to be added to the import on line {line})\n".format(name=edit["text"].strip(", \t\n"), line=edit["line"]))
+    return format_place(path, found.get("cell"), found["line"], found["column"]) + ": {message} ".format(**found) + "".join(edits + imports)
 
 
 def loc_to_json(engine, loc):

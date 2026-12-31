@@ -963,6 +963,14 @@ def area(shape: Shape) -> float:
     expected = "area.coco:4:5: missing case Rect(width, height) (to add before line 9)\n" + code
     from coconut.lsp.cli import main
     from coconut.lsp.mcp import McpServer
+    # (including what has to be imported for them)
+    imports = "from shapes import (\n    Shape,\n    Circle,\n    Poly,\n)\n"
+    write_files(tmp_path, {"uses.coco": imports + "def area(shape: Shape) -> int = match shape:\n    case Circle(_) = 1\n    case Poly(*_) = 0\n"})
+    assert main(["missing-cases", "uses.coco"]) == 0
+    case = "    case Rect(width, height) = (raise)(NotImplementedError())\n"
+    out = capsys.readouterr().out
+    assert out == "uses.coco:6:1: missing case Rect(width, height) (to add before line 9)\n" + case + "(where Rect has to be added to the import on line 4)\n", out
+    os.remove(str(tmp_path / "uses.coco"))
     assert main(["missing-cases", "."]) == 0
     assert capsys.readouterr().out == os.path.join(".", expected)
     assert main(["missing-cases", "area.coco", "--json"]) == 0
