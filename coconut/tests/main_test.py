@@ -6575,8 +6575,11 @@ for i in range(20):
             write_files("mixed", {"a.coco": "x = 1"})
             with open(os.path.join(package_dir, "mixed", "__init__.py"), "w"):
                 pass
-            stdout, stderr, retcode = call_output(["coconut", os.path.join(package_dir, "mixed"), "--strict"], color=False)
-            assert retcode == 0 and "missing __init__" not in "".join(stdout + stderr), (stdout, stderr)
+            #  (and neither is one in a folder of tests for pytest)
+            write_files("tests", {"test_a.coco": "x = 1", "b_test.coco": "x = 1"})
+            for directory in ("mixed", "tests"):
+                stdout, stderr, retcode = call_output(["coconut", os.path.join(package_dir, directory), "--strict"], color=False)
+                assert retcode == 0 and "missing __init__" not in "".join(stdout + stderr), (stdout, stderr)
         finally:
             shutil.rmtree(package_dir)
 
@@ -7662,6 +7665,19 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
                 call(["coconut", pyright_coco, "--pyright-threads", "2"], assert_output="extraneous --pyright-threads", assert_output_only_at_end=False)
             finally:
                 shutil.rmtree(pyright_dir)
+
+        def test_pyright_src_layout(self):
+            # a project's tests can import the package in its src folder without it being installed, as when running Pyright in the project
+            with using_temp_files({
+                "pyproject.toml": "[tool.coconut]\ntarget = '3.10'\n",
+                "src/shapes/__init__.py": "",
+                "src/shapes/area.py": "def area(w: int, h: int) -> int:\n    return w * h\n",
+                "tests/helpers/__init__.py": "z: int = 1\n",
+                "tests/test_area.coco": "from shapes.area import area\nfrom tests.helpers import z\ny: str = area(z, 2)\n",
+            }) as temp_dir:
+                stdout, stderr, retcode = call_output(["coconut", os.path.join(temp_dir, "tests"), "--pyright"], color=False)
+                output = "".join(stdout + stderr)
+                assert retcode == 1 and re.findall(r"(\w+\.coco:[0-9]+): error:", output) == ["test_area.coco:3"], output
 
         def test_pyright_threads(self):
             from coconut.command.command import Command
@@ -9664,7 +9680,14 @@ assert not imported, imported
                     assert "mixed_pkg/sub/b.coco\", line 2\n" in output, output
                     assert "SyntaxError: found undefined name 'missing'" in output, output
                     # (where a Python test file that imports Coconut code gets an error from is shown in terms of the source too)
-                    assert "\nmixed_pkg/a.coco:1: in <module>\n    from .sub.b import id_\n" in output, output
+                    #  (without how it was imported)
+                    assert "\nmixed_pkg/a.coco:1: in <module>\n    from .sub.b import id_\nE  " in output and "importlib" not in output, output
+
+                # Coconut's own functions aren't in tracebacks, so it's the function that called one that's shown in full
+                write("sub/b.coco", "def id_(x) = (raise)(ValueError(x))\n")
+                output = run_pytest(1).replace(os.sep, "/")
+                assert "\nx = 4\n\n>   def id_(x) = (raise)(ValueError(x))\nE   ValueError: 4\n\nmixed_pkg/sub/b.coco:1: ValueError\n" in output, output
+                assert "__coconut__" not in output, output
 
         def test_pytest_plugin_fixtures(self):
             # conftest.py (which can use Coconut modules, compiled in-place like any others) and fixtures that can't be found
@@ -9702,6 +9725,24 @@ assert not imported, imported
                 test_path = os.path.join(temp_dir if WINDOWS else os.path.realpath(temp_dir), "test_fix.coco")
                 assert lines[start:start + len(expected)] == [line.format(path=test_path) for line in expected], stdout
                 assert test_path + ":2" in lines, stdout
+
+                # errors importing the conftest.py are shown in terms of the source too
+                for code, expected in (
+                    ("import nope\ndef double(x) = x * 2\n", "fix_mod.coco:1: in <module>\n    import nope\nE   ModuleNotFoundError: No module named 'nope'\n"),
+                    ("x = (1\n", "conftest.py:2: in <module>\n    from fix_mod import double\nE     File \"{path}\", line 1\n".format(
+                        path=os.path.join(os.path.dirname(test_path), "fix_mod.coco"),
+                    )),
+                ):
+                    with univ_open(os.path.join(temp_dir, "fix_mod.coco"), "w") as opened:
+                        opened.write(code)
+                    _, stderr, retcode = call_output(
+                        [sys.executable, "-m", "pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider"],
+                        color=False,
+                        cwd=temp_dir,
+                        env=dict(os.environ, PYTHONPATH=os.pathsep.join([temp_dir] + os.environ.get("PYTHONPATH", "").split(os.pathsep))),
+                    )
+                    output = stderr.replace("\r\n", "\n")
+                    assert retcode == 4 and "ImportError while loading conftest" in output and expected in output, output
 
     if LSP:
         def test_lsp(self):
@@ -10014,6 +10055,25 @@ assert not imported, imported
             warning, = compile_dirs("other_src")
             assert "other.py, which was compiled from other.coco, which doesn't exist" in warning, warning
 
+    def test_watch_starts_jobs_first(self):
+        # a process that's forked while another thread is starting the type checker could keep the main thread waiting for that forever
+        with using_temp_files({"watched/a.coco": "x = 1\n", "check_jobs.py": """
+import multiprocessing
+import coconut.command.watch
+from coconut.command import Command
+class Observer(coconut.command.watch.Observer, object):
+    def start(self):
+        print("processes: " + str(len(multiprocessing.active_children())))
+        super(Observer, self).start()
+        raise KeyboardInterrupt
+coconut.command.watch.Observer = Observer
+if __name__ == "__main__":
+    Command().cmd(["watched", "--watch", "--jobs", "2"])
+"""}) as temp_dir:
+            stdout, stderr, retcode = call_output([sys.executable, "check_jobs.py"], cwd=temp_dir, color=False)
+            started, = re.findall(r"processes: ([0-9]+)", "".join(stdout))
+            assert int(started) >= 1, (stdout, stderr)
+
     def test_watch(self):
         watch_dir = tempfile.mkdtemp()
         src_dir = os.path.join(watch_dir, "src")
@@ -10128,7 +10188,7 @@ assert not imported, imported
             for type_checker_args, flag in ((["--pyright"], "--pyright"), (["--mypy"], "--mypy"), (["--mypy", "--strict"], "--mypy")):
                 call_coconut(
                     [src, "--no-write"] + type_checker_args,
-                    assert_output="cannot compile with --no-write when using " + flag,
+                    assert_output=("cannot compile with --no-write when using " + flag, "coconut.lsp check <files or dirs> " + flag),
                     assert_output_only_at_end=False,
                     check_errors=False,
                     check_type_errors=False,
@@ -11091,6 +11151,21 @@ except SyntaxError as err:
             ], (stdout, stderr)
             assert "unrecognized arguments: --not-an-arg" in stderr, stderr
             assert "expected" not in stderr, stderr
+
+    if PY35:
+        def test_import_hook_target(self):
+            # what coconut -c imports is only compiled to be run by this Python, unless there's a --target, even though its own code isn't
+            with using_temp_files({"uses_await.coco": "async def f(x) = await x\nresult = '<success>'\n"}) as temp_dir:
+                import_args = ["-c", "import uses_await; print(uses_await.result)"]
+                call(["coconut"] + import_args, assert_output=True, cwd=temp_dir)
+                call(
+                    ["coconut", "--target", "universal"] + import_args,
+                    assert_output="await requires a specific target",
+                    assert_output_only_at_end=False,
+                    check_errors=False,
+                    expect_retcode=1,
+                    cwd=temp_dir,
+                )
 
     def test_import_hook_python_modules(self):
         # the Python modules and data files in a package have to work when its Coconut modules are compiled to __coconut_cache__

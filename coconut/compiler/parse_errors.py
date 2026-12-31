@@ -4144,9 +4144,11 @@ def statement_in_expression_message(original, word_start, word):
         arg_start = word_end + len(space_after)
         arg_end = expression_end(original, arg_start)
         arg = original[arg_start:arg_end]
+        if word == "raise" and re.search(r"(?<![\w.])from\b", arg, re.U):
+            return (message + " (use '(raise)(<exception>, <cause>)' instead)", False)
         message += " (use '(" + word + ")(...)', which " + ("raises" if word == "raise" else "asserts") + " its argument, instead)"
-        # (not for 'raise ... from ...' or 'assert cond, msg', whose arguments don't fit '(raise)(exc, from_exc)' as is)
-        if word == "raise" and re.search(r"(?<![\w.])from\b", arg, re.U) or original.startswith(",", arg_end):
+        # (not for 'assert cond, msg', whose arguments don't fit '(assert)(cond, msg)' as is)
+        if original.startswith(",", arg_end):
             return (message, False)
         return (message, False, (original[word_start:arg_end], "(" + word + ")(" + arg + ")"))
     if re.search(r"(?<![\w.])(?:else|or|and)[ \t]*\Z", before_word, re.U):
@@ -5134,6 +5136,15 @@ def foreign_pattern_message(original, endpoint):
             )
         field_match = re.search(r"(?<![\w.])([^\W\d][\w.]*)\((?:[^()]*,)?[ \t\x0c]*([^\W\d]\w*)[ \t]*\Z", text[:comparison_match.start()], re.U)
         if op == "==" and field_match and field_match.group(1) not in hard_keywords:
+            #  (where a '=' followed by a name would match anything instead of checking for equality)
+            value_name = re.match(r"[ \t]*(?!(?:None|True|False)\b)([^\W\d]\w*)(?![\w.(\[" + strwrapper + r"])", text[comparison_match.end():], re.U)
+            if value_name:
+                return (
+                    "to check that a field is equal to a variable, use '= ==' instead of '==' (as in '"
+                    + field_match.group(1) + "(" + field_match.group(2) + "= ==" + value_name.group(1) + ")')",
+                    op_loc,
+                    ("==", "= =="),
+                )
             return ("use '=' instead of '==' to match a field by name (as in '" + field_match.group(1) + "(" + field_match.group(2) + "=1)')", op_loc, ("==", "="))
         name_before = re.search(r"(?:\A|[^\w.])([^\W\d]\w*)[ \t]*\Z", text[:comparison_match.start()], re.U)
         value_after = re.match(r"[ \t]*(-?[\w.]+)[ \t)\],]*\Z", text[comparison_match.end():], re.U)
@@ -6755,6 +6766,18 @@ def other_mistake_message(original, endpoint):
     found = re.match(r"raise[ \t]+(from)\b", code)
     if found and endpoint <= code_start + found.end():
         return ("expected an exception between 'raise' and 'from'", code_start + found.start(1))
+    found = re.match(r"from\b[ \t]*", stripped_after)
+    if found and stripped_before.endswith(")"):
+        args_start = opening_bracket(original, len(stripped_before) - 1)
+        if args_start is not None and re.search(r"\([ \t]*raise[ \t]*\)[ \t]*\Z", original[:args_start]):
+            cause_start = after_loc + found.end()
+            cause = original[cause_start:expression_end(original, cause_start)]
+            args = original[args_start + 1:len(stripped_before) - 1]
+            is_simple = cause.strip() and args.strip() and not re.search(r",[ \t]*\Z", args)
+            return (
+                "'(raise)' takes what caused the exception as its second argument, rather than after a 'from' (as in '(raise)(<exception>, <cause>)')",
+                after_loc,
+            ) + ((((original[len(stripped_before) - 1:cause_start] + cause), ", " + cause + ")"),) if is_simple else ())
     if re.match(r"del\b", code) and open_index is None:
         if has_space_before and re.search(r"[\w)\]]\Z", stripped_before, re.U) and re.match(r"(?!(?:" + "|".join(hard_keywords) + r")\b)[^\W\d]", stripped_after, re.U):
             return ("expected ',' between what to delete", len(stripped_before))

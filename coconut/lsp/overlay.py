@@ -135,11 +135,27 @@ def imported_modules(text):
         yield m.group(1), names
 
 
-def resolve_module(module, from_path, roots):
+def import_dirs(path, roots):
+    """The directories in the workspace that the file at path can import from, other than its own: the workspace's folders, and the folder
+    of the project that the file is in, each with any src folder in it."""
+    # (not at the top, since the server has to be able to say why Coconut couldn't be imported)
+    from coconut.project_config import find_project_import_dirs
+    dirs = []
+    for root in roots:
+        root = os.path.abspath(root)
+        src_dir = os.path.join(root, "src")
+        in_root = [found for found in find_project_import_dirs(path) if found.startswith(root.rstrip(os.sep) + os.sep)]
+        for found in [root] + ([src_dir] if os.path.isdir(src_dir) else []) + in_root:
+            if found not in dirs:
+                dirs.append(found)
+    return dirs
+
+
+def resolve_module(module, from_path, dirs):
     """Find the source file (.coco or .py) for an import like '.mod' or 'pkg.mod' from from_path.
 
     Returns a path or None. Only searches the importing file's directory (for relative or
-    script-local imports) and the workspace roots."""
+    script-local imports) and the given directories (see import_dirs)."""
     dots = len(module) - len(module.lstrip("."))
     parts = [p for p in module.lstrip(".").split(".") if p]
     if dots:
@@ -148,7 +164,7 @@ def resolve_module(module, from_path, roots):
             base = os.path.dirname(base)
         bases = [base]
     else:
-        bases = [os.path.dirname(os.path.abspath(from_path))] + list(roots)
+        bases = [os.path.dirname(os.path.abspath(from_path))] + list(dirs)
     for base in bases:
         target = os.path.join(base, *parts) if parts else base
         for ext in COCONUT_EXTENSIONS + (".py",):
@@ -209,6 +225,13 @@ class Overlay(object):
     def script_path(self, doc_path, roots):
         return self.mirror_path(doc_path, roots)
 
+    def import_dirs(self, path, roots):
+        """Get (the directories in the mirror, the directories that those are for) that the file at path can import from in its own
+        workspace folder (see import_dirs)."""
+        root = self.root_for(path, roots)
+        dirs = import_dirs(path, [root])
+        return [os.path.normpath(os.path.join(self.mirror_root(root), os.path.relpath(directory, root))) for directory in dirs], dirs
+
     def to_real(self, path):
         """Map a path in the mirror back to (real_path, from_coconut); (path, False) if not mirrored.
 
@@ -236,12 +259,13 @@ class Overlay(object):
             dirs = {os.path.dirname(os.path.abspath(doc_path))}
             while queue and len(seen) < MAX_MODULES:
                 path, text, depth = queue.pop(0)
+                bases = import_dirs(path, roots)
                 for module, names in imported_modules(text):
                     candidates = [module] + [
                         (module + "." if module.strip(".") else module) + n for n in names if re.match(r"^\w+$", n)
                     ]
                     for cand in candidates:
-                        target = resolve_module(cand, path, roots)
+                        target = resolve_module(cand, path, bases)
                         if target is None or target in seen or os.path.abspath(target) == os.path.abspath(doc_path):
                             continue
                         seen.add(target)

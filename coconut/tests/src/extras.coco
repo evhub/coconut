@@ -2402,6 +2402,9 @@ bb = 6\x20
     unpickled = pickle.loads(pickle.dumps(err))
     assert summarize_all(unpickled) == summarize_all(err) and unpickled.__notes__ == err.__notes__
     assert get_error("x = lambda: 1\n").other_errors == ()
+    # (these commas would be a --strict error too if they weren't already an error)
+    err = get_error("xs = [1] |> reduce$(def (acc, x) => acc + x, ?, 0)\n")
+    assert err.bare_message.startswith("statement lambdas include any commas after them") and err.other_errors == (), summarize_all(err)
 
     # a syntax error matters more than the errors before it, and there's nothing to say about what comes after it
     assert summarize_all(get_error("x = lambda: 1\ny = 1 +* 2\nz = lambda: 3\n")) == [
@@ -3061,6 +3064,11 @@ def test_other_language_errors() -> bool:
         ("def match final f(x) = x", "'match' goes before 'def' (as in 'match def final f(...)') (line 1)", ("def match", "match def")),
         ("x = 1\nprint f(x)", "expected '(' after 'print'", None),
         ("match x:\n    case Point(x, y==2): pass", "use '=' instead of '==' to match a field by name (as in 'Point(y=1)') (line 2)", ("==", "=")),
+        ("match x:\n    case Point(x, y==None): pass", "use '=' instead of '==' to match a field by name (as in 'Point(y=1)') (line 2)", ("==", "=")),
+        # (a '=' would match anything there)
+        ("match x:\n    case Point(y==z, **_): pass", "to check that a field is equal to a variable, use '= ==' instead of '==' (as in 'Point(y= ==z)') (line 2)", ("==", "= ==")),
+        ("def f(x, err) = x ?? (raise)(ValueError(x)) from err", "'(raise)' takes what caused the exception as its second argument, rather than after a 'from' (as in '(raise)(<exception>, <cause>)')", (") from err", ", err)")),
+        ("x = y ?? raise ValueError() from err", "'raise' starts a statement, so it can't go inside an expression (use '(raise)(<exception>, <cause>)' instead)", None),
         ("def f(x, y==1) = x", "use '=' instead of '==' for a parameter's default value (or, to check a parameter, use a guard, as in 'def f(n if n == 0)') (line 1)", ("==", "=")),
         ("case def f:\n    case(x) == x", "use '=' instead of '==' after a 'case def' case's patterns ('case(<patterns>) = <result>') (line 2)", ("==", "=")),
         ("xs.map { x => x + 1 }", "the arguments of a call go in parentheses rather than '{...}' (as in 'xs.map(...)') (line 1)", None),
@@ -15443,6 +15451,10 @@ def test_typecheck_messages() -> bool:
             'No overload variant of "next" matches argument type "flatten[int]"  [call-overload]',
             'No overload variant of "next" matches argument type "flatten[int]" (it\'s iterable, but it isn\'t an iterator, so use next(iter(...)) instead)  [call-overload]',
         ),
+        (
+            'No overload variant of "next" matches argument types\n"Sequence[int]", "None"  [call-overload]',
+            'No overload variant of "next" matches argument types\n"Sequence[int]", "None" (it\'s iterable, but it isn\'t an iterator, so use next(iter(...)) instead)  [call-overload]',
+        ),
         # (but not of the Iterator[T] that isn't the type of something that isn't iterable, or whose items have another type)
         (
             'Type "Literal[5]" is not assignable to return type "Iterator[int]"\n  "Literal[5]" is incompatible with protocol "Iterator[int]"\n    "__next__" is not present\n    "__iter__" is not present',
@@ -17435,6 +17447,13 @@ def f(first_arg, x):
     long_case = "case def rebuild:\n    case(example, ()) = example\n    case(example, xs if len(xs) > 1 and all(isinstance(x, int) for x in xs) and is_sorted_list(xs)) = rebuild(example, ())\n"
     assert format_code(long_case) == "case def rebuild:\n    case(example, ()) = example\n    case(\n        example,\n        xs,\n        if len(xs) > 1 and all(isinstance(x, int) for x in xs) and is_sorted_list(xs)\n    ) = rebuild(example, ())\n"
     assert_raises(=> format_code(long_call, line_length=0), CoconutException)
+    # (once one of the lines of names in an import is too long, every name in it gets its own line)
+    assert (
+        format_code("from a import (  # c\n    x, y as z,\n    # d\n    first_name, second_name, third_name,\n    w, v  # e\n)\n", line_length=40)
+        == "from a import (  # c\n    x,\n    y as z,\n    # d\n    first_name,\n    second_name,\n    third_name,\n    w,\n    v,  # e\n)\n"
+    )
+    for kept in ("from a import (\n    x, y,\n    z, w\n)\n", "from a import (b,\n    c)\n", "f(\n    x, y,\n    first_name,\n    second_name,\n    third_name_of_them,\n)\n"):
+        assert format_code(kept, line_length=40) == kept, format_code(kept, line_length=40)
     # (a guard goes on its own line, after the last parameter's trailing comma, if the parameters are on theirs)
     for code, formatted in [
         ("case def f:\n    case(\n        m,\n        g if m\n    ) = m\n    case(m, g if g) = g\n", "case def f:\n    case(\n        m,\n        g,\n        if m\n    ) = m\n    case(m, g if g) = g\n"),

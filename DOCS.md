@@ -453,7 +453,7 @@ If the `--strict` (`-s` for short) flag is enabled, Coconut will perform additio
 - errors instead of warnings for the warnings that [Python's own compiler gives](#compatible-python-versions) (e.g. for `x is 1`; unless they have a `# NOQA` or `# noqa` comment),
 - warning on `import *` (which keeps Coconut from finding undefined names; unless it has a `# NOQA` or `# noqa` comment),
 - warning on semicolons at the ends of lines,
-- warning on missing `__init__.coco` files when compiling in `--package` mode,
+- warning on missing `__init__.coco` files when compiling in `--package` mode (other than in folders of tests for `pytest`),
 - throwing errors on various style problems (see list below).
 
 The issues which will cause `--strict` to throw an error are below. Coconut also warns about the ones that are mistakes, or that there's always a better way to write, without `--strict`, but not about the ones that are just style conventions:
@@ -2853,7 +2853,7 @@ Since `(raise)` and `(assert)` are functions, they let you raise an exception or
 ```coconut
 port = config.port ?? (raise)(ConfigError("no port set"))
 ```
-raises `ConfigError` if `config.port` is `None`, and since type checkers know that `(raise)` never returns, they see `port` as an `int`, not an `int | None`.
+raises `ConfigError` if `config.port` is `None` (and `(raise)(ConfigError("no port set"), err)` does the same as `raise ConfigError("no port set") from err`), and since type checkers know that `(raise)` never returns, they see `port` as an `int`, not an `int | None`.
 
 Though no operator function is available for `await`, an equivalent syntax is available for [pipes](#pipes) in the form of `awaitable |> await`.
 
@@ -6665,7 +6665,7 @@ Whichever target you use, type checkers check your code as the newest Python ver
 
 ##### Pyright Integration
 
-Simply pass `--pyright` to `coconut` to automatically run Pyright on all compiled code. Pyright errors are reported with the file name and line number of the original Coconut source (along with the offending line of Coconut code) rather than the compiled Python. To adjust Pyright options, rather than pass them at the command-line, add your settings to the file `~/.coconut_pyrightconfig.json` (automatically generated the first time `coconut --pyright` is run). As with MyPy, the root of the package each compiled file is in (or its directory, if it isn't in a package) is added to Pyright's import search path, so packages can import their own modules. Since Pyright doesn't support Python 2, `--pyright` is skipped (with a warning) when compiling for a Python 2 target.
+Simply pass `--pyright` to `coconut` to automatically run Pyright on all compiled code. Pyright errors are reported with the file name and line number of the original Coconut source (along with the offending line of Coconut code) rather than the compiled Python. To adjust Pyright options, rather than pass them at the command-line, add your settings to the file `~/.coconut_pyrightconfig.json` (automatically generated the first time `coconut --pyright` is run). As with MyPy, the root of the package each compiled file is in (or its directory, if it isn't in a package) is added to Pyright's import search path, so packages can import their own modules, and so are the project folder that it's in (the one with the `pyproject.toml`) and any `src` folder in that, so a project's tests can import its package even if it isn't installed. Since Pyright doesn't support Python 2, `--pyright` is skipped (with a warning) when compiling for a Python 2 target.
 
 Coconut remembers what Pyright said about each file (in `~/.coconut_pyright_cache`), so that running `coconut --pyright` again only checks the files whose errors could be different now, which are the ones that have changed and the ones that import something that has (other than in its comments), directly or not, including any stub files and installed packages (or every file, if Pyright itself or its configuration has changed). The errors in the rest of the files are still shown. To have Pyright check every file anyway, pass `--force`, or pass `--no-cache` to also not use or save any results. Some Pyright options that change where it looks for imports (`extends`, `executionEnvironments`, `stubPath`, `typeshedPath`, `venv`, and `venvPath`) turn this off, so that every file is always checked.
 
@@ -6797,7 +6797,7 @@ Other than replacing deprecated and discouraged syntax and writing nested calls 
   ```
   Only lines that are a whole statement, or that are inside brackets and have no unclosed brackets, are split. The [errors](#matcherror) for a pattern show it as if it were on one line, along with what's on the same lines as it.
 
-When the parameters of a definition are already on lines of their own (rather than on the same line as either bracket), each one gets its own line and a trailing comma too, however long those lines are. The formatter doesn't otherwise wrap or join lines (and it can't split lines that have no brackets or operators to split them at), and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
+When the parameters of a definition are already on lines of their own (rather than on the same line as either bracket), each one gets its own line and a trailing comma too, however long those lines are. Likewise, if any of the lines that the names in an `import` are on is too long, each name gets its own line. The formatter doesn't otherwise wrap or join lines (and it can't split lines that have no brackets or operators to split them at), and it leaves the contents of strings, comments (after the space after the `#`), and [passthroughs](#code-passthrough) alone. Since whitespace can matter in Coconut, before writing anything, the formatter checks that the formatted code compiles to the same Python as the original (with the same strings and comments). If changing the spacing of a line would change what the code does, it leaves that line as it was and warns about it. Files that don't compile can't be formatted.
 
 The formatter also replaces deprecated syntax that has a direct replacement: `f{}` becomes `fs{}`, `...=x` becomes `x=`, equality patterns like `=x` become `==x`, `<=` and `:` for [type parameter](#type-parameter-syntax) bounds become `<:` (`:` stays for constraints), `case x:` blocks with `match` clauses become `match x:` blocks with `case` clauses, the cases of [`match` expressions](#match-expressions) [written with `:`](#old-match-expression-syntax-deprecated) become `case <pattern> = <result>` (and their `else`, a final `case _ = <result>`), and [`case data`](#case-data-deprecated) blocks become [`union`](#union)s (with `data` rather than `case` before each variant, and the other statements in a `with:` block at the end, keeping comments and decorators with what they're on). 
 
@@ -7086,7 +7086,7 @@ Once that's committed (on its own, so that `git` can tell that it's the same fil
 
 Some things to keep in mind:
 - **Where to compile to.** Compile next to the source, as above, rather than to another directory, which would only get the Coconut files and not the Python ones that they import. While you're working, `coconut src --watch` keeps the compiled files up to date, and anyone who checks out the project has to run `coconut src` (or `pip install -e .`, which also does) before running it.
-- **Type checking.** `coconut src --pyright` and `coconut src --mypy` only check the Coconut files. To check the Python files too, including how they use the Coconut ones, run `pyright` or `mypy` as you did before, after compiling.
+- **Type checking.** `coconut src --pyright` and `coconut src --mypy` only check the Coconut files. To check the Python files too, including how they use the Coconut ones, run `pyright` or `mypy` as you did before, after compiling. To check tests that are in Coconut without compiling them to files, use `python -m coconut.lsp check src tests --pyright` (or `--mypy`).
 - **Warnings.** Most of what Coconut warns about in Python code is worth fixing, but the code works the same if you don't. `from functools import reduce` and `from itertools import count`, for example, import what's already [built in](#built-ins), so you can remove them. (Coconut's versions of the `itertools` functions start over each time they're iterated over, so to use `next` on one, call `iter` on it first, as in `ids = iter(count())`.)
 - **What's different.** Python code means the same thing in Coconut, except that:
   - Coconut's `map`, `zip`, `filter`, `reversed`, and `enumerate` objects [start over each time that they're iterated over](#enhanced-built-ins), and can be used in some places where Python's raise an error, such as in `len`;
@@ -7503,7 +7503,7 @@ If Coconut can't write to the directory that the source is in (e.g. since it's i
 
 Processes that `multiprocessing` starts, with any start method, also use automatic compilation (with the same compilation options) if the process that starts them does.
 
-Automatic compilation is always available in the Coconut interpreter or when using [`coconut-run`](#coconut-scripts). When using auto compilation through the Coconut interpreter, any compilation options passed in will also be used for auto compilation. Additionally, the interpreter always allows importing from the current working directory, letting you easily compile and play around with a `.coco` file simply by running the Coconut interpreter and importing it.
+Automatic compilation is always available in the Coconut interpreter or when using [`coconut-run`](#coconut-scripts). When using auto compilation through the Coconut interpreter, any compilation options passed in will also be used for auto compilation (so without a `--target`, it's `--target sys` there too). Additionally, the interpreter always allows importing from the current working directory, letting you easily compile and play around with a `.coco` file simply by running the Coconut interpreter and importing it.
 
 If using the Coconut interpreter, a `reload` built-in is always provided to easily reload (and thus recompile) imported modules.
 

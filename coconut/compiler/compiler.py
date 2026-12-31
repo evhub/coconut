@@ -4831,6 +4831,9 @@ class Compiler(Grammar, CompilerSettings):
         errs = {}
         for err in [style_err] + found:
             errs.setdefault((err.kwargs["ln"], 0) if err.location is None else err.location[:2], err)
+        # (both of these are about the same commas)
+        if raised_err.bare_message.startswith("statement lambdas include any commas"):
+            errs = {loc: err for loc, err in errs.items() if loc[0] != raised_err.line or not err.bare_message.startswith("found statement lambda in ")}
         return raised_err.set_other_errors(errs[loc] for loc in sorted(errs) if errs[loc] is not raised_err)
 
     # whether to look for more syntax errors after the first one

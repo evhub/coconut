@@ -287,7 +287,7 @@ pyright_not_an_iterator_regex = re.compile(
 )
 mypy_not_an_iterator_regexes = (
     re.compile(iterable_type + r'(?:,\s+variable\s+has\s+type|[,;]\s+expected)\s+"Iterator\[(?P<item>[^"]*)\](?:\s+\|\s+None)?"\)?'),
-    re.compile(r'^No\s+overload\s+variant\s+of\s+"next"\s+matches\s+argument\s+type\s+' + iterable_type),
+    re.compile(r'^No\s+overload\s+variant\s+of\s+"next"\s+matches\s+argument\s+types?\s+' + iterable_type + r'(?:,\s+"[^"]*")?'),
 )
 iterator_type_hint = ' (it\'s iterable, but it isn\'t an iterator, so write "{coconut_item}$[]" instead of "Iterator[{item}]", or use iter(...) to get an iterator)'
 iterator_next_hint = " (it's iterable, but it isn't an iterator, so use next(iter(...)) instead)"

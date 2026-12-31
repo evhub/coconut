@@ -963,6 +963,14 @@ def area(shape: Shape) -> float:
     expected = "area.coco:4:5: missing case Rect(width, height) (to add before line 9)\n" + code
     from coconut.lsp.cli import main
     from coconut.lsp.mcp import McpServer
+    # (including what has to be imported for them)
+    imports = "from shapes import (\n    Shape,\n    Circle,\n    Poly,\n)\n"
+    write_files(tmp_path, {"uses.coco": imports + "def area(shape: Shape) -> int = match shape:\n    case Circle(_) = 1\n    case Poly(*_) = 0\n"})
+    assert main(["missing-cases", "uses.coco"]) == 0
+    case = "    case Rect(width, height) = (raise)(NotImplementedError())\n"
+    out = capsys.readouterr().out
+    assert out == "uses.coco:6:1: missing case Rect(width, height) (to add before line 9)\n" + case + "(where Rect has to be added to the import on line 4)\n", out
+    os.remove(str(tmp_path / "uses.coco"))
     assert main(["missing-cases", "."]) == 0
     assert capsys.readouterr().out == os.path.join(".", expected)
     assert main(["missing-cases", "area.coco", "--json"]) == 0
@@ -3295,6 +3303,77 @@ def test_cli_check_project_environment(tmp_path, checker):
     assert code == 1 and ":2:10: error:" in out and "could not be resolved" not in out and "Cannot find" not in out, out + err
 
 
+def test_cli_check_shares_pyright(tmp_path, monkeypatch, capsys):
+    # checking several files only starts Pyright once, finds what checking each one by itself does, and leaves nothing running
+    pytest.importorskip("pyright")
+    from coconut.lsp import cli, pyright_server
+    (tmp_path / "shapes.coco").write_text("data Point(x: int, y: int)\nbad: str = Point(1, 2).x\n")
+    (tmp_path / "uses.coco").write_text("from shapes import Point\nother: str = Point(1, 2).y\n")
+    (tmp_path / "fine.coco").write_text("from shapes import Point\nfine: int = Point(1, 2).y\n")
+    started = []
+
+    class CountedServer(pyright_server.PyrightServer):
+        def __init__(self, *args):
+            super().__init__(*args)
+            started.append(self)
+
+    monkeypatch.setattr(pyright_server, "PyrightServer", CountedServer)
+    monkeypatch.chdir(tmp_path)
+
+    def get_errors(*paths):
+        assert cli.main(["check", "--pyright"] + list(paths)) in (0, 1)
+        return sorted(line for line in capsys.readouterr().out.splitlines() if ": error: " in line)
+
+    apart = get_errors("shapes.coco") + get_errors("uses.coco") + get_errors("fine.coco")
+    assert len(apart) == 2 and not started, apart
+    assert get_errors("shapes.coco", "uses.coco", "fine.coco") == apart
+    assert len(started) == 1 and started[0].proc.poll() is not None
+
+
+@pytest.mark.parametrize("target", ["3.8", "3.14", "sys"])
+@pytest.mark.parametrize("checker", ["pyright", "mypy"])
+def test_cli_check_forward_references(tmp_path, checker, target):
+    # annotations can refer to what's defined later, and errors in them are still where they are in the source
+    pytest.importorskip(checker)
+    path = tmp_path / "forward.coco"
+    path.write_text("""union Tree:
+    data Leaf(value: int)
+    data Node(left: Tree, right: Tree?)
+
+class Engine:
+    def load(self, tree: Tree, other: list[Engin]) -> Engine = self
+    def other(self) -> Later[] = ()
+
+class Later
+x: str = Engine().load(Leaf(1), []).other()
+""")
+    code, out, err = run_cli("check", str(path), "--" + checker, "--target", target)
+    errors = [line for line in out.splitlines() if ": error: " in line]
+    assert code == 1 and len(errors) == 2, out + err
+    assert ':6:44: error: ' in errors[0] and '"Engin" is not defined' in errors[0] and ":10:10: error: " in errors[1], out + err
+
+
+@pytest.mark.parametrize("checker", ["pyright", "mypy"])
+def test_cli_check_src_layout(tmp_path, checker):
+    # a package in a project's src folder can be imported from anywhere in the project, even if it's not installed or compiled, and even
+    #  if the project is in a folder of the workspace
+    pytest.importorskip(checker)
+    files = {
+        "pyproject.toml": "[tool.coconut]\ntarget = '3.10'\n",
+        "src/shapes/__init__.coco": "",
+        "src/shapes/area.coco": "def area(w: int, h: int) -> int = w * h\n",
+        "src/shapes/use.coco": "from shapes.area import area\nx: str = area(1, 2)\n",
+        "tests/test_area.coco": "from shapes.area import area\ny: str = area(1, 2)\n",
+    }
+    for folder, package in (("", "shapes"), ("nested", "nested_shapes")):
+        write_files(tmp_path / folder, {path.replace("shapes", package): contents.replace("shapes", package) for path, contents in files.items()})
+    paths = ["src/shapes/use.coco", "tests/test_area.coco", "nested/src/nested_shapes/use.coco", "nested/tests/test_area.coco"]
+    code, out, err = run_cli("check", "--" + checker, *paths, cwd=str(tmp_path))
+    errors = [line for line in out.replace(os.sep, "/").splitlines() if ": error: " in line]
+    assert code == 1 and [error.split(":")[:3] for error in errors] == [[path, "2", "10"] for path in paths], out + err
+    assert not list(tmp_path.glob("**/*.py")), out
+
+
 def test_workspace_modules_never_run(tmp_path):
     # the server's compile worker runs in the server's working directory (often the workspace), and the
     #  type checkers in the mirror of the workspace, so none of them can import from there instead of
@@ -4443,7 +4522,7 @@ def test_mcp_unknown(mcp):
 
 def run_cli(*args, **kwargs):
     proc = subprocess.run(SERVER_CMD + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          universal_newlines=True, timeout=240, env=kwargs.get("env"))
+                          universal_newlines=True, timeout=240, env=kwargs.get("env"), cwd=kwargs.get("cwd"))
     return proc.returncode, proc.stdout, proc.stderr
 
 
