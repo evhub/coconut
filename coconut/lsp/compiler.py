@@ -470,6 +470,8 @@ def _err_to_diagnostic(err, source_lines, severity):
         fix = _suggestion_fix(suggestion, source_lines, diag["range"])
         if fix is not None:
             data["fix"] = fix
+            if getattr(err, "is_guess", False):
+                data["guess"] = True
     if data:
         diag["data"] = data
     return diag

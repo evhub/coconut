@@ -527,6 +527,35 @@ def enclosing_header(original, loc):
     return None
 
 
+# the name of the function that a line starts to define
+def_header_name_re = lazy_regex(
+    r"(?:(?:async|match|addpattern|copyclosure|recursive|yield|case)[ \t]+)*def[ \t]+([^\W\d]\w*)[ \t]*[(\[:]",
+    re.U,
+)
+
+
+def block_starts(original, loc):
+    """Get (start index, line) for the line that loc is in, and then for each of the lines whose blocks it's in, innermost first."""
+    line_start, line_end = line_bounds(original, loc)
+    header = line_start, original[line_start:line_end]
+    while header is not None:
+        yield header
+        header = enclosing_header(original, header[0])
+
+
+def other_function_of(original, bind_loc, loc):
+    """Get the name of the function whose body binds what's at bind_loc, if loc isn't in it, otherwise None."""
+    # (not that of one that has it as a parameter, since unrelated functions often have parameters with the same names)
+    for start, line in block_starts(original, bind_loc):
+        stripped = strip_line(line)
+        if re.match(r"(?:match[ \t]+)?(?:class|data|union)\b", stripped):
+            return None
+        header_match = def_header_name_re.match(stripped)
+        if header_match:
+            return None if start + len(line) > bind_loc or any(start == other_start for other_start, _ in block_starts(original, loc)) else header_match.group(1)
+    return None
+
+
 # the header of a data type, as in 'data Point(x: int, y: int):', with the data type's name
 data_header_re = lazy_regex(r"(?:match[ \t]+)?data[ \t]+([^\W\d]\w*)[ \t]*(?:\[[^\]]*\][ \t]*)?\(", re.U)
 # the header of a method, as in 'def norm(self) =', with its first parameter

@@ -124,6 +124,7 @@ from coconut.constants import (
     often_unimported_names,
     other_language_annotations,
     other_language_constants,
+    other_language_keywords,
     other_language_function_advice,
     other_language_functions,
     other_language_generic_types,
@@ -233,7 +234,7 @@ from coconut.terminal import (
 from coconut.compiler.match_iterators import (
     share_iterators,
 )
-from coconut.compiler.error_recovery import SourceRepairer, get_fix_finders
+from coconut.compiler.error_recovery import SourceRepairer, Fix, FixFinder, get_fix_finders, closest_names, closest_keywords
 from coconut.compiler.nested_calls import (
     Loop,
     split_nested_calls,
@@ -328,7 +329,10 @@ from coconut.compiler.parse_errors import (
     previous_lines,
     why_no_colon_in_op,
     line_bounds,
+    operand_keywords,
+    indent_chars,
     enclosing_header,
+    other_function_of,
     enclosing_where,
     indentation_of,
     strip_line,
@@ -1387,6 +1391,8 @@ class Compiler(Grammar, CompilerSettings):
         self.missing_defs = defaultdict(list)
         self.explained_mistakes = set()
         self.undefined_name_locs = set()
+        # the names that undefined ones look like misspellings of, which are then used, so it doesn't matter if nothing else does
+        self.meant_names_found = set()
         # the names that where blocks bind (see other_where_with)
         self.where_names = set()
         # the names of the imports that got a warning about being shadowed
@@ -3077,12 +3083,13 @@ class Compiler(Grammar, CompilerSettings):
             self.err_lines_cache = (original, lines, starts)
         return self.err_lines_cache[1:]
 
-    def make_err(self, errtype, message, original, loc=0, ln=None, extra=None, reformat=True, endpoint=None, include_causes=False, use_startpoint=False, suggestion=None, keeps_meaning=False, **kwargs):
+    def make_err(self, errtype, message, original, loc=0, ln=None, extra=None, reformat=True, endpoint=None, include_causes=False, use_startpoint=False, suggestion=None, keeps_meaning=False, is_guess=False, **kwargs):
         """Generate an error of the specified type.
 
         suggestion, if given, is (old, new), a replacement of the text old at or near the error with new that fixes it
         (offered by editors as a quick fix), or a function that gets that (or None) for the source that the error is about.
-        keeps_meaning is for when making it can't change what the code does, so that the formatter makes it."""
+        keeps_meaning is for when making it can't change what the code does, so that the formatter makes it, and is_guess
+        for when it's only what was probably meant, so that editors don't make it along with all the others at once."""
         logger.log_loc("raw_loc", original, loc)
         logger.log_loc("raw_endpoint", original, endpoint)
         raw_loc = loc
@@ -3270,6 +3277,7 @@ class Compiler(Grammar, CompilerSettings):
         if suggestion is not None and suggestion[0] and suggestion[0] != suggestion[1]:
             err.suggestion = tuple(suggestion)
             err.keeps_meaning = keeps_meaning
+            err.is_guess = is_guess
         err.is_unexplained = is_unexplained
         if is_parse_err and highest_parse_loc is not None:
             err.at_end = "\n" not in original[max(raw_loc, highest_parse_loc):].rstrip()
@@ -4257,7 +4265,7 @@ class Compiler(Grammar, CompilerSettings):
             string_annotation_names = deleted_names = None
             in_init_file = self.is_init_file if self.filename is None else os.path.splitext(self.filename)[0] == "__init__"
             for name, info in self.name_info.items():
-                if info["imported"] and not info["referenced"] and name not in exported_names and not (name.startswith("__") and name.endswith("__")):
+                if info["imported"] and not info["referenced"] and name not in exported_names and name not in self.meant_names_found and not (name.startswith("__") and name.endswith("__")):
                     # (that something else was defined with the same name before the import got used was already warned about)
                     if name in self.shadowed_import_names:
                         continue
@@ -11263,6 +11271,8 @@ if TYPE_CHECKING:
     quotable_regex = lazy_compile_regex(r"[^" + strwrapper + unwrapper + r"\n\f]+\Z", re.U)
     computed_value_regex = lazy_compile_regex(r"[^\n]*?(?:[-+*/%<>]|[=!]=|\b(?:in|is|not)\b|[fF][rR]?" + strwrapper + r")", re.U)
 
+    first_word_then_value_regex = lazy_compile_regex(r"([^\W\d]\w*)[ \t]+(?:[\w(\[{" + strwrapper + r"]|-\w)", re.U)
+
     def check_unreturned_value(self, original, loc, end):
         """Check for a statement at loc, up to end, that just computes something, as in 'x + 1', at the end of a function that doesn't
         return it, as in 'def f(x): x + 1', where, in many other languages, the function would. Returns an error to return if there
@@ -11270,6 +11280,12 @@ if TYPE_CHECKING:
         if not self.computed_value_regex.match(original, loc):
             return None
         source = self.comment_ref_regex.sub("", original[loc:end if end != -1 else len(original)]).rstrip()
+        # (check_undefined_name says what's wrong with what's probably a misspelled keyword, as in 'retrun x + 1')
+        first_match = self.first_word_then_value_regex.match(source)
+        if first_match and closest_keywords(first_match.group(1)) and not (
+            first_match.group(1) in self.name_info and self.name_info[first_match.group(1)]["assigned"]
+        ):
+            return None
         names = computed_value_names(self.str_ref_regex.sub("''", source).replace("\n", " ").replace("\f", " "))
         if names is None:
             return None
@@ -25858,10 +25874,57 @@ else:
                 + " the name '{name}', use 'except E as {name}:')"
             ).format(name=name)
             suggestion = (except_match.group(1) + name, " as " + name)
+        is_guess = False
+        # what another language calls a keyword, as in 'delete x', or a misspelling, as in 'retrun x'
+        if (
+            message == generic_message
+            and not self.is_explained_name(name, scope)
+            and not self.has_noqa_comment(original, loc)
+            and not (self.interpreter_has_more_input and self.may_get_defined_later(scope, expr_setnames_context))
+        ):
+            meant_kwd = other_language_keywords.get(name) if original.startswith(name, loc) and re.search(r"(?:\A|[:;])[ \t]*\Z", before.lstrip(indent_chars)) else None
+            if meant_kwd is not None and re.match(r"[ \t]+[^\W\d][\w.]*[ \t]*(?:,|\n|#|" + closeindent + r"|\Z)", original[loc + len(name):], re.U):
+                meant = [meant_kwd]
+            else:
+                meant = self.meant_names(original, loc, name, scope, expr_setnames_context)
+                is_guess = True
+            if 0 < len(meant) <= 2:
+                message = "found undefined name '{name}' (did you mean {meant}?)".format(
+                    name=name,
+                    meant=" or ".join("'" + other + "'" for other in meant),
+                )
+                suggestion = (name, meant[0]) if len(meant) == 1 else None
+                self.meant_names_found.update(meant)
+                # (then what's after it isn't undefined, but what it's supposed to import)
+                if meant == ["import"]:
+                    self.explained_names.append((scope, set(re.findall(r"\w+", original[loc + len(name):line_bounds(original, loc)[1]], re.U))))
+            else:
+                # a ',' instead of the '.' after a module, as in 'os,path'
+                module_match = re.search(r"(?<![\w.])([^\W\d]\w*),\Z", before, re.U) if original.startswith(name, loc) else None
+                # a comparison instead of a keyword argument, as in 'f(key==1)'
+                keyword_match = re.match(r"==(?![= \t])", original[loc + len(name):]) if original.startswith(name, loc) and re.search(r"[(,][ \t]*\Z", before) else None
+                open_index = unclosed_bracket(original, loc) if keyword_match else None
+                # a variable of another function
+                other_local = self.other_local_name(original, loc, name)
+                if module_match and re.search(r"(?<![\w.])import[ \t]+(?:[^\n]*[ \t,])?" + module_match.group(1) + r"[ \t]*(?:[,\n;#]|\Z)", original) and not re.search(
+                    r"(?<![\w.])from[ \t][^\n]*[ \t]import[ \t][^\n]*\b" + module_match.group(1) + r"\b", original,
+                ):
+                    module = module_match.group(1)
+                    message = "found undefined name '{name}' (did you mean '{module}.{name}' instead of '{module},{name}'?)".format(name=name, module=module)
+                    suggestion = (module + "," + name, module + "." + name)
+                elif open_index is not None and original[open_index] == "(" and re.search(r"[\w)\]$]\Z", original[:open_index], re.U):
+                    message = "found undefined name '{name}' ('==' compares, so to pass a keyword argument named '{name}', use '{name}=...')".format(name=name)
+                    suggestion = (name + keyword_match.group(0), name + "=")
+                elif other_local is not None:
+                    ln, func_name = other_local
+                    message = "found undefined name '{name}' (the '{name}' on line {ln} is a variable of the function '{func}', so only what's in there can use it)".format(
+                        name=name, ln=ln, func=func_name,
+                    )
         # a comment from another language, as in 'x = 1  // comment', which divides by 'comment'
         if suggestion is None and re.search(r"[ \t]//[ \t]*\Z", before):
             message = "found undefined name '{name}' ('//' is floor division; to start a comment, use '#')".format(name=name)
             suggestion = ("//", "#")
+            is_guess = False
         # a name that only the pattern of a matches test binds, as in 'a if x matches P(a) else b', which is more likely to be
         #  what was meant than anything above
         if self.is_matches_var(name, scope):
@@ -25907,8 +25970,87 @@ else:
             noqa_able=True,
             endpoint=False if misread_loc is not None else loc + len(name) if original.startswith(name, loc) else False,
             suggestion=suggestion,
+            is_guess=is_guess,
             keeps_meaning=name in deprecated_builtin_aliases and suggestion == (name, deprecated_builtin_replacements[name]),
         )
+
+    # where an undefined name is right next to another value, so that it's called with that or that's called with it, which is what a
+    #  misspelled keyword usually ends up as
+    next_to_value_regex = lazy_compile_regex(r"[ \t]+(?!(?:" + "|".join(operand_keywords + ("then", "where")) + r")\b)(?:\w|" + re.escape(strwrapper) + r"|[(\[{]|[-+*]+\w)", re.U)
+    after_value_regex = lazy_compile_regex(r"(?<![\w.])(?!(?:" + "|".join(operand_keywords + ("return", "yield", "raise", "then", "where", "case")) + r")[ \t]+\Z)[\w.]*[\w)\]}" + re.escape(unwrapper) + r"][ \t]+\Z", re.U)
+
+    def meant_names(self, original, loc, name, scope, expr_setnames_context):
+        """Get the names, built-ins, and keywords that the given undefined name, at loc, could be a misspelling of, if any, or more than
+        one if there's no telling which."""
+        if not original.startswith(name, loc):
+            return []
+        line_start, line_end = line_bounds(original, loc)
+        before, after = original[line_start:loc].lstrip(indent_chars + " \t"), original[loc + len(name):line_end]
+        starts_stmt = not before or before.rstrip().endswith((":", ";", "="))
+        is_whole_stmt = starts_stmt and not strip_comment(after).strip(indent_chars + " \t;")
+        # (what's right next to another value is usually a keyword)
+        if starts_stmt:
+            is_next_to_value = self.next_to_value_regex.match(after) is not None
+        else:
+            is_next_to_value = self.next_to_value_regex.match(after) is not None and re.match(r"[ \t]+[-+*]", after) is None or self.after_value_regex.search(before) is not None
+        kwd, is_allowed = self.meant_keyword(original, loc, name)
+        if kwd is not None and is_allowed and (is_next_to_value or is_whole_stmt):
+            return [kwd]
+
+        name_sets = []
+        while expr_setnames_context is not None:
+            name_sets.append(expr_setnames_context["new_names"])
+            expr_setnames_context = expr_setnames_context["parent"]
+        var_scope = scope
+        while var_scope is not None:
+            # (a function can't see the names in the body of the class that it's in)
+            if var_scope["all_vars"] is not None and (var_scope is scope or not var_scope.get("is_class")):
+                name_sets.append(set(other for other in var_scope["all_vars"] if self.other_where_with(original, loc, other, var_scope) is None))
+            var_scope = var_scope["parent"]
+        if self.interpreter_names is not None:
+            name_sets.append(set(other for other in self.interpreter_names if self.is_interpreter_name(other)))
+        is_called = (
+            re.match(r"[$(]|[ \t]*`", after) is not None
+            or re.search(r"(?:>|\.\.|`)[ \t]*\Z", before) is not None
+            or is_next_to_value and self.after_value_regex.search(before) is None
+        )
+        return closest_names(name, name_sets, is_called, is_type=is_annotation(original, loc)) or ([] if kwd is None else [kwd])
+
+    def other_local_name(self, original, loc, name):
+        """If the given name, which is undefined at loc, is only ever a variable of one function, and loc isn't in it, get (the line that
+        first binds it, the name of that function), otherwise None."""
+        original, loc = outer_text(original, loc)
+        bind_locs = sorted(self.name_info[name]["stmt_assigned"])
+        func_names = set(other_function_of(original, bind_loc, loc) for bind_loc in bind_locs)
+        if len(func_names) != 1 or None in func_names:
+            return None
+        return self.adjust(lineno(bind_locs[0], original)), func_names.pop()
+
+    def meant_keyword(self, original, loc, name):
+        """Get (the keyword that the given undefined name, at loc, could be a misspelling of, whether that's allowed where it is), where
+        the keyword is None if putting any that's similar there wouldn't give something that can be parsed."""
+        kwds = closest_keywords(name)
+        # (which are values, so they can be wherever a name can)
+        if not kwds or kwds[0] in ("None", "True", "False"):
+            return (kwds[0] if kwds else None), True
+        location = None if isinstance(original, InnerText) else self.make_err(CoconutSyntaxError, None, original, loc).location
+        finder = None if location is None else FixFinder(SourceRepairer(self.original_lines), *location[:2])
+        if finder is None or finder.before is None or not finder.text.startswith(name, finder.stop_loc):
+            return None, False
+        kept_state = list(self.operators), list(self.operator_repl_table)
+        for kwd in kwds:
+            code = finder.get_code(Fix(None, finder.stop_loc, finder.stop_loc + len(name), kwd, None))
+            try:
+                with self.inner_environment(ln=1), self.disable_checks(), logger.collect_warnings(), isolated_packrat_cache():
+                    is_valid = does_parse(self.raw_file_parser, self.pre(code), inner=True)
+            except CoconutException:
+                is_valid = False
+            finally:
+                self.operators, self.operator_repl_table = kept_state
+            if is_valid:
+                is_allowed = not (kwd in ("return", "yield", "await", "nonlocal") and not finder.in_function or kwd in ("break", "continue") and not finder.in_loop)
+                return kwd, is_allowed
+        return None, False
 
     def previous_def_line(self, original, loc, name):
         """Get (start index, line) for the last line before loc that starts with a 'def' of name, or None."""

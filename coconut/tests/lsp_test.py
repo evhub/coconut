@@ -1163,6 +1163,8 @@ def test_suggested_fix_code_actions(client, project):
         ("left_section_fix.coco", "xs = [1]\nys = map((1 +), xs)\n", "xs = [1]\nys = map((1 + .), xs)\n"),
         ("kwarg_comma_fix.coco", "x = 1\nprint(x sep=\", \")\n", "x = 1\nprint(x, sep=\", \")\n"),
         ("else_colon_fix.coco", "def f(n):\n    if n:\n        return 1\n    else\n        return 2\n", "def f(n):\n    if n:\n        return 1\n    else:\n        return 2\n"),
+        ("misspelled_fix.coco", "def f(first) = frist + 1\n", "def f(first) = first + 1\n"),
+        ("module_comma_fix.coco", "import sys\nprint(sys,path)\n", "import sys\nprint(sys.path)\n"),
     ):
         uri = client.open(os.path.join(project, name), text)
         diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]
@@ -1182,6 +1184,12 @@ def test_suggested_fix_code_actions(client, project):
     })
     assert [a["kind"] for a in actions] == ["source.fixAll"], actions
     assert apply_edits(text, actions[0]["edit"]["changes"][uri]) == "xs = [1]\nys = xs |> map$(str) |> list\ns = fs{}\n"
+    # (but not what's only a guess, such as for a name that isn't completely typed yet)
+    uri = client.open(os.path.join(project, "fix_all_guess.coco"), "def f(first) = firs\n")
+    assert any(d.get("data", {}).get("guess") for d in client.diagnostics(uri))
+    assert client.request("textDocument/codeAction", {
+        "textDocument": td(uri), "range": rng(0, 0, 0, 0), "context": {"diagnostics": [], "only": ["source.fixAll"]},
+    }) == []
     # (and on lines with characters that take two UTF-16 code units)
     text = 'xs = ["\U0001F600"]\nys = ["\U0001F600"] |> map(str) |> list\n'
     uri = client.open(os.path.join(project, "fix_emoji.coco"), text)

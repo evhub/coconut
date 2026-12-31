@@ -749,6 +749,15 @@ other_language_constants = {
     "Nothing": "None",
 }
 
+# what other languages call keywords, when they start a statement with a name after them, as in 'delete x', and the keywords to use instead
+other_language_keywords = {
+    "delete": "del",
+    "throw": "raise",
+    "include": "import",
+    "require": "import",
+    "using": "import",
+}
+
 # functions from other languages, and what to use instead, when they're used as functions
 other_language_functions = {
     "typeof": "type",
