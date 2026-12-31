@@ -2369,6 +2369,7 @@ class Compiler(Grammar, CompilerSettings):
     def style_err(self, message, original, loc, raise_err_func=None, first_in=None, **kwargs):
         """In strict mode, raise a CoconutStyleError (or, if given raise_err_func, get what to return from it), or, if they're
         being collected, collect it and return None, which means to carry on, as after a warning."""
+        kwargs.setdefault("extra", self.turn_off("strict") + " to dismiss")
         if not self.raises_style_errs:
             self.syntax_warning(message, original, loc, errtype=CoconutStyleError, first_in=first_in, **kwargs)
         elif raise_err_func is None:
@@ -2385,7 +2386,7 @@ class Compiler(Grammar, CompilerSettings):
     def strict_warn(self, *args, **kwargs):
         internal_assert("extra" not in kwargs, "cannot pass extra=... to strict_warn")
         if self.strict:
-            self.syntax_warning(*args, extra="remove --strict to dismiss", **kwargs)
+            self.syntax_warning(*args, extra=self.turn_off("strict") + " to dismiss", **kwargs)
 
     def syntax_warning(self, message, original, loc, errtype=CoconutSyntaxWarning, more_message=None, first_in=None, **kwargs):
         """Show a CoconutSyntaxWarning (or collect the CoconutStyleError; see style_err). Usage:
@@ -2467,8 +2468,8 @@ class Compiler(Grammar, CompilerSettings):
             msg += " (add '# NOQA' to suppress)"
         if self.strict:
             kwargs["extra"] = (
-                ("remove --pure to dismiss; " if pure_err else "")
-                + "remove --strict to downgrade to a warning"
+                (self.turn_off("pure") + " to dismiss; " if pure_err else "")
+                + self.turn_off("strict") + " to downgrade to a warning"
             )
             return self.style_err(msg, original, loc, raise_err_func=raise_err_func, **kwargs)
         else:
@@ -2494,7 +2495,7 @@ class Compiler(Grammar, CompilerSettings):
                 if self.has_noqa_comment(original, loc):
                     return
                 msg += " (add '# NOQA' to suppress)"
-            self.syntax_warning(msg, original, loc, extra="remove --pure to dismiss", **kwargs)
+            self.syntax_warning(msg, original, loc, extra=self.turn_off("pure") + " to dismiss", **kwargs)
 
     @contextmanager
     def complain_on_err(self):
@@ -9431,7 +9432,7 @@ if TYPE_CHECKING:
         suggestion = (text, fixed_text) if fixed_text is not None and original[loc:endpoint] == text else None
         kwargs = dict(ln=text_ln, reformat=False, endpoint=endpoint, suggestion=suggestion)
         if self.strict:
-            self.style_err(message, original, loc, extra="remove --strict to downgrade to a warning", **kwargs)
+            self.style_err(message, original, loc, extra=self.turn_off("strict") + " to downgrade to a warning", **kwargs)
         else:
             self.syntax_warning(message, original, loc, **kwargs)
 
@@ -25849,11 +25850,11 @@ else:
         if self.strict:
             if only_warn:
                 if not always_warn:
-                    kwargs["extra"] = "remove --strict to dismiss"
+                    kwargs["extra"] = self.turn_off("strict") + " to dismiss"
                 self.syntax_warning(message, original, loc, **kwargs)
             else:
                 if always_warn:
-                    kwargs["extra"] = "remove --strict to downgrade to a warning"
+                    kwargs["extra"] = self.turn_off("strict") + " to downgrade to a warning"
                 err = self.style_err(message, original, loc, raise_err_func=self.raise_or_wrap_error, **kwargs)
                 if err is not None:
                     return err

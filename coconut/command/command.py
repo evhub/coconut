@@ -177,7 +177,7 @@ from coconut.compiler_settings import (
     gethash,
 )
 from coconut.command.cli import arguments, cli_version
-from coconut.project_config import find_project_config_file, find_project_import_dirs, load_project_config
+from coconut.project_config import find_project_config_file, find_project_import_dirs, load_project_config, project_config_turn_off
 
 # matches the location at the start of a MyPy error line (path.py:line: or path.py:line:col:)
 #  (where the path can start with a drive on Windows)
@@ -437,19 +437,23 @@ class Command(object):
 
     def apply_project_config(self, args):
         """Apply the [tool.coconut] configuration in the pyproject.toml that applies to args.source.
-        Explicit command-line arguments take precedence, and boolean options can only turn things on."""
+        Explicit command-line arguments take precedence, and boolean options can only turn things on.
+        Returns the how_to_turn_off for the options that this turned on (see CompilerSettings.setup)."""
+        how_to_turn_off = {}
         config_file = find_project_config_file(args.source)
         if config_file is None:
-            return
+            return how_to_turn_off
         config = load_project_config(config_file)
         if not config:
-            return
+            return how_to_turn_off
         logger.log("Using [tool.coconut] configuration from", config_file + ":", config)
         if args.target is None and "target" in config:
             args.target = config["target"]
         for key in ("strict", "pure", "no_tco", "no_wrap_types", "use_mypy_types"):
-            if config.get(key):
+            if config.get(key) and not getattr(args, key):
                 setattr(args, key, True)
+                how_to_turn_off[key] = project_config_turn_off(key)
+        return how_to_turn_off
 
     def execute_args(self, args, interact=True, original_args=None):
         """Handle command-line arguments."""
@@ -609,8 +613,7 @@ class Command(object):
                 args.source = find_module_source(args.module, [os.getcwd()] + [path or os.getcwd() for path in sys.path[1:]])
 
             # apply the project's [tool.coconut] configuration, if any
-            if args.source is not None:
-                self.apply_project_config(args)
+            how_to_turn_off = self.apply_project_config(args) if args.source is not None else {}
 
             # process general compiler args
             if args.no_infer_variance:
@@ -634,6 +637,7 @@ class Command(object):
                 no_wrap=args.no_wrap_types,
                 pure=args.pure,
                 use_mypy_types=args.use_mypy_types or args.no_infer_variance or args.mypy is not None,
+                how_to_turn_off=how_to_turn_off,
             )
             if not self.using_jobs:
                 self.warm_up(
@@ -1320,7 +1324,7 @@ class Command(object):
                     and not re.match(r"test_|.*_test\Z", os.path.splitext(os.path.basename(codepath))[0])
                 ):
                     self.dirs_missing_init |= {check_dir}
-                    logger.warn("missing __init__" + code_exts[0] + " in package", check_dir, extra="remove --strict to dismiss")
+                    logger.warn("missing __init__" + code_exts[0] + " in package", check_dir, extra=self.settings.turn_off("strict") + " to dismiss")
                 if not in_source_dir:
                     break
             parent_dir = os.path.dirname(check_dir)

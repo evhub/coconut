@@ -2515,12 +2515,13 @@ PURE_CODE = textwrap.dedent('''\
 
 def test_pure_setting(client, project):
     uri = client.open(os.path.join(project, "impure.coco"), PURE_CODE)
-    assert not any("--pure" in d["message"] for d in client.diagnostics(uri))
+    assert not any("'pure'" in d["message"] for d in client.diagnostics(uri))
     client.notify("workspace/didChangeConfiguration", {"settings": {"coconut": {"pure": True}}})
     diags = [d for d in client.diagnostics(uri) if "mutating method" in d["message"]]
     assert len(diags) == 1 and diags[0]["range"]["start"]["line"] == 2, diags
+    assert "(turn off 'pure' in your editor's settings to dismiss)" in diags[0]["message"], diags
     client.notify("workspace/didChangeConfiguration", {"settings": {"coconut": {"pure": False}}})
-    assert not any("--pure" in d["message"] for d in client.diagnostics(uri))
+    assert not any("'pure'" in d["message"] for d in client.diagnostics(uri))
 
 
 def test_coconut_lsp_flags_set_defaults(project):
@@ -2534,7 +2535,7 @@ def test_coconut_lsp_flags_set_defaults(project):
         assert len(reassigned) == 1 and reassigned[0]["code"] == "CoconutStyleError", diags
         # only a warning, even with --strict, since whether a method mutates anything is only a guess from its name
         mutating = [d for d in diags if "mutating method" in d["message"]]
-        assert len(mutating) == 1 and mutating[0]["severity"] == 2, diags
+        assert len(mutating) == 1 and mutating[0]["severity"] == 2 and "(remove --pure to dismiss)" in mutating[0]["message"], diags
         # and so are all of the errors that --strict would give, wherever they are
         assert [d["severity"] for d in diags] == [2] * 4, diags
         old_lambda, = [d for d in diags if "Python-style lambda" in d["message"]]
@@ -2558,7 +2559,7 @@ def test_project_config(tmp_path):
     try:
         uri = c.open(str(impure), PURE_CODE)
         diags = [d for d in c.diagnostics(uri) if "mutating method" in d["message"]]
-        assert len(diags) == 1, diags
+        assert len(diags) == 1 and "(remove 'pure' from [tool.coconut] in pyproject.toml to dismiss)" in diags[0]["message"], diags
         # (the editor's target takes precedence, also if it's the default, until it's cleared)
         (tmp_path / "pyproject.toml").write_text('[tool.coconut]\npure = true\ntarget = "2.7"\n')
         uri = c.open(str(tmp_path / "walrus.coco"), "if (n := 10) > 5:\n    print(n)\n")

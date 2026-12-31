@@ -11072,13 +11072,17 @@ if __name__ == "__main__":
             impure_file = os.path.join(src_dir, "impure.coco")
             with univ_open(impure_file, "w") as impure:
                 impure.write("x = 1\nx = 2\n")
-            call_coconut(
-                [impure_file, "--no-write"],
-                assert_output="disallowed reassignment",
-                assert_output_only_at_end=False,
-                check_errors=False,
-                expect_retcode=1,
-            )
+            # (what an error says to do about it depends on what turned it on)
+            in_config = "remove '{key}' from [tool.coconut] in pyproject.toml to ".format
+            for flags, pure_msg in (([], in_config(key="pure")), (["--pure"], "remove --pure to ")):
+                for expected in ("disallowed reassignment", "(" + pure_msg + "dismiss; " + in_config(key="strict") + "downgrade to a warning)"):
+                    call_coconut(
+                        [impure_file, "--no-write"] + flags,
+                        assert_output=expected,
+                        assert_output_only_at_end=False,
+                        check_errors=False,
+                        expect_retcode=1,
+                    )
             # line-length has to be a positive integer
             line_length_config = os.path.join(proj_dir, "line_length.toml")
             with univ_open(line_length_config, "w") as config_file:
