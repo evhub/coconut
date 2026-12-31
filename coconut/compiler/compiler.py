@@ -329,6 +329,8 @@ from coconut.compiler.parse_errors import (
     previous_lines,
     why_no_colon_in_op,
     line_bounds,
+    block_starts,
+    def_header_name_re,
     operand_keywords,
     indent_chars,
     enclosing_header,
@@ -4338,22 +4340,74 @@ class Compiler(Grammar, CompilerSettings):
         self.pipe_into_calls = []
         self.check_data_pattern_fields(original)
         self.check_slips(original)
-        # (later input to the interpreter can use what this input binds)
-        if not keep_state and self.interpreter_names is None:
-            self.check_misspelled_constants(original)
+        self.check_misspelled_constants(original)
+
+    # what can use names in ways that can't be seen from here
+    any_name_users = ("locals", "globals", "vars", "dir", "eval", "exec", "coconut_eval", "coconut_exec")
+    uses_any_name_regex = lazy_compile_regex(
+        any_name_pattern(*any_name_users) + r"|\b(?:(?:builtins|__builtin__|_coconut)\.(?:" + r"|".join(any_name_users) + r")|currentframe|_getframe|f_locals)\b",
+    )
+
+    def misspelled_constant(self, original, name):
+        """Get which constant the given name that a pattern binds was probably meant to be, once everything has been parsed, or None if
+        it's likely to be just a name, which it is if anything at all could use it."""
+        meant = meant_constant(name)
+        # (later input can use what this input binds)
+        if meant is None or self.class_names is None or self.interpreter_names is not None:
+            return None
+        info = self.name_info[name]
+        if (
+            info["referenced"]
+            or name in self.passthrough_names
+            or name in self.get_all_names(original)
+            or self.uses_any_name_regex.search(original)
+            or any(user in self.name_info and self.name_info[user]["referenced"] for user in self.any_name_users)
+        ):
+            return None
+        # (if it's anywhere else, such as in 'global none', 'f(none=1)', or 'self.none', then it could be meant to be a name)
+        name_locs = [name_match.start() for name_match in compile_regex(r"\b" + name + r"\b", re.U).finditer(original)]
+        if meant_constant(name, original) is None or not name_locs or any(loc not in info["pattern_assigned"] for loc in name_locs):
+            return None
+        # (one that isn't misspelled, as in 'case [null, 1]:', is more likely to be meant to be a name, so it can't be one that other
+        #  files could use either: a variable of a module or class, or a parameter)
+        if name in other_language_constants or name.lower() == meant.lower():
+            for loc in name_locs:
+                func_starts = [start for start, line in block_starts(original, loc) if def_header_name_re.match(strip_line(line))]
+                if not func_starts or func_starts[0] == line_bounds(original, loc)[0] and self.before_def_params_regex.search(original[func_starts[0]:unclosed_bracket(original, loc) or loc]):
+                    return None
+        return meant
+
+    # what comes before the parameters of a function that can be called with keyword arguments, unlike a case of a 'case def'
+    before_def_params_regex = lazy_compile_regex(r"\bdef[ \t]+[\w.]+[ \t]*(?:\[[^\n]*\][ \t]*)?\Z", re.U)
+
+    def when_constants_known(self, original, names, warn):
+        """Call warn with {name: the constant it was probably meant to be} for those of the given names that a pattern in original binds
+        that were probably meant to be constants. If any could be, that's only once everything has been parsed."""
+        names = [name for name in names if meant_constant(name) is not None]
+        if not names:
+            warn({})
+            return
+
+        def warn_once_known():
+            """Call warn."""
+            all_meant = {}
+            for name in names:
+                meant = self.misspelled_constant(outer_text(original, 0)[0], name)
+                if meant is not None:
+                    all_meant[name] = meant
+                    # (see check_misspelled_constants)
+                    self.explained_mistakes.add(name)
+            warn(all_meant)
+        self.root_scope(self.current_parsing_context("scope"))["callbacks"].append(warn_once_known)
 
     def check_misspelled_constants(self, original):
         """Warn about names that patterns bind that are never used and that were probably meant to be a constant, as in 'case Noen:',
         which matches anything, once everything has been parsed."""
         for name, info in self.name_info.items():
-            meant = meant_constant(name, original) if info["pattern_assigned"] and not info["referenced"] else None
-            if meant is None or name in self.explained_mistakes or name in self.get_all_names(original):
+            meant = self.misspelled_constant(original, name) if info["pattern_assigned"] and name not in self.explained_mistakes else None
+            if meant is None:
                 continue
-            # (if it's anywhere else, such as in 'global none', 'f(none=1)', or 'self.none', then it could be meant to be a name)
-            name_locs = [name_match.start() for name_match in compile_regex(r"\b" + name + r"\b", re.U).finditer(original)]
-            if any(loc not in info["pattern_assigned"] for loc in name_locs):
-                continue
-            for loc in name_locs:
+            for loc in sorted(info["pattern_assigned"]):
                 self.strict_err_or_warn(
                     "the name '{name}' in a pattern matches anything and gets assigned to it, and nothing uses it (did you mean '{meant}'?)".format(name=name, meant=meant),
                     original,
@@ -4389,13 +4443,31 @@ class Compiler(Grammar, CompilerSettings):
     percent_field_regex = lazy_compile_regex(r"%[-#0+]*\d*(?:\.\d+)?[sdrf](?![^\W\d_])", re.U)
     simple_value_regex = lazy_compile_regex(r"[^\W\d][\w.]*\Z", re.U)
 
-    def is_name_with_value(self, name):
-        """Whether the given name is one that this code (or the interpreter's earlier input) gives a value."""
+    # where the value that's before an 'in' probably is, or could be, just part of a string: a literal, or a name for a character or
+    #  part of a string
+    part_of_str_regex = lazy_compile_regex(
+        r"(?:" + unwrapper + r"|(?<!\w)(?:c|ch|chr|char|character|letter|digit|sub|substr|substring|part|prefix|suffix|needle|text|s))[ \t)]*(?:\bnot[ \t]+)?\Z",
+        re.U,
+    )
+
+    def is_bound_before(self, original, name, loc):
+        """Whether a statement before loc that's in the same function, or in something that it's in, gives the given name a value (or
+        the interpreter's earlier input does)."""
         info = self.name_info.get(name)
         return (
-            # (see is_shadowed_builtin)
-            info is not None and bool(info["assigned"] - info["referenced"])
+            info is not None and any(
+                bind_loc < loc and not self.in_separate_blocks(original, bind_loc, loc)
+                # (see is_shadowed_builtin)
+                for bind_loc in info["assigned"] - info["expr_assigned"] - info["referenced"]
+            )
             or self.interpreter_names is not None and name in self.interpreter_names
+        )
+
+    def is_used_after(self, original, name, loc):
+        """Whether anything after loc in the function that it's in uses the given name."""
+        return any(
+            use_loc > loc and not self.in_separate_blocks(original, loc, use_loc)
+            for use_loc in self.name_info[name]["referenced"]
         )
 
     def check_slips(self, original):
@@ -4414,6 +4486,8 @@ class Compiler(Grammar, CompilerSettings):
                 and find_top_level_assign(value) == -1
                 and len(split_top_level(value, ",")) == 1
                 and not re.search(r"\b" + name + r"\b", value, re.U)
+                # (nor, if it was meant to unpack something, would nothing use what it got from it)
+                and (value.strip() == attr or not self.is_used_after(original, attr, match.end()))
             ):
                 self.strict_err_or_warn(
                     "found '{name},{attr} = ...', which assigns to {name} itself (did you mean '{name}.{attr}' instead of '{name},{attr}'?)".format(name=name, attr=attr),
@@ -4426,6 +4500,12 @@ class Compiler(Grammar, CompilerSettings):
                 )
         for match in self.spaced_sign_regex.finditer(original) if "=-" in original or "=+" in original else ():
             name, found, op, value = match.groups()
+            # (which could only be meant as '-=' if there's something to subtract from)
+            if (
+                len(re.findall(r"(?<![\w.])" + re.escape(name) + r"\b", original, re.U)) < 2 if "." in name
+                else not self.is_bound_before(original, name, match.start(1))
+            ):
+                continue
             value = "..." if value.endswith(("(", "[")) else value.rstrip()
             self.strict_err_or_warn(
                 "found '{name} {found} {value}', which is '{name} = {op}{value}' (did you mean '{op}=' instead of '{found}'?)".format(name=name, found=found, op=op, value=value),
@@ -4438,6 +4518,9 @@ class Compiler(Grammar, CompilerSettings):
             )
         for match in self.double_sign_regex.finditer(original) if "++" in original or "--" in original else ():
             source, op, name = match.groups()
+            # (as with check_expr_stmt)
+            if self.expr_stmt_is_wanted(original, match.start(1), "expression"):
+                continue
             fixed = name + " " + op[0] + "= 1"
             self.strict_err_or_warn(
                 "found '{source}', which just applies unary '{sign}' twice and doesn't change {name} (did you mean '{fixed}'?)".format(source=source, sign=op[0], name=name, fixed=fixed),
@@ -4456,6 +4539,7 @@ class Compiler(Grammar, CompilerSettings):
                 len(text) > 1
                 and re.match(r"[\w.-]+\Z", text, re.U)
                 and list(text) != sorted(text)
+                and not self.part_of_str_regex.search(original[line_bounds(original, match.start())[0]:match.start()])
                 and not self.for_target_regex.search(original, line_bounds(original, match.start())[0], match.start())
             ):
                 source = self.reformat(match.group(1), ignore_errors=True)
@@ -4498,7 +4582,7 @@ class Compiler(Grammar, CompilerSettings):
                 fields
                 and "\\\\" not in text
                 and not re.search(r"[{}]", self.f_str_field_regex.sub("", text))
-                and all(map(self.is_name_with_value, fields))
+                and all(self.is_bound_before(original, field, loc) for field in fields)
             ):
                 source = self.reformat(original[loc:str_end], ignore_errors=True)
                 self.strict_err_or_warn(
@@ -4510,7 +4594,8 @@ class Compiler(Grammar, CompilerSettings):
                     suggestion=(source, "f" + source),
                     is_guess=True,
                 )
-        elif num_values == len(args) and "*" not in [arg[0] for arg in args]:
+        # (something that uses the arguments of an exception could format them itself)
+        elif num_values == len(args) and "*" not in [arg[0] for arg in args] and not re.search(r"\.[ \t]*args\b", original):
             text = text.replace("%%", "")
             if len(self.percent_field_regex.findall(text)) == len(args) == text.count("%"):
                 comma_loc = original.index(",", str_end)
@@ -19405,46 +19490,46 @@ def {builder_name}({params}):
         start, end = int(start), int(end)
         uses = matcher.get_pattern_name_uses([pattern])
         source = original[start:end].strip()
-        fixed = source
         source_names = re.findall(r"[^\W\d]\w*", source, re.U)
         bad_names.sort(key=lambda name: source_names.index(name) if name in source_names else len(source_names))
-        is_fixable = non_syntactic_newline not in source
-        is_guess = False
-        for name in bad_names:
-            num_uses = uses.get(name, 0)
-            # (as in 'x matches [Noen]')
-            meant = meant_constant(name, source) if num_uses <= 1 else None
-            if meant is not None:
-                is_guess = True
-                self.explained_mistakes.add(name)
-            new_name = meant or ("_" + name if num_uses > 1 else wildcard)
-            fixed, num_replaced = self.underscore_pattern_name(fixed, name, new_name)
-            # (other uses could be in f-strings)
-            is_fixable = is_fixable and num_replaced >= max(num_uses, 1) and (new_name == (meant or wildcard) or new_name not in source_names)
-            # (and a class or a dotted name is what it was before the pattern bound anything)
-            if num_replaced > num_uses and re.search(r"(?<![\w.])" + name + r"\s*[.(]", source, re.U):
-                is_fixable = False
         shown_names = ["'" + name + "'" for name in bad_names]
-        msg = "{names} {have} to start with '_', since names bound in a '{kind}' pattern can't be used outside of it{fix}".format(
+        msg = "{names} {have} to start with '_', since names bound in a '{kind}' pattern can't be used outside of it".format(
             names=shown_names[0] if len(shown_names) == 1 else ", ".join(shown_names[:-1]) + " and " + shown_names[-1],
             have="has" if len(shown_names) == 1 else "have",
             kind=kind,
-            fix=(" (did you mean '{fixed}'?)" if is_guess else " (use '{fixed}')").format(fixed=self.reformat(fixed, ignore_errors=True, for_display=True)) if is_fixable else "",
         )
         callbacks = self.root_scope(self.current_parsing_context("scope"))["callbacks"]
-        callbacks.append(partial(
-            self.warn_inner_pattern_names,
-            callbacks,
-            (inner_text_key(original), start, end, kind),
-            msg,
-            original,
-            start,
-            ln=self.outer_ln,
-            noqa_able=True,
-            endpoint=start + len(source),
-            suggestion=tuple(self.reformat(text, ignore_errors=True) for text in (source, fixed)) if is_fixable else None,
-            is_guess=is_guess and is_fixable,
-        ))
+        ln = self.outer_ln
+
+        def warn(all_meant):
+            """Add the warning to callbacks, where all_meant has which of the names are probably misspelled constants, as in
+            'x matches [Noen]' (see when_constants_known)."""
+            fixed = source
+            is_fixable = non_syntactic_newline not in source
+            for name in bad_names:
+                num_uses = uses.get(name, 0)
+                new_name = all_meant.get(name) or ("_" + name if num_uses > 1 else wildcard)
+                fixed, num_replaced = self.underscore_pattern_name(fixed, name, new_name)
+                # (other uses could be in f-strings)
+                is_fixable = is_fixable and num_replaced >= max(num_uses, 1) and (name in all_meant or new_name == wildcard or new_name not in source_names)
+                # (and a class or a dotted name is what it was before the pattern bound anything)
+                if num_replaced > num_uses and re.search(r"(?<![\w.])" + name + r"\s*[.(]", source, re.U):
+                    is_fixable = False
+            fix = (" (did you mean '{fixed}'?)" if all_meant else " (use '{fixed}')").format(fixed=self.reformat(fixed, ignore_errors=True, for_display=True)) if is_fixable else ""
+            callbacks.append(partial(
+                self.warn_inner_pattern_names,
+                callbacks,
+                (inner_text_key(original), start, end, kind),
+                msg + fix,
+                original,
+                start,
+                ln=ln,
+                noqa_able=True,
+                endpoint=start + len(source),
+                suggestion=tuple(self.reformat(text, ignore_errors=True) for text in (source, fixed)) if is_fixable else None,
+                is_guess=bool(all_meant) and is_fixable,
+            ))
+        self.when_constants_known(original, [name for name in bad_names if uses.get(name, 0) <= 1], warn)
 
     def warn_inner_pattern_names(self, callbacks, span, msg, *args, **kwargs):
         """Give the warning from check_inner_pattern_names for the pattern with the given span (see matches_pattern_spans) after everything
@@ -19501,22 +19586,24 @@ def {builder_name}({params}):
             if "var" in inner and inner[0] != wildcard:
                 msg = (
                     "'not {name}' never matches, since a bare name in a pattern matches anything;"
-                    " to check that the value isn't equal to {name}, use 'not =={name}', or to check that it isn't an instance of {name}, use 'not {name}()'{hint}"
-                ).format(name=inner[0], hint=self.meant_constant_hint(inner[0], "not "))
+                    " to check that the value isn't equal to {name}, use 'not =={name}', or to check that it isn't an instance of {name}, use 'not {name}()'"
+                ).format(name=inner[0])
+                self.warn_bare_name_pattern(msg, original, int(start), inner[0], "not", endpoint=int(end))
             else:
-                msg = "the pattern after this 'not' always matches, so the 'not' pattern never does"
-            self.strict_err_or_warn(msg, original, int(start), noqa_able=True, endpoint=int(end))
+                self.strict_err_or_warn("the pattern after this 'not' always matches, so the 'not' pattern never does", original, int(start), noqa_able=True, endpoint=int(end))
             return
         self.check_inner_pattern_names(matcher, original, start, pattern, end, names, "not")
 
-    def meant_constant_hint(self, name, before):
-        """Get what to add to a message about a pattern after before that's just the given name if that's probably a misspelled constant."""
-        meant = meant_constant(name)
-        if meant is None:
-            return ""
-        # (see check_misspelled_constants)
-        self.explained_mistakes.add(name)
-        return " (or did you mean '" + before + meant + "'?)"
+    def warn_bare_name_pattern(self, msg, original, loc, name, before, **kwargs):
+        """Give the given warning about a pattern after before that's just the given name, saying so if that's probably a misspelled
+        constant."""
+        ln = self.outer_ln
+
+        def warn(all_meant):
+            """Give the warning."""
+            hint = " (or did you mean '" + before + " " + all_meant[name] + "'?)" if name in all_meant else ""
+            self.strict_err_or_warn(msg + hint, original, loc, ln=ln, noqa_able=True, **kwargs)
+        self.when_constants_known(original, [name], warn)
 
     def matches_test_handle(self, original, loc, tokens):
         """Process <item> [not] matches <pattern> boolean pattern tests (#253).
@@ -19561,11 +19648,16 @@ def {builder_name}({params}):
             if "var" in pattern and pattern[0] != wildcard:
                 msg = (
                     "'{matches_kwd} {name}' is always {result}, since a bare name in a pattern matches anything (and assigns to it);"
-                    " to check for equality with {name}, use '{matches_kwd} =={name}', or to check that the value is an instance of {name}, use '{matches_kwd} {name}()'{hint}"
-                ).format(matches_kwd=matches_kwd, name=pattern[0], result=result, hint=self.meant_constant_hint(pattern[0], matches_kwd + " "))
+                    " to check for equality with {name}, use '{matches_kwd} =={name}', or to check that the value is an instance of {name}, use '{matches_kwd} {name}()'"
+                ).format(matches_kwd=matches_kwd, name=pattern[0], result=result)
+                self.warn_bare_name_pattern(msg, original, loc, pattern[0], matches_kwd)
             else:
-                msg = "'{matches_kwd}' pattern always matches, so the test is always {result}".format(matches_kwd=matches_kwd, result=result)
-            self.strict_err_or_warn(msg, original, loc, noqa_able=True)
+                self.strict_err_or_warn(
+                    "'{matches_kwd}' pattern always matches, so the test is always {result}".format(matches_kwd=matches_kwd, result=result),
+                    original,
+                    loc,
+                    noqa_able=True,
+                )
             inner_names = []
 
         # (what the function compiles to depends on the lambdas and comprehensions it's in; see loc_in_context)
@@ -20529,29 +20621,29 @@ if not TYPE_CHECKING:
                 # (that one gets a warning about the name, as in 'case int:')
                 if misread_type_message(original, pattern_loc, original[pattern_loc:pattern_endpoint].strip(), self.outer_data_type_fields) is not None:
                     break
-                name, = matches if "var" in matches else (wildcard,)
-                meant = meant_constant(name) if original.startswith(name, pattern_loc) else None
-                self.strict_err_or_warn(
-                    "irrefutable pattern makes the remaining {what} unreachable (Python makes this a syntax error){hint}".format(
-                        what="else" if is_last else "cases",
-                        hint="" if meant is None else "; the name '" + name + "' matches anything and gets assigned to it (did you mean '" + meant + "'?)",
-                    ),
+                name = matches[0] if "var" in matches else wildcard
+                self.when_constants_known(original, [name] if original.startswith(name, pattern_loc) else [], partial(
+                    self.warn_irrefutable_case,
                     original,
                     pattern_loc,
-                    noqa_able=True,
-                    endpoint=pattern_endpoint,
-                    suggestion=None if meant is None else (name, meant),
-                    is_guess=meant is not None,
-                )
-                # (see check_misspelled_constants)
-                if meant is not None:
-                    self.explained_mistakes.add(name)
+                    pattern_endpoint,
+                    "irrefutable pattern makes the remaining {what} unreachable (Python makes this a syntax error)".format(what="else" if is_last else "cases"),
+                    self.outer_ln,
+                ))
                 break
         self.check_covered_cases(
             original,
             [(case[0], [(case[1], ())], case[2] if len(case) == 4 else None) for case in cases[:num_reachable]],
             pattern_endpoints,
         )
+
+    def warn_irrefutable_case(self, original, loc, endpoint, msg, ln, all_meant):
+        """Give the given warning about the irrefutable pattern from loc to endpoint, where all_meant has what it was probably meant to
+        be if it's a misspelled constant (see when_constants_known)."""
+        suggestion = None
+        for suggestion in all_meant.items():
+            msg += "; the name '{}' matches anything and gets assigned to it (did you mean '{}'?)".format(*suggestion)
+        self.strict_err_or_warn(msg, original, loc, ln=ln, noqa_able=True, endpoint=endpoint, suggestion=suggestion, is_guess=suggestion is not None)
 
     def check_covered_cases(self, original, cases, pattern_endpoints=None, **kwargs):
         """Warn about cases that can never run since an earlier case matches everything that they do, where each case is (the

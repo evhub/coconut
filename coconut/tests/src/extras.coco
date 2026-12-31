@@ -3810,7 +3810,7 @@ def test_misspelled_constants() -> bool:
     for code, hint in (
         ("def f(x) = x matches Noen", "'matches Noen' is always True, since a bare name in a pattern matches anything"),
         ("def f(x) = x matches Noen", "(or did you mean 'matches None'?)"),
-        ("match not true in 1: pass", "(or did you mean 'not True'?)"),
+        ("match not Ture in 1: pass", "(or did you mean 'not True'?)"),
         ("def f(x) = x matches [Noen, 1]", "(did you mean '[None, 1]'?)"),
         ("def f(x) = x matches [none, a]", "(did you mean '[None, _]'?)"),
     ):
@@ -3832,9 +3832,31 @@ def test_misspelled_constants() -> bool:
         in_match("[Noen]").replace("[Noen]:", "[Noen]:  # NOQA"),
         "def f(xs):\n    x, none = xs\n    for y, null in xs: print(x, y)",
         "none = None\ntrue = 1",
+        # (or in ways that can't be seen, including by other files)
+        *(f"def f([none, 1]) = {any_use}" for any_use in ("locals()", "vars()", "dir()", "eval('none')", "exec('none')", "'{none}'.format(**locals())", "f'{locals()}'", "(=> locals())()", "sys._getframe()")),
+        "def f([Noen, 1]) = locals()",
+        "def f([Noen, 1]) = \\(Noen)",
+        "match [none, 1] = [1, 1]",
+        "class A:\n    match [null, 1] = [1, 1]",
+        "match def f(true, 1) = 1",
+        "def f(int(x), null, 1) = 1",
         *(in_match(f"[{name}, 1]") for name in ("Tue", "Nine", "one", "Non", "Nonce", "node", "tree", "Trie", "Trues", "Falls", "neon", "None_", "_none", "nones", "Tru", "x")),
     ):
         assert pattern_warnings(code) == [], (code, pattern_warnings(code))
+    # what's wrong with a pattern for some other reason still is if the name gets used, but isn't said to be a misspelling
+    for code, message in (
+        ("def f(x):\n    match x:\n        case Noen:\n            return {}\n        case _:\n            return 2", "irrefutable pattern makes the remaining cases unreachable (Python makes this a syntax error) (add '# NOQA' to suppress)"),
+        ("def f(x) =\n    match x:\n        case none = {}\n        case _ = 2", "irrefutable pattern makes the remaining cases unreachable (Python makes this a syntax error) (add '# NOQA' to suppress)"),
+        ("def f(x):\n    y = x matches [Noen, 1]\n    return {}", "'Noen' has to start with '_', since names bound in a 'matches' pattern can't be used outside of it (use '[_, 1]') (add '# NOQA' to suppress)"),
+        ("def f(x):\n    y = x matches Noen\n    return {}", "'matches Noen' is always True, since a bare name in a pattern matches anything (and assigns to it); to check for equality with Noen, use 'matches ==Noen', or to check that the value is an instance of Noen, use 'matches Noen()' (add '# NOQA' to suppress)"),
+        ("def f(x):\n    y = x matches not Noen\n    return {}", "'matches not Noen' is always False, since a bare name in a pattern matches anything (and assigns to it); to check for equality with Noen, use 'matches not ==Noen', or to check that the value is an instance of Noen, use 'matches not Noen()' (add '# NOQA' to suppress)"),
+    ):
+        for use in ("none" if "none" in code else "Noen", "f'{none}{Noen}'", "locals()", "g(none=1, Noen=2)"):
+            with collect_warnings() as collected:
+                parse(code.format(use) + "\n", "file")
+            assert not any("did you mean 'None'" in warning.bare_message or warning.is_guess and warning.suggestion[1] == "None" for warning in collected if "undefined" not in warning.bare_message), (code, use, collected)
+            # (or what uses it gets the warning instead)
+            assert message in [warning.bare_message for warning in collected] or any("stay inside of it" in warning.bare_message for warning in collected), (code, use, collected)
     # (which is an error with --strict)
     setup(target="sys", strict=True)
     assert_raises(=> parse(in_match("[Noen]") + "\n", "file"), CoconutStyleError, err_has="(did you mean 'None'?)")
@@ -3862,7 +3884,8 @@ def test_slips() -> bool:
         (in_method("self,x = x"), "found 'self,x = ...', which assigns to self itself (did you mean 'self.x' instead of 'self,x'?)", "self,x", ("self,x", "self.x")),
         (in_method("self,y = int(x)"), "found 'self,y = ...', which assigns to self itself (did you mean 'self.y' instead of 'self,y'?)", "self,y", ("self,y", "self.y")),
         (in_method("i =- 1"), "found 'i =- 1', which is 'i = -1' (did you mean '-=' instead of '=-'?)", "=-", ("=-", "-=")),
-        (in_method("self.x =+ len(x)"), "found 'self.x =+ ...', which is 'self.x = +...' (did you mean '+=' instead of '=+'?)", "=+", ("=+", "+=")),
+        (in_method("self.x = 1\n        self.x =+ len(x)"), "found 'self.x =+ ...', which is 'self.x = +...' (did you mean '+=' instead of '=+'?)", "=+", ("=+", "+=")),
+        ("def f(i):\n    i = 5\n    if i:\n        i =- 1\n    return i", "found 'i =- 1', which is 'i = -1' (did you mean '-=' instead of '=-'?)", "=-", ("=-", "-=")),
         (in_func("++i"), "found '++i', which just applies unary '+' twice and doesn't change i (did you mean 'i += 1'?)", "++i", ("++i", "i += 1")),
         (in_func("--x.y  # c"), "found '--x.y', which just applies unary '-' twice and doesn't change x.y (did you mean 'x.y -= 1'?)", "--x.y", ("--x.y", "x.y -= 1")),
         # (without another warning about it doing nothing at the end of the function)
@@ -3889,12 +3912,25 @@ def test_slips() -> bool:
             "i = -1", "i =-1", "i=-1", "i -= 1", "i = - 1", "f(i =- 1)", "self,x = x  # NOQA", "i =- 1  # NOQA",
         )),
         "def f(self, x):\n    self,x = x",
+        # (anything that could really have been meant)
+        "class A:\n    def f(self, x):\n        self,y = x\n        return self.g(y)",
+        "class A:\n    def f(self, x):\n        self,y = x\n        return f'{y}'",
+        "def f():\n    x =- 1\n    return x",
+        "def f():\n    x.y =- 1\n    return x",
+        "def f(x) = x\ndef g():\n    x =- 1\n    return x",
+        "def f(x):\n    try:\n        ++x\n    except TypeError:\n        return 1",
+        "def f(x):\n    with raises(TypeError):\n        --x",
+        "def f(x) = x\ndef g(y):\n    print('{x}')",
+        "def g(y):\n    print('{x}', end=y)\n    x = 1\n    return x",
+        "def g(y):\n    z = [x for x in y]\n    print('{x}')",
+        "try:\n    f(1)\nexcept ValueError as e:\n    print(e.args[0] % e.args[1:])\ndef f(x):\n    raise ValueError('bad %s', x)",
         "class A:\n    @staticmethod\n    def f(self, x):\n        self,x = x",
         "x: int =- 1",
         *map(in_func, (
             "y = --i", "y = -(-i)", "-i", "++i  # NOQA",
             "if x in ('split',): pass", "if x in 'split': pass", "if x in ('aeiou'): pass", "if x in ('a'): pass", "if x in ('a b'): pass", "if x in ('+-'): pass",
             "if x in ('split').upper(): pass", "if x in ('split') + y: pass", "if x in (y): pass", "for z in ('split'): g(z)", "y = [z for z in ('split')]", "if x in f('split'): pass",
+            "if 'spl' in ('split'): pass", "if letter not in ('split'): pass", "ys = [ch for ch in y if ch in ('split')]",
             "if x in ('split'): pass  # NOQA",
             "print('{z}')", "print('{{x}}')", "print('{x} {')", "print('{\"a\": {x}}')", "print('{x: 1}')", "print('{}')", "print('${x}')", "print(r'\\frac{x}{y}')", "print('\\\\frac{x}{y}')",
             "print('{x}', x)", "print(f'{x}')", "print('''\n{x}\n''')", "g('{x}')", "y = '{x}'", "print('{x}')  # NOQA", "raise g('{x}')", "x.print('{x}')",
