@@ -3705,9 +3705,12 @@ class Compiler(Grammar, CompilerSettings):
     def module_with_builtin(self, original, loc):
         """Get functools or itertools if the name at the given location is what's being imported, under its own name, from
         one of those, which is where the names that they share with Coconut's builtins usually come from, or else None."""
-        module_match = None
-        for module_match in self.builtin_import_regex.finditer(original, 0, loc):
-            pass
+        # (only looking at the last import before loc, since looking through everything before it for each name takes a long time)
+        import_starts = self.cached_for_source(original, "builtin_imports", lambda: [
+            start_match.start() for start_match in self.builtin_import_start_regex.finditer(original)
+        ])
+        index = bisect_left(import_starts, loc)
+        module_match = self.builtin_import_regex.match(original, import_starts[index - 1], loc) if index else None
         return None if module_match is None else module_match.group(1)
 
     def get_string_annotation_names(self, original):
