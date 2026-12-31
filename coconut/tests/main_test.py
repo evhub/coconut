@@ -8519,7 +8519,9 @@ from .missing import *
         #  error for anything that Coconut writes itself
         run_dir = tempfile.mkdtemp()
         try:
-            env = dict(os.environ, PYTHONIOENCODING="cp1252", PYTHONUTF8="0")
+            # (not dict(os.environ, ...), since on Python 2, Coconut's dict's keys() isn't the list that starting a process needs)
+            env = os.environ.copy()
+            env.update(PYTHONIOENCODING="cp1252", PYTHONUTF8="0")
 
             def run(args, stdin=b""):
                 process = subprocess.Popen([sys.executable, "-m"] + args, cwd=run_dir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
