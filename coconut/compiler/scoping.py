@@ -196,7 +196,7 @@ def join_toks(toks):
 
 class Scope(object):
     """A scope of compiled code."""
-    __slots__ = ("kind", "parent", "bound", "declared", "field_defaults", "leaky_brackets", "clauses_start", "is_generator")
+    __slots__ = ("kind", "parent", "bound", "declared", "field_defaults", "leaky_brackets", "clauses_start", "is_generator", "first_param", "def_scope", "class_name")
 
     def __init__(self, kind, parent=None):
         # one of:
@@ -222,6 +222,12 @@ class Scope(object):
         self.clauses_start = None
         # whether it's that of a generator expression
         self.is_generator = False
+        # if it's that of a function or lambda, its first parameter, if that's one that takes a positional argument
+        self.first_param = None
+        # if it's that of a function, the scope that its definition is in
+        self.def_scope = None
+        # if it's that of a class body, what the class is called
+        self.class_name = None
 
 
 class NameUse(object):
@@ -659,6 +665,137 @@ class ClassBodyRenamer(Renamer):
         return use.kind != "annotation" and use.name not in self.root.bound and use.name not in self.root.declared and self.is_root_var(use)
 
 
+class SuperFinder(Renamer):
+    """Gives each super() in a list, set, or dict comprehension the arguments that it has there from Python 3.12 on, where those
+    are run in the function that they're in (while below that, they're run in one of their own, which super() doesn't work in).
+    Both the class and the first parameter of the function are looked up when super() is called, as Python does."""
+
+    def __init__(self, comp, super_code):
+        super(SuperFinder, self).__init__(comp, ("super",), in_module=True)
+        self.super_code = super_code
+
+    def add_super_args(self, code):
+        """Get the given compiled code of a module with what super_code gives for the name of the class and that of the first
+        parameter of the function in place of each super() in a comprehension."""
+        all_toks = self.go_through(code, Scope("root"))
+        super_args = {}
+        for use in self.uses:
+            args = self.get_comp_super_args(use)
+            if args is not None:
+                super_args[use.tok] = args
+        if not super_args:
+            return code
+        for toks in [all_toks] + [piece_toks for _, pieces, _ in self.nested_code for _, piece_toks in pieces]:
+            for i, tok in enumerate(toks):
+                if tok in super_args and [next_tok.text for next_tok in toks[i + 1:i + 3]] == ["(", ")"]:
+                    tok.text = self.super_code(*super_args[tok])
+                    toks[i + 1].text = toks[i + 2].text = ""
+        self.update_nested_code()
+        return join_toks(all_toks)
+
+    def get_comp_super_args(self, use):
+        """Get what the class and the first parameter of the function that the given use of super is in a comprehension in are
+        called, or None if it isn't in one, or if super() doesn't work there on any Python."""
+        scope = use.scope
+        while scope.kind == "comprehension" and not scope.is_generator:
+            scope = scope.parent
+        if use.scope is scope or scope.kind != "function":
+            return None
+        param = scope.first_param
+        if param is None:
+            return None
+        # (__class__ is the class that the function is in, unless there's a variable called that)
+        outer_scope = use.scope
+        while outer_scope is not None and outer_scope.kind != "class":
+            if "__class__" in outer_scope.bound or "__class__" in outer_scope.declared:
+                return None
+            outer_scope = outer_scope.def_scope or outer_scope.parent
+        if outer_scope is None:
+            return None
+        cls_name = outer_scope.class_name
+        # (a class in the body of another one is called by the names of both)
+        while outer_scope.parent.kind in ("class", "transparent"):
+            outer_scope = outer_scope.parent
+            if outer_scope.kind == "class":
+                cls_name = outer_scope.class_name + "." + cls_name
+        return cls_name, param
+
+
+class HandlerDeclarationMover(Renamer):
+    """Moves each global or nonlocal statement in an except clause to before the try statement if its else clause uses any of the
+    names that it's about. Python goes through the else clause before the except clauses below Python 3.13, so there, it says that
+    the names are used before they're declared, while a declaration does the same thing anywhere before those uses."""
+
+    def __init__(self, comp):
+        super(HandlerDeclarationMover, self).__init__(comp, None, in_module=True)
+        # {token: the index in the code (not counting any in it, as in f-strings) of it or of what it's in}
+        self.inds = {}
+
+    def move_declarations(self, code):
+        """Get the given compiled code of a module with the declarations that have to be moved moved."""
+        walker = CodeWalker(self, code)
+        walker.code(Scope("root"))
+        self.inds = {tok: i for i, tok in enumerate(walker.toks)}
+        for tok, pieces, _ in self.nested_code:
+            for _, piece_toks in pieces:
+                self.inds.update(dict.fromkeys(piece_toks, self.inds.get(tok, -1)))
+
+        moved = False
+        for try_ind, handlers_ind, else_ind, else_end in self.find_try_elses(walker):
+            for scope, stmt_toks in self.declaration_stmts:
+                decl_ind = self.inds.get(stmt_toks[0], -1)
+                if not handlers_ind < decl_ind < else_ind or not stmt_toks[0].text.isalpha():
+                    continue
+                names = set(tok.text for tok in stmt_toks[1:] if tok.kind == NAME)
+                # (what no version of Python allows is left as it is)
+                if (
+                    self.uses_any(names, scope, else_ind, else_end)
+                    and not self.uses_any(names, scope, try_ind, decl_ind)
+                    and not any(
+                        other_scope is scope and else_ind < self.inds.get(other_toks[0], -1) < else_end and names & set(tok.text for tok in other_toks)
+                        for other_scope, other_toks in self.declaration_stmts
+                    )
+                ):
+                    stmt = stmt_toks[0].text + " " + "".join([", " if tok.text == "," else tok.text for tok in stmt_toks[1:]])
+                    walker.toks[try_ind].text = stmt + "\n" + walker.toks[try_ind].text
+                    for tok in stmt_toks:
+                        tok.text = ""
+                    stmt_toks[0].text = "pass"
+                    moved = True
+        return join_toks(walker.all_toks) if moved else code
+
+    def uses_any(self, names, scope, start, end):
+        """Whether anything between the given indices uses any of the given names in the given scope itself."""
+        return any(use.scope is scope and use.name in names and start < self.inds.get(use.tok, -1) < end for use in self.uses)
+
+    def find_try_elses(self, walker):
+        """Get (the index of its try, that of its first except, that of its else, where that ends) for each try statement with an
+        else clause in the code of the given CodeWalker, where outer ones come before those in them."""
+        toks = walker.toks
+        try_elses = []
+        # for each block that the current token is in, the indices of the try and the first except of the statement it's at
+        blocks = [None]
+        for i, tok in enumerate(toks):
+            if tok.kind == INDENT:
+                blocks.append(None)
+            elif tok.kind == DEDENT and len(blocks) > 1:
+                blocks.pop()
+            elif tok.kind == NAME and (i == 0 or toks[i - 1].kind in (NEWLINE, INDENT, DEDENT)):
+                if tok.text == "try" and toks[i + 1].text == ":":
+                    blocks[-1] = (i, None)
+                elif blocks[-1] is not None and tok.text == "except":
+                    blocks[-1] = (blocks[-1][0], blocks[-1][1] or i)
+                elif blocks[-1] is not None and blocks[-1][1] and tok.text == "else" and toks[i + 1].text == ":":
+                    start = i + 2
+                    while toks[start].kind == NEWLINE:
+                        start += 1
+                    if toks[start].kind == INDENT and toks[start].close is not None:
+                        try_elses.append(blocks[-1] + (i, toks[start].close))
+                elif tok.text != "finally":
+                    blocks[-1] = None
+        return sorted(try_elses)
+
+
 class LazyListCapturer(Renamer):
     """Makes the lazy lists (including lazy chains and lazy list comprehensions) in a comprehension keep the values that the
     comprehension's variables have when they're made. What's in a lazy list is only evaluated once it's needed, by which time
@@ -1062,9 +1199,12 @@ class CodeWalker(object):
         i, outer_scope = self.type_params(i + 1, scope)
         self.renamer.add_funcdef(self, name_ind, i, def_scope)
         inner_scope = Scope("function", outer_scope)
+        inner_scope.def_scope = def_scope
         close = toks[i].close
         if toks[i].text == "(" and close is not None:
             i += 1
+            if toks[i].kind == NAME:
+                inner_scope.first_param = toks[i].text
             while i < close:
                 if toks[i].kind == NAME:
                     i = self.bind(i, inner_scope)
@@ -1088,7 +1228,9 @@ class CodeWalker(object):
         if toks[i].text == "(":
             self.brackets(i, outer_scope)
             i = self.after(i)
-        i = self.body(i + 1, end, Scope("class", outer_scope))
+        inner_scope = Scope("class", outer_scope)
+        inner_scope.class_name = toks[name_ind].text
+        i = self.body(i + 1, end, inner_scope)
         self.bind_definition(name_ind, scope)
         return i
 
@@ -1205,6 +1347,8 @@ class CodeWalker(object):
         toks = self.toks
         inner_scope = Scope("function", scope)
         i += 1
+        if toks[i].kind == NAME:
+            inner_scope.first_param = toks[i].text
         while i < end and toks[i].text != ":":
             if toks[i].kind == NAME:
                 i = self.bind(i, inner_scope)

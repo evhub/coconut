@@ -5915,6 +5915,47 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "a[(*b,)]" in parse("a[*b]")
     assert "@" not in parse("async def f(x): yield x")
 
+    # super() in list, set, and dict comprehensions gets the arguments that it has there from Python 3.12 on, except where it doesn't
+    #  work on any version of Python (see also early_super_test)
+    for super_target in ("", "2.7", "3", "3.8", "3.11"):
+        setup(line_numbers=False, target=super_target)
+        for super_code, super_arg in (
+            ("def f(me, x) = [super().f(y) for y in x]", "me"),
+            ("def f(me, x) = {y for y in x if super().f(y)}", "me"),
+            ("def f(me, x) = [{y: super().f(y) for y in z} for z in x]", "me"),
+            ("def f(me, x) = [y for z in x for y in super().f(z)]", "me"),
+            ("def f(me, x) = [f'{super().f(y)}' for y in x]", "me"),
+            ("def f(me, x):\n        g = lambda you: [super().f(y) for y in x]\n        return g(me)", "you"),
+            ("match def f(me, [x]) = [super().f(y) for y in x]", "_coconut.super_obj(_coconut_match_first_arg, lambda: A)"),
+        ):
+            super_class = "super(_coconut.super_class(lambda: TYPE_CHECKING or __class__, lambda: A), " + super_arg + ").f("
+            assert super_class in parse("class A(B):\n    " + super_code, "block"), (super_target, super_code)
+        for super_code in (
+            "class A(B):\n    def f(me, x) = [y for y in super().f(x)]",
+            "class A(B):\n    def f(me, x) = [y for y in (super().f(z) for z in x)]",
+            "class A(B):\n    def f(me, x) = ([super().f(y) for y in z] for z in x)",
+            "class A(B):\n    def f(*x) = [super().f(y) for y in x]",
+            "class A(B):\n    def f(me, x, super) = [super().f(y) for y in x]",
+            "from a import super\nclass A(B):\n    def f(me, x) = [super().f(y) for y in x]",
+        ):
+            assert "super().f(" in parse(super_code, "block"), (super_target, super_code)
+    setup(line_numbers=False, target="3.12")
+    assert "return [super().f(y) for y in x]" in parse("class A(B):\n    def f(me, x) = [super().f(y) for y in x]", "block")
+
+    # global and nonlocal statements in except clauses are only moved if the else clause uses the same names, and only where Python
+    #  3.13 allows what's there
+    for global_code, is_moved in (
+        ("    global x\n    x = 1\nelse:\n    x = 2", True),
+        ("    if a:\n        global x, y; x = 1\nelse:\n    print(f'{y}')", True),
+        ("    global x\n    x = 1\nelse:\n    y = 2", False),
+        ("    global x\n    x = 1\nelse:\n    def f(x) = x", False),
+        ("    global x\n    x = 1\nfinally:\n    x = 2", False),
+        ("    x = 1\n    global x\nelse:\n    x = 2", False),
+        ("    global x\n    x = 1\nelse:\n    global x\n    x = 2", False),
+    ):
+        global_out = parse("def f(a):\n    try: a()\n    except E:\n" + "\n".join("    " + line for line in global_code.split("\n")), "block")
+        assert (global_out.index("global x") < global_out.index("try:")) is is_moved, global_code
+
     # the comma at the end of a function's parameters is left out, since Python only allows one after *args, **kwargs,
     #  and keyword-only parameters on 3.6+
     for trailing_comma_target in ("2.7", "3.5", "3.13"):
@@ -12946,6 +12987,42 @@ try:
 except TypeError:
     results.append(True)
 ''', [True] * 7),
+        # an except clause can declare what the else clause uses
+        ("", "", '''
+x = 0
+def f(err):
+    try:
+        if err: raise ValueError()
+    except ValueError:
+        global x
+        x = "except"
+    except TypeError:
+        pass
+    else:
+        x = f"{x} else"
+    finally:
+        x += "!"
+    return x
+results = [f(True), x, f(False), x]
+''', ["except!", "except!", "except! else!", "except! else!"]),
+        ("3", "3", '''
+def f(errs):
+    n = 0
+    def g(err):
+        try:
+            if err: raise ValueError()
+        except ValueError:
+            if err:
+                nonlocal n
+                n += 1
+        else:
+            for i in range(2):
+                n += 10
+    for err in errs:
+        g(err)
+    return n
+results = f([True, False, True])
+''', 22),
         # each item is unpacked before the ones after it are evaluated
         ("", "", '''
 def items() = iter([1, 2, 3, 4])

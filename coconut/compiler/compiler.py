@@ -530,6 +530,8 @@ from coconut.compiler.scoping import (
     CheckedCaseRenamer,
     ClassBodyRenamer,
     LazyListCapturer,
+    SuperFinder,
+    HandlerDeclarationMover,
     type_comment_regex,
     where_target_prefix,
     case_names_start,
@@ -1165,6 +1167,8 @@ class Compiler(Grammar, CompilerSettings):
         lambda self: self.class_temp_vars_proc,
         lambda self: self.narrowing_assert_proc,
         lambda self: self.eager_calls_proc,
+        lambda self: self.super_in_comps_proc,
+        lambda self: self.handler_declarations_proc,
         lambda self: self.nested_calls_proc,
     ] + reformatprocs[2:-2] + [
         lambda self: self.exc_group_proc,
@@ -8865,6 +8869,48 @@ if TYPE_CHECKING:
         if self.outer_ln is not None or not self.leave_out_calls:
             return inputstring
         return convert_eager_calls(self, inputstring)
+
+    super_call_regex = lazy_compile_regex(r"(?<![\w.])super\s*\(\s*\)")
+    # (by now, whatever is in brackets is all on one line)
+    super_and_for_regex = lazy_compile_regex(r"^(?=[^\n]*\bfor\b)[^\n]*(?<![\w.])super\s*\(\s*\)", re.M)
+
+    def super_in_comps_proc(self, inputstring, **kwargs):
+        """Make super() work in list, set, and dict comprehensions below Python 3.12 (see SuperFinder)."""
+        # (inner code, like the expressions of f-strings, is processed before everything has been parsed)
+        if (
+            self.target_info >= (3, 12)
+            or self.outer_ln is not None
+            or self.super_and_for_regex.search(inputstring) is None and not any(
+                self.super_call_regex.search(expr) for exprs in list(self.f_str_exprs.values()) + [self.passthrough_exprs.values()] for expr in exprs
+            )
+            or self.is_shadowed_builtin("super")
+        ):
+            return inputstring
+
+        def super_code(cls_name, param):
+            """Get the code for super(), given what the class and the first parameter of the function that it's in are called."""
+            # (MyPy doesn't know __class__, and only checks what's called on super() if it's called directly by that name; type
+            #  checkers don't know that the first argument of a pattern-matching function is an instance of the class)
+            if param == match_first_arg_var:
+                param = "_coconut.super_obj(" + param + ", lambda: " + cls_name + ")"
+            return "super(_coconut.super_class(lambda: TYPE_CHECKING or __class__, lambda: " + cls_name + "), " + param + ")"
+        return SuperFinder(self, super_code).add_super_args(inputstring)
+
+    declaration_stmt_regex = lazy_compile_regex(r"\b(?:global|nonlocal)[ \t]")
+    except_regex = lazy_compile_regex(r"\bexcept\b")
+
+    def handler_declarations_proc(self, inputstring, **kwargs):
+        """Make global and nonlocal statements in except clauses work below Python 3.13 if the else clause uses the same names (see
+        HandlerDeclarationMover). This is done for every target, since any version of Python can be used to check the code for
+        errors (see python_check_proc)."""
+        if (
+            self.outer_ln is not None
+            or "else:" not in inputstring
+            or self.declaration_stmt_regex.search(inputstring) is None
+            or self.except_regex.search(inputstring) is None
+        ):
+            return inputstring
+        return HandlerDeclarationMover(self).move_declarations(inputstring)
 
     def nested_calls_proc(self, inputstring, **kwargs):
         """Show type checkers what they can check in a reasonable amount of time where there are nested calls (see
