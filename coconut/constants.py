@@ -747,6 +747,18 @@ other_language_functions = {
     "group_by": "collectby",
     "chunksOf": "groupsof",
     "chunk_every": "groupsof",
+    "chunk": "groupsof",
+    "chunks": "groupsof",
+    "chunked": "groupsof",
+    "batched": "groupsof",
+    "sliding_window": "windowsof",
+    "windowed": "windowsof",
+    "zip_with": "map",
+    "zipwith": "map",
+    "concat": "flatten",
+    "accumulate": "scan",
+    "identity": "ident",
+    "println": "print",
 }
 
 # functions from other languages that can't be replaced with just another name, when they're used as functions, and what to do instead
@@ -759,6 +771,22 @@ other_language_function_advice = {
     "flat_map": "use 'xs |> map$(f) |> flatten'",
     "head": "to get the first item, use 'xs[0]', or 'xs$[0]' for any iterable, or 'match [x] + rest in xs:' for both the first item and the rest",
     "tail": "to get everything after the first item, use 'xs[1:]', or 'xs$[1:]' for any iterable, or 'match [x] + rest in xs:' for both the first item and the rest",
+    "first": "to get the first item, use 'xs[0]', or 'xs$[0]' for any iterable",
+    "last": "to get the last item, use 'xs[-1]', or 'xs$[-1]' for any iterable",
+    "take": "to get the first n items, use 'xs[:n]', or 'xs$[:n]' for any iterable",
+    "drop": "to get everything after the first n items, use 'xs[n:]', or 'xs$[n:]' for any iterable",
+    "islice": "to slice any iterable, use 'xs$[start:stop]'",
+    "chain": "to join iterables lazily, use 'xs :: ys', or 'flatten(xss)' for an iterable of iterables",
+    "pairwise": "for each item with the one after it, use 'xs |> windowsof$(2)'",
+    "partition": "to split items by whether they pass a test, use 'xs |> collectby$(f)', which gives a dictionary with the items for 'True' and 'False'",
+    "unique": "for each different item once, use 'list(dict.fromkeys(xs))'",
+    "distinct": "for each different item once, use 'list(dict.fromkeys(xs))'",
+    "compose": "to compose functions, use 'f ..> g', which calls 'f' first, or 'f <.. g', which calls 'g' first",
+    "partial": "to partially apply a function, use 'f$(x)'",
+    "curry": "to call a function with only some of its arguments, partially apply it, as in 'f$(x)'",
+    "uncurry": "to call a function with the items of a tuple, use 'pair |*> f', or 'f(*pair)'",
+    "foreach": "to do something for each item for its side effects, use 'for x in xs:'",
+    "for_each": "to do something for each item for its side effects, use 'for x in xs:'",
     "fst": "to get the first item of a pair, use 'pair[0]', or '.[0]' as a function",
     "snd": "to get the second item of a pair, use 'pair[1]', or '.[1]' as a function",
     "tap": "to call a function on a value for its side effects and keep the value, use 'x |> ident$(side_effect=f)'",
@@ -813,17 +841,27 @@ other_language_generic_types = {
 
 # what's often used from the standard library without remembering to import it, and where it's from
 often_unimported_names = dict(
-    ((name, "typing") for name in (
-        "Any", "Callable", "ClassVar", "Final", "Generic", "Iterable", "Iterator", "List", "Dict", "Literal", "Mapping", "NamedTuple", "Optional",
-        "Protocol", "Self", "Sequence", "TypedDict", "TypeVar", "Union",
-    )),
-    dataclass="dataclasses",
-    Enum="enum",
-    ABC="abc",
-    abstractmethod="abc",
-    Path="pathlib",
-    defaultdict="collections",
-    deque="collections",
+    (name, module)
+    for module, names in (
+        ("typing", (
+            "Any", "Callable", "ClassVar", "Final", "Generic", "Iterable", "Iterator", "List", "Dict", "Literal", "Mapping", "NamedTuple", "Optional",
+            "Protocol", "Self", "Sequence", "TypedDict", "TypeVar", "Union", "Never", "NoReturn", "assert_never", "Awaitable", "AsyncIterable",
+            "AsyncIterator", "Coroutine", "Generator", "Hashable", "MutableMapping", "TypeAlias", "overload", "cast",
+        )),
+        ("dataclasses", ("dataclass",)),
+        ("enum", ("Enum",)),
+        ("abc", ("ABC", "abstractmethod")),
+        ("pathlib", ("Path",)),
+        ("collections", ("Counter", "defaultdict", "deque", "namedtuple")),
+        ("functools", ("cached_property", "lru_cache", "total_ordering", "wraps")),
+        ("itertools", ("combinations", "permutations")),
+        ("operator", ("attrgetter", "itemgetter")),
+        ("contextlib", ("contextmanager",)),
+        ("datetime", ("datetime", "timedelta")),
+        ("decimal", ("Decimal",)),
+        ("fractions", ("Fraction",)),
+    )
+    for name in names
 )
 # (as in 'math.pi')
 often_unimported_modules = ("asyncio", "functools", "itertools", "json", "math", "operator", "os", "random", "re", "sys", "time")
