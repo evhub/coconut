@@ -26,7 +26,7 @@ import sys as _coconut_sys
 VERSION = "3.4.0"
 VERSION_NAME = None
 # False for release, int >= 1 for develop
-DEVELOP = 124
+DEVELOP = 125
 ALPHA = False  # for pre releases rather than post releases
 
 assert DEVELOP is False or DEVELOP >= 1, "DEVELOP must be False or an int >= 1"
@@ -319,26 +319,29 @@ def _coconut_exec(obj, globals=None, locals=None):
         obj = "\n".join(lines)
     exec(obj, globals, locals)
 import operator as _coconut_operator
+# (every module uses the ones that the last header to run put in the operator module, and Python 2 sets all of a module's globals to None once
+#  nothing uses it anymore, so these can't use any)
 class _coconut_attrgetter(object):
     __slots__ = ("attrs",)
+    _py_getattr, _py_tuple = getattr, tuple
     def __init__(self, *attrs):
         self.attrs = attrs
     def __reduce_ex__(self, _):
         return self.__reduce__()
     def __reduce__(self):
         return (self.__class__, self.attrs)
-    @staticmethod
-    def _getattr(obj, attr):
+    def _getattr(self, obj, attr):
         for name in attr.split("."):
-            obj = _coconut.getattr(obj, name)
+            obj = self._py_getattr(obj, name)
         return obj
     def __call__(self, obj):
-        if _coconut.len(self.attrs) == 1:
-            return self._getattr(obj, self.attrs[0])
-        return _coconut.tuple(self._getattr(obj, attr) for attr in self.attrs)
+        if self.attrs[1:]:
+            return self._py_tuple(self._getattr(obj, attr) for attr in self.attrs)
+        return self._getattr(obj, self.attrs[0])
 _coconut_operator.attrgetter = _coconut_attrgetter
 class _coconut_itemgetter(object):
     __slots__ = ("items",)
+    _py_tuple = tuple
     def __init__(self, *items):
         self.items = items
     def __reduce_ex__(self, _):
@@ -346,12 +349,13 @@ class _coconut_itemgetter(object):
     def __reduce__(self):
         return (self.__class__, self.items)
     def __call__(self, obj):
-        if _coconut.len(self.items) == 1:
-            return obj[self.items[0]]
-        return _coconut.tuple(obj[item] for item in self.items)
+        if self.items[1:]:
+            return self._py_tuple(obj[item] for item in self.items)
+        return obj[self.items[0]]
 _coconut_operator.itemgetter = _coconut_itemgetter
 class _coconut_methodcaller(object):
     __slots__ = ("name", "args", "kwargs")
+    _py_getattr, _py_setattr = getattr, setattr
     def __init__(self, name, *args, **kwargs):
         self.name = name
         self.args = args
@@ -362,9 +366,9 @@ class _coconut_methodcaller(object):
         return (self.__class__, (self.name,) + self.args, {"kwargs": self.kwargs})
     def __setstate__(self, setvars):
         for k, v in setvars.items():
-            _coconut.setattr(self, k, v)
+            self._py_setattr(self, k, v)
     def __call__(self, obj):
-        return _coconut.getattr(obj, self.name)(*self.args, **self.kwargs)
+        return self._py_getattr(obj, self.name)(*self.args, **self.kwargs)
 _coconut_operator.methodcaller = _coconut_methodcaller
 '''
 

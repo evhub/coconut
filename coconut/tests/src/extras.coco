@@ -1,3 +1,4 @@
+import gc
 import os
 import re
 import sys
@@ -12943,6 +12944,22 @@ def test_parse_in_threads() -> bool:
     return True
 
 
+def test_dropped_header() -> bool:
+    """Test that nothing stops working once the last module that Coconut's header was run in is gone, since Python 2 then sets all of the
+    module's globals to None, and Coconut replaces some of its operator module."""
+    import operator
+    from types import ModuleType
+    setup()
+    dropped_mod: Any = ModuleType(py_str("dropped_mod"))
+    exec(parse("", "exec"), dropped_mod.__dict__)
+    del dropped_mod
+    gc.collect()
+    assert operator.attrgetter("real")(5) == 5 and operator.attrgetter("real", "real.imag")(5) == (5, 0)
+    assert operator.itemgetter(1)("ab") == "b" and operator.itemgetter(1, 0)("ab") == ("b", "a")
+    assert operator.methodcaller("split", ",")("a,b") == ["a", "b"]
+    return True
+
+
 def test_first_match_closes() -> bool:
     """Check that looking for just the first match of something, as Coconut does for the strings in an f-string, puts
     back the packrat cache right away, rather than whenever the generator of matches is garbage collected (which, on
@@ -13939,7 +13956,6 @@ def h(z):
 
 def test_match_explanations() -> bool:
     import ast
-    import gc
     import traceback
     import warnings
     import weakref
@@ -17692,6 +17708,7 @@ def test_extras() -> bool:
     assert test_wrong_super_warnings() is True
     assert test_interpreter_warnings() is True
     assert test_parse_in_threads() is True
+    assert test_dropped_header() is True
     assert test_first_match_closes() is True
     assert test_lazy_regex() is True
     if not SKIP_API_TESTS:
