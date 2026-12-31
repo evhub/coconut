@@ -6759,6 +6759,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "_coconut_stage_0 = (starmap)(lambda x, y: (list)((map)(f, y)), (map)(g, xs))" in parse(
         "while a:\n    xs = xs |> map$(g) |> starmap$((x, y) => y |> map$(f) |> list) |> list", "block"
     )
+    # (and in the start of a block, what shows its calls to type checkers in the lambda has to run the original ones)
+    in_lambda = split_block(f"for y in g((| ({loop_expr}) |)):")
+    assert in_lambda.startswith("while a:\nfor y in g(") and in_lambda.count(" if TYPE_CHECKING else ") == 1, in_lambda
+    assert in_lambda.split(" if TYPE_CHECKING else ")[1].startswith(orig_expr), in_lambda
     setup(line_numbers=False, target="3.5")
     assert "        xs = (list)(_coconut_stage_3)  # type: T" in parse("while a:\n    " + loop_pipe.replace("xs =", "xs: T ="), "block").splitlines()
     setup(line_numbers=False, target="3.8")
