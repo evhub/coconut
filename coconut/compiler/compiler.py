@@ -17805,19 +17805,26 @@ if TYPE_CHECKING:
             ])) for i, case_clauses in clauses.items()
         )
         code_names = dict((i, self.get_code_names(guard_code[i] + (case_code[i] or "")) | pattern_names[i] | used_names[i]) for i in clauses)
+        # {name: how many of the cases use it}
+        name_counts = defaultdict(int)
+        for names in code_names.values():
+            for name in names:
+                name_counts[name] += 1
         clause_code = {}
         outer_names = {}
         bound_names = set(all_sig_checks[0][0]) if all_sig_checks[0] is not None else set()
         first_lines = OrderedDict()
         for i, case_clauses in clauses.items():
-            other_names = set(all_params).union(*[names for other_i, names in code_names.items() if other_i != i])
-            renamer = CheckedCaseRenamer(self, other_names & code_names[i] | pattern_names[i])
+            # (names that a parameter or another case has)
+            other_names = set(name for name in code_names[i] if name in all_params or name_counts[name] > 1)
+            renamer = CheckedCaseRenamer(self, other_names | pattern_names[i])
             tok_lists = [renamer.add_code(guard_code[i], is_guard=True)]
             assigned_by_guard = set(renamer.root.bound)
             tok_lists.append(renamer.add_code(case_code[i] or ""))
             for name, kind in renamer.hoist_declarations():
                 first_lines[kind + " " + name] = None
             assigned = set(name for name in renamer.root.bound if name not in renamer.root.declared)
+            other_names.update(name for name in assigned if name not in code_names[i] and (name in all_params or name in name_counts))
             outer_names[i] = set(name for name in renamer.names_used() if name not in pattern_names[i] or name in renamer.root.declared)
             shared_names = set(name for _, clause in case_clauses for name in clause[2] if name not in clause[1])
             new_names = dict(

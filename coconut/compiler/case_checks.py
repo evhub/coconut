@@ -204,6 +204,12 @@ literal_classes = (
     (lazy_regex(r""), self_match_types),
 )
 
+
+def is_known_literal(const):
+    """Whether the given constant, as Compiler.const_value returns it, is a literal, which isn't equal to any other one."""
+    return any(regex.match(const) for regex, _ in literal_classes[:-1])
+
+
 # classes for which it doesn't say anything about what type something else is that a case handles only some of their instances
 unnarrowed_classes = ("bool", "bytearray", "bytes", "float", "int", "py_int", "str", "py_str")
 
@@ -1104,7 +1110,7 @@ class CaseChecks(object):
     (None, None), they'd report that x could still be None in a later Cons(x) or (None, x), so x has to be an Any instead.
 
     What's checked is given as (what's matched, the field or index of what in that, ...), and each check of it as (kind, value)."""
-    __slots__ = ("comp", "checks", "names", "alternative_names", "alternatives", "guard_aliases", "guard_checked", "guard_narrows", "needs_passed", "shown_any", "tracked", "unseen", "arg_types")
+    __slots__ = ("comp", "checks", "names", "alternative_names", "alternatives", "guard_aliases", "guard_checked", "guard_narrows", "needs_passed", "shown_any", "tracked", "unseen", "arg_types", "alternative_literals")
 
     # the most alternatives to keep track of for a case, and the most to try when working out whether cases handle everything
     max_alternatives = 64
@@ -1118,6 +1124,8 @@ class CaseChecks(object):
         self.checks = OrderedDict()
         # the same, but with only what has to be true at the same time for each of the ways that the case can match
         self.alternatives = [OrderedDict()]
+        # what get_alternative_literals returns, once it's been called
+        self.alternative_literals = None
         # [(name, what it's bound to), ...]
         self.names = []
         # [a name for each time that it's bound to something else only because another alternative of an or pattern binds it, ...]
@@ -1463,7 +1471,7 @@ class CaseChecks(object):
             # (what isn't a literal could be the same as anything else)
             if set(value) <= set(other_value):
                 return True
-            is_known = all(any(regex.match(const) for regex, _ in literal_classes[:-1]) for const in value + other_value)
+            is_known = all(map(is_known_literal, value + other_value))
             return "unsure" if set(value) & set(other_value) or not is_known else None
         elif kind == other_kind == "sequence":
             length, exact = value
@@ -1865,6 +1873,18 @@ class CaseChecks(object):
         # (without a match statement, MyPy usually goes back to all of a union after a check for whether it's a Sequence)
         return self.comp.use_mypy_types and self.comp.target_info < (3, 10) and any(kind == "sequence" for kind, _ in self.checks.get(pos, ()))
 
+    def get_alternative_literals(self):
+        """Get (alternative, {argument: the literals that it's one of}) for each of the ways that this case can match, which is a much
+        quicker way to tell that two cases can't both match than checks_left."""
+        if self.alternative_literals is None:
+            self.alternative_literals = [
+                (alternative, dict(
+                    (pos, frozenset(value)) for pos, checks in alternative.items() if len(pos) == 1
+                    for kind, value in checks if kind == "value" and all(map(is_known_literal, value))
+                )) for alternative in self.alternatives
+            ]
+        return self.alternative_literals
+
     def might_be_handled(self, pos, earlier, type_text=None, uses_field=lambda field: False, only_fields=False):
         """Whether the given CaseChecks of the earlier cases might handle everything that's of some type for the given thing (unless
         only_fields), whose type is type_text (or None if it isn't known), for something that it's in, or for any of its fields
@@ -1877,24 +1897,26 @@ class CaseChecks(object):
                 and not any(later.forgets_handled(shown_pos) for later in earlier[i + 1:])
                 for i, other in enumerate(earlier)
             )
-        all_known = self.alternatives[:]
-        for known in self.alternatives:
+        all_known = self.get_alternative_literals()[:]
+        for known, literals in all_known[:]:
             for checked_pos, checks in known.items():
                 # (what calls a function on another argument could need that to be of any of its types)
                 if checked_pos[0] != pos[0] and any(kind in ("view", "other") for kind, _ in checks):
                     parts = self.get_parts(checked_pos, known)
                     for part in parts if len(parts) > 1 else ():
-                        all_known.append(known.copy())
-                        all_known[-1][checked_pos] = list(part.checks) + checks
+                        all_known.append((known.copy(), literals))
+                        all_known[-1][0][checked_pos] = list(part.checks) + checks
         # whether every way that this case can match needs the same of the given thing
         needs_of_pos = [
             dict((checked_pos, checks) for checked_pos, checks in known.items() if checked_pos[:len(pos)] == pos) for known in self.alternatives
         ]
         checks_are_same = all(needs == needs_of_pos[0] for needs in needs_of_pos)
-        for known in all_known[:self.max_alternatives]:
+        for known, literals in all_known[:self.max_alternatives]:
             possible = [
                 (case, alternative) for case in earlier
-                for alternative in [with_known_lengths(alternative, known) for alternative in case.alternatives]
+                for earlier_alternative, earlier_literals in case.get_alternative_literals()
+                if not any(arg in earlier_literals and earlier_literals[arg].isdisjoint(consts) for arg, consts in literals.items())
+                for alternative in (with_known_lengths(earlier_alternative, known),)
                 if self.checks_left(known, alternative) is not None
             ]
             for i in range(1, len(pos)):
@@ -2476,6 +2498,18 @@ class SignatureSeparator(object):
         self.sig_codes = sig_codes
         self.sig_types = sig_types
         self.guards = guards
+        # {(index of the signature, what's matched): what cases_that_check returns}
+        self.checking_cases = {}
+
+    def cases_that_check(self, sig_ind, item):
+        """Get ([the index of each case that looks_at the given thing], [that of each case that checks_inside it])."""
+        if (sig_ind, item) not in self.checking_cases:
+            codes = sorted(self.sig_codes[sig_ind].items(), key=lambda ind_and_code: ind_and_code[0])
+            self.checking_cases[sig_ind, item] = (
+                [case_ind for case_ind, code in codes if code.checks.looks_at(item)],
+                [case_ind for case_ind, code in codes if code.checks.checks_inside(item)],
+            )
+        return self.checking_cases[sig_ind, item]
 
     def get_type(self, sig_ind, item):
         """Get the (code, text) of the type of the given thing that a pattern matches, where the code is None if we don't have it."""
@@ -2545,26 +2579,29 @@ class SignatureSeparator(object):
         'case([int(x)])' for both a List[int] and a List[str], or 'case([x])' after that, or on what a function that an earlier
         case calls on it says, as in 'case(list(xs))' after 'case(is_ints -> True)', or None if it doesn't. Type checkers can
         only follow some of that, so they could think that it gets what's only for one of the signatures for the other one too."""
-        earlier = [code.checks for earlier_ind, code in self.sig_codes[sig_ind].items() if earlier_ind < case_ind]
+        case_codes = self.sig_codes[sig_ind]
+        checks = case_codes[case_ind].checks
         conds = []
         unsure_conds = []
         is_unsure = False
         for (item, (type_code, type_text), needs, _), (_, (other_type_code, other_type_text), _, _) in zip(items, other_items):
             if type_text == other_type_text:
                 continue
-            elif self.sig_codes[sig_ind][case_ind].checks.checks_inside(item) or (
-                needs is not None and item is not None and any(checks.looks_at(item) for checks in earlier)
-                and self.sig_codes[sig_ind][case_ind].checks.might_be_handled((item,), earlier, type_text)
+            looking_cases, inside_cases = self.cases_that_check(sig_ind, item)
+            if checks.checks_inside(item) or (
+                needs is not None and item is not None and looking_cases and looking_cases[0] < case_ind
+                and checks.might_be_handled((item,), [code.checks for earlier_ind, code in case_codes.items() if earlier_ind < case_ind], type_text)
             ):
                 is_unsure = True
             else:
-                for earlier_ind, code in self.sig_codes[sig_ind].items():
-                    if earlier_ind < case_ind and code.checks.checks_inside(item):
-                        earlier_needs = next((earlier_needs for earlier_item, earlier_needs, _ in code.items if earlier_item == item), None)
-                        if type_code is None or earlier_needs is None:
-                            is_unsure = True
-                        else:
-                            unsure_conds.append(self.could_fit(type_code, earlier_needs))
+                for earlier_ind in inside_cases:
+                    if earlier_ind >= case_ind:
+                        break
+                    earlier_needs = next((earlier_needs for earlier_item, earlier_needs, _ in case_codes[earlier_ind].items if earlier_item == item), None)
+                    if type_code is None or earlier_needs is None:
+                        is_unsure = True
+                    else:
+                        unsure_conds.append(self.could_fit(type_code, earlier_needs))
             if needs == [sequence_need] and other_type_text in ("str", "bytes"):
                 return None
             elif needs is not None and other_type_code is not None:
