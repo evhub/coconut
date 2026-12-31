@@ -9924,13 +9924,29 @@ def f[T](x):
     assert len(collected) == 1 and "found undefined name '_' (for a function of its argument, use an implicit lambda, as in '=> _ * 2')" in collected[0].bare_message, collected
     assert collected[0].suggestion == ("_ * 2", "=> _ * 2"), collected
     with collect_warnings() as collected:
-        parse("xs = [3, 1]\nxs |> list |> .sort()\nys = xs |> list |> .sort()\n[x for x in xs] |> .sort(key=abs) |> print\nzs = sorted(xs) |> .reverse()\n")
+        parse("xs = [3, 1]\nxs |> .sort()\nys = xs |> list |> .sort()\n[x for x in xs] |> .sort(key=abs) |> print\nzs = sorted(xs) |> .reverse()\n")
     assert len(collected) == 3, collected
     assert "'.sort()' sorts a list in place and returns None, so the pipeline's value is None (use 'sorted' to get a sorted copy instead)" in collected[0].bare_message, collected
     assert "so the rest of the pipeline is None" in collected[1].bare_message, collected
     assert "'.reverse()' reverses a list in place and returns None, so the pipeline's value is None (use 'reversed' to get a reversed copy instead)" in collected[2].bare_message, collected
+    # (nor when nothing can use the list afterwards)
+    for parse_mode, sorting_code in (
+        ("file", "[2, 1] |> .sort()\n"),
+        ("block", "xs = [2, 1]\nxs |> list |> .sort(key=abs)\n"),
+        ("single", "[2, 1] |> .sort()\n"),
+        ("file", "def f(xs):\n    if xs: sorted(xs) |> .sort(); f([])\n"),
+    ):
+        with collect_warnings() as collected:
+            parse(sorting_code, parse_mode)
+        assert len(collected) == 1, (sorting_code, collected)
+        assert "so the new list that it sorts is thrown away" in collected[0].bare_message, collected
+    with collect_warnings() as collected:
+        parse("[x for x in (1, 2)] |> .reverse()\n")
+    assert len(collected) == 1 and "'.reverse()' reverses a list in place and returns None, so the new list that it reverses is thrown away (use 'reversed' to get a reversed copy instead)" in collected[0].bare_message, collected
+    assert_raises(=> parse("# coconut: --strict\n[2, 1] |> .sort()\n"), CoconutStyleError, err_has="is thrown away")
     # (not on anything that might not be a list, such as a polars Series, whose methods with these names return a copy)
     with collect_warnings() as collected:
+        parse("xs = [2, 1]\nxs |> .sort()\nxs |> .sort(key=abs)\n[x for x in [xs]][0] |> .sort()\n[2, 1] |> .sort()  # NOQA\n[2, 1] |> .copy()\n")
         parse("def f(xs, g) = xs |> .sort() |> g\ndef h(xs, g) = xs |> g |> .reverse() |> g\ndef i(xs) = xs |> .sort('col')\n")
         parse("def list(xs) = xs  # noqa\nxs = list([1]) |> .sort() |> print\n")
     assert all("in place" not in warn.bare_message for warn in collected), collected

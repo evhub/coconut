@@ -10498,15 +10498,15 @@ if TYPE_CHECKING:
             and not (match.group(1) and self.is_shadowed_builtin(match.group(1)))
         )
 
-    def warn_in_place_method_pipe(self, original, loc, method, what_gets_none):
+    def warn_in_place_method_pipe(self, original, loc, method, result, **kwargs):
         """Warn about piping into a method that changes its object in place and returns None, like '.sort()', where
-        what_gets_none (e.g. 'the rest of the pipeline') gets that None."""
+        result says what comes of that (e.g. 'the rest of the pipeline is None')."""
         method_match = re.compile(r"\.[ \t]*" + method + r"[ \t]*\(").search(original, loc)
-        self.strict_err_or_warn(
-            "'.{method}()' {what} in place and returns None, so {what_gets_none} is None (use '{alternative}' to get a {adjective} copy instead)".format(
+        return self.strict_err_or_warn(
+            "'.{method}()' {what} in place and returns None, so {result} (use '{alternative}' to get a {adjective} copy instead)".format(
                 method=method,
                 what="sorts a list" if method == "sort" else "reverses a list",
-                what_gets_none=what_gets_none,
+                result=result,
                 alternative=in_place_method_alternatives[method],
                 adjective="sorted" if method == "sort" else "reversed",
             ),
@@ -10514,6 +10514,29 @@ if TYPE_CHECKING:
             method_match.start() if method_match else loc,
             noqa_able=True,
             endpoint=method_match.end() - 1 if method_match else None,
+            **kwargs  # no comma for py2
+        )
+
+    in_place_method_pipe_regex = lazy_compile_regex(r"[^\n]*\|\??>[ \t]*\.[ \t]*(" + "|".join(sorted(in_place_method_alternatives)) + r")[ \t]*\(")
+    in_place_method_call_regex = lazy_compile_regex(r"\)\.(" + "|".join(sorted(in_place_method_alternatives)) + r")\(")
+
+    def check_in_place_method_pipe_stmt(self, original, loc, stmt):
+        """Check for a statement at loc, with the given compiled code, that's just a pipeline from a new list into .sort() or
+        .reverse(), as in '[2, 1] |> .sort()', after which nothing can use the list. Returns an error to return if there is
+        one, otherwise None."""
+        if not (stmt.startswith("(") and self.in_place_method_pipe_regex.match(original, loc)):
+            return None
+        list_end = closing_bracket(stmt, 1, len(stmt))
+        call_match = None if list_end is None else self.in_place_method_call_regex.match(stmt, list_end)
+        if call_match is None or closing_bracket(stmt, call_match.end(), len(stmt)) != len(stmt) - 1 or not self.is_clearly_list(stmt[1:list_end]):
+            return None
+        method = call_match.group(1)
+        return self.warn_in_place_method_pipe(
+            original,
+            loc,
+            method,
+            "the new list that it " + ("sorts" if method == "sort" else "reverses") + " is thrown away",
+            raise_err_func=self.deferred_error,
         )
 
     def warn_pipe_into_chain(self, original, loc):
@@ -10848,9 +10871,9 @@ if TYPE_CHECKING:
                     and self.is_clearly_list(subexpr)
                 ):
                     if not outer:
-                        self.warn_in_place_method_pipe(original, loc, split_item[0][1], "the rest of the pipeline")
+                        self.warn_in_place_method_pipe(original, loc, split_item[0][1], "the rest of the pipeline is None")
                     elif value_used or value_used is None and re.search(r"(?:(?<![=!<>:+\-*/%@&|^~])=|(?<![\w.])return|[(\[{,])[ \t]*\Z", original[:loc]):
-                        self.warn_in_place_method_pipe(original, loc, split_item[0][1], "the pipeline's value")
+                        self.warn_in_place_method_pipe(original, loc, split_item[0][1], "the pipeline's value is None")
 
                 if name == "expr":
                     func, = split_item
@@ -11455,11 +11478,14 @@ if TYPE_CHECKING:
 
     def basic_stmt_handle(self, original, loc, tokens):
         """Process basic statements, checking for ones that are just an expression that does nothing, for those that don't await
-        what was likely meant to be awaited, and for in-place mutating method calls in --pure mode."""
+        what was likely meant to be awaited, for those that sort or reverse a new list in place, and for in-place mutating
+        method calls in --pure mode."""
         stmt = self.assign_stmt(original, loc, tokens[:-1:2], tokens[-1])
         err = self.check_expr_stmt(original, loc, stmt)
         if err is None:
             err = self.check_await_infix(original, loc)
+        if err is None and len(tokens) == 1:
+            err = self.check_in_place_method_pipe_stmt(original, loc, stmt)
         if err is not None:
             return err
         if self.pure:
