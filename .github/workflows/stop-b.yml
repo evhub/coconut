@@ -1,0 +1,11 @@
+name: Coconut Test Suite
+on: [push]
+concurrency:
+  # cancel superseded runs on the same branch
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  done:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo done
