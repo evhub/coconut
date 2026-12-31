@@ -12399,7 +12399,7 @@ def test_reused_iterators() -> bool:
                 with collect_warnings(strict_errors=True) as collected_fixed:
                     parse("xs = ys = [1]\nf = print\n" + fixed + "\n", "file")
                 assert not collected_fixed, (fixed, collected_fixed)
-    assert_raises(=> next(reversed(range(5))), TypeError)  # NOQA  # type: ignore
+    assert_raises(=> next(reversed(range(5))), TypeError)  # type: ignore  # NOQA
     # what to use for groups of items
     for code, hint in (
         ("f(zip(items, items))", "(use 'groupsof(2, items)' for that, 'iter(map(...))' to also leave out a last group that's shorter, or 'list("),

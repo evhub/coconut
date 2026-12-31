@@ -2801,7 +2801,7 @@ def lazy_iterators_test() -> bool:
         next = __next__
     class GivesOnlyNext:
         def __iter__(self) = OnlyNext()
-    for only_next in (reiterable(untyped(GivesOnlyNext())), reiterable(untyped(GivesOnlyNext())) :: []):
+    for only_next in (reiterable(untyped(GivesOnlyNext())), reiterable(untyped(GivesOnlyNext())) :: range(0)):
         start = iter(only_next)
         assert next(start) == 1 and list(only_next) == [1, 2, 3] == list(only_next) and list(start) == [2, 3]
     return True
