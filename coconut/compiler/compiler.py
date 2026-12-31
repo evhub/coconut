@@ -4203,8 +4203,16 @@ class Compiler(Grammar, CompilerSettings):
                 suggestion=(old, new) if "\n" not in old and non_syntactic_newline not in original[loc:endpoint] else None,
             )
 
-    # a del statement with the given name in it
-    del_name_regex_template = r"(?:^|[\n;:" + openindent + closeindent + r"])[ \t]*del\b[^\n;]*(?<![\w.]){name}(?!\w)(?![ \t]*[.\[(])"
+    # what a del statement deletes
+    del_targets_regex = lazy_compile_regex(r"(?:^|[\n;:" + openindent + closeindent + r"])[ \t]*del\b([^\n;]*)")
+    del_name_regex = lazy_compile_regex(r"(?<![\w.])\w+\b(?![ \t]*[.\[(])", re.U)
+
+    def get_deleted_names(self, original):
+        """Get the names in the del statements in original."""
+        names = set()
+        for del_match in self.del_targets_regex.finditer(original) if "del" in original else ():
+            names.update(self.del_name_regex.findall(del_match.group(1)))
+        return names
 
     def run_final_checks(self, original, keep_state=False):
         """Run post-parsing checks to raise any necessary errors/warnings."""
@@ -4222,7 +4230,7 @@ class Compiler(Grammar, CompilerSettings):
             # (as with pyflakes, imports of names in __all__ are exports rather than unused, and so are imports
             #  of dunders like __version__ or __doc__, which are about the module itself)
             exported_names = self.get_all_names(original)
-            string_annotation_names = None
+            string_annotation_names = deleted_names = None
             in_init_file = self.is_init_file if self.filename is None else os.path.splitext(self.filename)[0] == "__init__"
             for name, info in self.name_info.items():
                 if info["imported"] and not info["referenced"] and name not in exported_names and not (name.startswith("__") and name.endswith("__")):
@@ -4235,7 +4243,9 @@ class Compiler(Grammar, CompilerSettings):
                     if name in string_annotation_names:
                         continue
                     # (and so are ones that are deleted, as in 'import zlib; del zlib' to check whether it can be imported)
-                    if "del" in original and compile_regex(self.del_name_regex_template.format(name=re.escape(name)), re.U).search(original):
+                    if deleted_names is None:
+                        deleted_names = self.get_deleted_names(original)
+                    if name in deleted_names:
                         continue
                     fallback_locs = info["stmt_assigned"] - self.get_import_name_locs(original, name)
                     # always pass an endpoint, since otherwise it'll be the end of the file, since we've finished parsing
@@ -25367,6 +25377,8 @@ else:
         self.undefined_name_locs.add(outer_text(original, loc)[1])
         generic_message = message = "found undefined name '{name}' (use explicit '\\{name}' syntax to bypass)".format(name=name)
         suggestion = None
+        # (just what's before it on its line, since going through the whole file for every undefined name would take too long)
+        before = original[line_bounds(original, loc)[0]:loc]
         # (what the mistake that a warning explains is, if that also goes for other uses of undefined names)
         mistake = None
         # a custom operator that's declared but not defined
@@ -25376,10 +25388,10 @@ else:
                 op=self.unmangle_custom_ops(name),
             )
         # 'recursive' as a decorator, rather than the keyword that goes before 'def'
-        if name == "recursive" and original[:loc].rstrip(" \t").endswith("@"):
+        if name == "recursive" and before.rstrip(" \t").endswith("@"):
             message = "found undefined name 'recursive' ('recursive' isn't a decorator, but a keyword that goes before 'def', as in 'recursive def f(...)')"
         # a pattern-matching for loop, as in 'for match (a, b) in xs:', which looks like a pattern with a class named 'match'
-        if name == "match" and re.search(r"\bfor[ \t]*\Z", original[line_bounds(original, loc)[0]:loc]):
+        if name == "match" and re.search(r"\bfor[ \t]*\Z", before):
             message = "found undefined name 'match' (" + match_after_for_message + ")"
         # a list pattern in destructuring assignment, as in 'match [a, b] = xs', where ':match' always means the keyword
         match_pattern_end = self.match_list_pattern_end(original, loc, name)
@@ -25440,7 +25452,7 @@ else:
             ).format(name=name, header=re.sub(r"\s+", " ", lambda_header))
             suggestion = (lambda_header, "def " + lambda_header)
         # Python 2's long integer suffix, as in '10L', which multiplies '10' by 'L'
-        long_match = re.search(r"(?<![\w.])(?:[1-9](?:_?\d)*|0+)\Z", original[:loc]) if name in ("L", "l") and suggestion is None else None
+        long_match = re.search(r"(?<![\w.])(?:[1-9](?:_?\d)*|0+)\Z", before) if name in ("L", "l") and suggestion is None else None
         if long_match:
             message = "found undefined name '{name}' ('{num}{name}' multiplies '{num}' by '{name}', since integers can't have an '{name}' suffix; use '{num}')".format(
                 name=name,
@@ -25463,7 +25475,7 @@ else:
         # a range from other languages, as in Scala's '1 to 10' or Kotlin's '0 until n'
         if name in ("to", "until") and suggestion is None and original.startswith(name, loc):
             range_atom = r"-?[\w.]+(?:\([^()\n]*\))?"
-            start_match = re.search(r"(?<![\w.])(" + range_atom + r")[ \t]+\Z", original[:loc], re.U)
+            start_match = re.search(r"(?<![\w.])(" + range_atom + r")[ \t]+\Z", before, re.U)
             stop_match = re.match(r"[ \t]+(" + range_atom + r")", original[loc + len(name):], re.U)
             if start_match and stop_match and not re.match(r"(?:" + "|".join(reserved_vars + ("in", "for", "if", "else", "and", "or", "not")) + r")\Z", start_match.group(1)):
                 start, stop = start_match.group(1), stop_match.group(1)
@@ -25524,7 +25536,7 @@ else:
             message = "found undefined name '{name}' ({message})".format(name=name, message=misread_message)
         # (a call of one, as in 'fd(pairs)', or a pipe into one)
         elif name in ("fd", "fs") and not self.may_get_defined_later(scope, expr_setnames_context) and (
-            original.startswith("(", loc + len(name)) or re.search(r"(?:>|\.\.)[ \t]*\Z", original[:loc])
+            original.startswith("(", loc + len(name)) or re.search(r"(?:>|\.\.)[ \t]*\Z", before)
         ):
             message = "found undefined name '{name}' ('{name}' is only for literals, as in '{name}{{...}}', so use '{func}')".format(
                 name=name, func="frozendict" if name == "fd" else "frozenset",
@@ -25532,11 +25544,11 @@ else:
         # functions from other languages, as in 'typeof(x)' or 'xs |> length'
         if suggestion is None and misread is None and (name in other_language_functions or name in other_language_function_advice) and original.startswith(name, loc) and not self.may_get_defined_later(scope, expr_setnames_context) and (
             re.match(r"[ \t]*[$(]|[ \t]+(?!(?:in|is|if|and|or|not|else|for|then|as)\b)\w|[ \t]*`", original[loc + len(name):], re.U)
-            or re.search(r"(?:>|\.\.|`)[ \t]*\Z", original[:loc])
+            or re.search(r"(?:>|\.\.|`)[ \t]*\Z", before)
         ):
             func = other_language_functions.get(name)
             # (as in JavaScript's 'x instanceof C')
-            if name == "instanceof" and re.search(r"[\w)\]}][ \t]+\Z", original[:loc], re.U) and not original.startswith("(", loc + len(name)):
+            if name == "instanceof" and re.search(r"[\w)\]}][ \t]+\Z", before, re.U) and not original.startswith("(", loc + len(name)):
                 func = "`" + func + "`"
             if func is None:
                 message = "found undefined name '{name}' ({advice})".format(name=name, advice=other_language_function_advice[name])
@@ -25574,7 +25586,7 @@ else:
             ).format(name=name)
             suggestion = (except_match.group(1) + name, " as " + name)
         # a comment from another language, as in 'x = 1  // comment', which divides by 'comment'
-        if suggestion is None and re.search(r"[ \t]//[ \t]*\Z", original[:loc]):
+        if suggestion is None and re.search(r"[ \t]//[ \t]*\Z", before):
             message = "found undefined name '{name}' ('//' is floor division; to start a comment, use '#')".format(name=name)
             suggestion = ("//", "#")
         # a name that only the pattern of a matches test binds, as in 'a if x matches P(a) else b', which is more likely to be
