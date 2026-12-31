@@ -140,6 +140,7 @@ class Engine(object):
         self.compiler = InProcessCompiler()
         self.roots = roots or [os.getcwd()]
         self.cache = {}
+        self.pyright_servers = None  # the PyrightServers to check files with, if there are enough of them for it to be worth starting any
         self.notebooks = {}  # the path that the code in a notebook is analyzed as -> (the notebook's path, the Layout of its cells)
         from coconut.lsp.intel import coconut_source_for
         from coconut.lsp.overlay import Overlay
@@ -254,8 +255,9 @@ class Engine(object):
             for checker, available, run in (("pyright", pyright_available, run_pyright), ("mypy", mypy_available, run_mypy)):
                 if not checker_setting(self.settings, checker, available):
                     continue
+                kwargs = {"servers": self.pyright_servers} if checker == "pyright" else {}
                 try:
-                    found = run(path, good.source, good.compiled, self.overlay, self.roots)
+                    found = run(path, good.source, good.compiled, self.overlay, self.roots, **kwargs)
                 except CheckerFailed as err:
                     diagnostics.append(file_diagnostic(str(err)))
                     continue
@@ -595,6 +597,19 @@ def compile_command(engine, args):
 
 def check_command(engine, args):
     files = collect_coconut_files(args.paths)
+    if len(files) <= 1:
+        return check_files(engine, args, files)
+    from coconut.lsp.pyright_server import PyrightServers
+    # (which only starts any once there's something to check, and is much faster than starting Pyright for each file)
+    engine.pyright_servers = PyrightServers()
+    try:
+        return check_files(engine, args, files)
+    finally:
+        engine.pyright_servers.close()
+
+
+def check_files(engine, args, files):
+    """Check the given files, showing what's found in each one as soon as it's been checked, and get the exit code."""
     all_diags = []
     exit_code = 0
     for path in files:

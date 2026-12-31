@@ -3303,6 +3303,33 @@ def test_cli_check_project_environment(tmp_path, checker):
     assert code == 1 and ":2:10: error:" in out and "could not be resolved" not in out and "Cannot find" not in out, out + err
 
 
+def test_cli_check_shares_pyright(tmp_path, monkeypatch, capsys):
+    # checking several files only starts Pyright once, finds what checking each one by itself does, and leaves nothing running
+    pytest.importorskip("pyright")
+    from coconut.lsp import cli, pyright_server
+    (tmp_path / "shapes.coco").write_text("data Point(x: int, y: int)\nbad: str = Point(1, 2).x\n")
+    (tmp_path / "uses.coco").write_text("from shapes import Point\nother: str = Point(1, 2).y\n")
+    (tmp_path / "fine.coco").write_text("from shapes import Point\nfine: int = Point(1, 2).y\n")
+    started = []
+
+    class CountedServer(pyright_server.PyrightServer):
+        def __init__(self, *args):
+            super().__init__(*args)
+            started.append(self)
+
+    monkeypatch.setattr(pyright_server, "PyrightServer", CountedServer)
+    monkeypatch.chdir(tmp_path)
+
+    def get_errors(*paths):
+        assert cli.main(["check", "--pyright"] + list(paths)) in (0, 1)
+        return sorted(line for line in capsys.readouterr().out.splitlines() if ": error: " in line)
+
+    apart = get_errors("shapes.coco") + get_errors("uses.coco") + get_errors("fine.coco")
+    assert len(apart) == 2 and not started, apart
+    assert get_errors("shapes.coco", "uses.coco", "fine.coco") == apart
+    assert len(started) == 1 and started[0].proc.poll() is not None
+
+
 @pytest.mark.parametrize("target", ["3.8", "3.14", "sys"])
 @pytest.mark.parametrize("checker", ["pyright", "mypy"])
 def test_cli_check_forward_references(tmp_path, checker, target):
