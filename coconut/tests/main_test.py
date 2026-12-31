@@ -9498,7 +9498,7 @@ assert not imported, imported
                         color=False,
                         cwd=plugin_dir,
                     )
-                    output = stdout.replace("\r\n", "\n")
+                    output = stdout.replace("\r\n", "\n").replace(os.sep, "/")
                     assert retcode == expect_retcode, (retcode, stdout, stderr)
                     for expected in expect_output:
                         assert expected in output, "{expected!r} not in:\n{output}".format(expected=expected, output=output)
