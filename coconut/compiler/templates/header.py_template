@@ -423,6 +423,13 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     def data_fields_repr(self):
         """The __repr__ of a data type, which gets its fields without going through its __len__ and __iter__ (which namedtuple's goes through on PyPy 2)."""
         return self.__class__.__name__ + "(" + ", ".join(_coconut.map("%s=%r".__mod__, _coconut.zip(self._fields, _coconut.tuple.__iter__(self)))) + ")"
+    @staticmethod
+    def runtime_checkable(cls):
+        """What the class that an &: makes is decorated with, which is typing.runtime_checkable if all of the protocols that it's an intersection of are runtime-checkable, since inheriting from protocols that are isn't enough (isinstance gives a DeprecationWarning on Python 3.15+, and will raise a TypeError on 3.20+), and otherwise does nothing (but type checkers always see it as typing.runtime_checkable)."""
+        for base in cls.__bases__:{COMMENT.of_which_the_ones_that_arent_protocols_are_abstract_base_classes_like_Iterable_that_a_protocol_can_inherit_from}
+            if base is not _coconut.typing.Protocol and _coconut.getattr(base, "_is_protocol", False) and not base.__dict__.get("_is_runtime_protocol"):
+                return cls
+        return _coconut.typing.runtime_checkable(cls) if _coconut.getattr(cls, "_is_protocol", False) else cls{COMMENT.not_for_the_mock_of_typing_Protocol}
     unpacked_items = tuple
     @staticmethod
     def unpacked_mapping(mapping):

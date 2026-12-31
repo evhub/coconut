@@ -22449,10 +22449,11 @@ async with {iter_item} as {temp_var}:
                     defs += info["get_defs"](later_scope_kind, qualified_names)
 
             code_bases = order_base + replace_names(bases, qualified_names)
-            protocol_def = "class " + protocol_var + type_param_defs + "(" + code_bases + ", _coconut.typing.Protocol" + protocol_subscript + "): pass"
+            # (type checkers see the decorator as typing.runtime_checkable)
+            protocol_def = "@_coconut.runtime_checkable\nclass " + protocol_var + type_param_defs + "(" + code_bases + ", _coconut.typing.Protocol" + protocol_subscript + "): pass"
             later_def = None
             if later_scope_kind is not None:
-                protocol_call = "_coconut.types.new_class({name!r}, ({bases}, _coconut.typing.Protocol{params}))".format(
+                protocol_call = "_coconut.runtime_checkable(_coconut.types.new_class({name!r}, ({bases}, _coconut.typing.Protocol{params})))".format(
                     name=protocol_var,
                     # (an alias can't be the base class of anything, only what it's an alias for can)
                     bases=replace_names(code_bases, [(name, name + ".__value__") for name, info in zip(needed_code, needed_infos) if info is not None]),

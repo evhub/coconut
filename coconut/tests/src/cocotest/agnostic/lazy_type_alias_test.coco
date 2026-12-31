@@ -6,6 +6,7 @@ since its type aliases use names before they're defined."""
 import pickle
 import sys
 import typing
+import warnings
 
 from .util import assert_raises, assert_needs_package, hidden_modules
 
@@ -58,6 +59,65 @@ class DefinedLater:
 
 
 def any_of(x: typing.Any) -> typing.Any = x
+
+
+def runtime_intersections_test() -> bool:
+    """What &: makes from only runtime-checkable protocols is runtime-checkable (which on Python 3.15+ takes more than inheriting from them)."""
+    @typing.runtime_checkable
+    class Opens(typing.Protocol):
+        def open(self) -> int: ...
+    @typing.runtime_checkable
+    class Closes(typing.Protocol):
+        def close(self) -> str: ...
+    @typing.runtime_checkable
+    class Holds[T](typing.Protocol):
+        def held(self) -> T: ...
+    class Runs(typing.Protocol):
+        def run(self) -> int: ...
+    class Stops(typing.Protocol):
+        def stop(self) -> int: ...
+    class Door:
+        def open(self) -> int = 1
+        def close(self) -> str = "closed"
+        def held(self) -> int = 2
+        def run(self) -> int = 3
+        def stop(self) -> int = 4
+        def __len__(self) -> int = 5
+    class Window:
+        def open(self) -> int = 1
+
+    def use(x: object) -> int:
+        if isinstance(x, Opens &: Closes):
+            return x.open() + len(x.close())
+        return 0
+    assert use(Door()) == 7 and use(Window()) == use(1) == 0
+    OpensAndCloses = Opens &: Closes
+    assert issubclass(Door, OpensAndCloses) and not issubclass(Window, OpensAndCloses)
+    assert isinstance(Door(), Opens &: Closes &: Holds) and not isinstance(Window(), Opens &: Closes &: Holds)
+    assert isinstance(Door(), (Opens &: Holds[int]) &: Closes) and not isinstance(Window(), (Opens &: Holds[int]) &: Closes)
+    match Door():
+        case OpensAndCloses() as door:
+            assert door.open() == 1
+        case _:
+            assert False
+    # (abstract base classes that a Protocol can inherit from are runtime-checkable too)
+    assert isinstance(Door(), typing.Sized &: Opens) and not isinstance(Window(), typing.Sized &: Opens)
+    # (and so is what's made once an alias is evaluated)
+    type OpensLater = Opens &: Later  # pyright: ignore
+    @typing.runtime_checkable
+    class Later(typing.Protocol):
+        def held(self) -> int: ...
+    opens_later = any_of(OpensLater).__value__
+    opens_later = getattr(opens_later, "__value__", opens_later)
+    assert isinstance(Door(), opens_later) and not isinstance(Window(), opens_later)
+
+    # it isn't if any of them aren't, which depends on what they are rather than on what they're called
+    assert_raises(=> issubclass(Door, any_of(Runs &: Stops)), TypeError)
+    if sys.version_info >= (3, 15):
+        assert_raises(=> isinstance(Door(), any_of(Opens &: Runs)), (DeprecationWarning, TypeError))
+    any_of(typing).runtime_checkable(Runs)
+    assert isinstance(Door(), Runs &: Opens) and not isinstance(Window(), Runs &: Opens)
+    return True
 
 def bases_of(cls: typing.Any) -> typing.Any[] =
     cls = getattr(cls, "__origin__", cls)
@@ -134,5 +194,11 @@ def lazy_type_alias_test() -> bool:
     assert LocalClass.Alias.__value__.__args__[0].__name__ == "__Private"
     assert LocalClass.Alias.__value__.__args__[1] is bytes
     assert LocalClass.AttrAlias.__value__ == LocalClass.Alias.__value__
+
+    # (without typing_extensions, there are no runtime-checkable protocols below Python 3.8)
+    if sys.version_info >= (3, 8) or "typing_extensions" not in hidden_modules:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert runtime_intersections_test()
 
     return True

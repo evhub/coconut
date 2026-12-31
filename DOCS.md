@@ -1192,6 +1192,8 @@ Though Python doesn't let a class inherit from a type alias, which is what `&:` 
 
 Each `&:` makes a `Protocol` of its own, which usually makes no difference, since type checkers compare protocols by what's in them. Pyright does need the types of mutable attributes to be exactly the same, however, so for an attribute of a `Protocol` and of a class that implements it, define the type once in a `type` statement (e.g. `type CanAddAndSub = (+) &: (-)`) and use that for both.
 
+If all of the protocols are [`@runtime_checkable`](https://docs.python.org/3/library/typing.html#typing.runtime_checkable), so is their intersection, as in `isinstance(obj, Protocol1 &: Protocol2)`. Type checkers always let you use an intersection with `isinstance`, but if any of the protocols isn't runtime-checkable, that can raise a `TypeError`.
+
 See Coconut's [enhanced type annotation](#enhanced-type-annotation) for more information on how Coconut handles type annotations more generally.
 
 ##### Example
