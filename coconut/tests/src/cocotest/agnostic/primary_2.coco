@@ -5345,6 +5345,88 @@ cd' == b"abcd"
         def __aiter__(self) = 5
     for not_async in (=> aiter(5), => aiter(NotAsyncIterator()), => anext(5), => anext([], 1), => anext(count_to_2, 1, 2)):  # type: ignore
         assert_raises(not_async, TypeError)
+    # iter's and aiter's stop_value and stop_exception
+    class Stop(Exception)
+    class NotStop(Exception)
+    def from_script(*script):
+        """Get a function that returns each of the given items in turn, or raises the ones that are exceptions, and what's left of them."""
+        left = list(script)
+        def next_in_script() =
+            item = left.pop(0)
+            if item `isinstance` Exception:
+                raise item
+            item
+        return next_in_script, left
+    def get_script(*script) = from_script(*script)[0]
+    assert list(iter(get_script(1, 2, Stop()), stop_exception=Stop)) == [1, 2]
+    assert list(iter(get_script(1, 2, 3), stop_value=2)) == [1]
+    assert list(iter(get_script(1, 2, Stop()), 2, stop_exception=Stop)) == [1] == list(iter(get_script(1, Stop()), 2, stop_exception=Stop))
+    assert list(iter(get_script(1, 2, Stop()), stop_value=None, stop_exception=(NotStop, Stop))) == [1, 2]
+    assert list(iter(get_script(1, StopIteration()), stop_value=2)) == [1] == list(iter(get_script(1, StopIteration()), stop_exception=StopIteration))
+    # (including indirectly)
+    assert get_script(1, 2, Stop()) |> iter$(stop_exception=Stop) |> list == [1, 2]
+    until_stop = iter$(?, stop_exception=Stop)
+    assert until_stop(get_script(1, 2, Stop())) |> list == [1, 2] == call(iter, get_script(1, 2, Stop()), stop_exception=Stop) |> list
+    stop_kwargs = {"stop_exception": Stop}
+    assert list(iter(get_script(1, 2, Stop()), **stop_kwargs)) == [1, 2]
+    assert f"{iter(get_script(1, 2, Stop()), stop_exception=Stop) |> list}" == "[1, 2]"
+    def tail_iter(func) = iter(func, stop_exception=Stop)
+    assert get_script(1, 2, Stop()) |> tail_iter |> list == [1, 2]
+    # (once it has stopped, it doesn't call the function again)
+    script_func, script_left = from_script(1, NotStop(), StopIteration(), 2, Stop(), 3)
+    script_iter = iter(script_func, stop_exception=Stop)
+    assert iter(script_iter) is script_iter and next(script_iter) == 1
+    assert_raises(=> next(script_iter), NotStop)
+    try:
+        next(script_iter)
+    except RuntimeError as err:
+        assert err.__cause__ `isinstance` StopIteration
+    else:
+        assert False
+    assert (list(script_iter), next(script_iter, None), script_left) == ([2], None, [3])
+    if sys.version_info < (3, 16):
+        assert iter(int, stop_exception=ValueError) |> pickle_round_trip |> next == 0
+    class Awaited:
+        """What awaiting gives a function's result right away."""
+        def __init__(self, func):
+            self.func = func
+        def __await__(self):
+            return self.func()
+            yield
+    def aget_script(*script):
+        next_in_script, left = from_script(*script)
+        return (=> Awaited(next_in_script)), left
+    def collect_now(async_iterator):
+        items = []
+        while True:
+            try:
+                items.append(await_now(anext(async_iterator)))
+            except StopAsyncIteration:
+                return items
+    assert collect_now(aiter(aget_script(1, 2, Stop())[0], stop_exception=Stop)) == [1, 2]
+    assert collect_now(aiter(aget_script(1, 2, 3)[0], 2)) == [1] == collect_now(aiter(aget_script(1, 2, 3)[0], stop_value=2))
+    assert collect_now(aget_script(1, Stop())[0] |> aiter$(?, 2, stop_exception=(NotStop, Stop))) == [1]
+    assert collect_now(aiter(aget_script(1, StopAsyncIteration())[0], 2)) == [1]
+    new_aiter = aiter
+    assert collect_now(new_aiter(aget_script(1, Stop())[0], **stop_kwargs)) == [1]
+    script_func, script_left = aget_script(1, NotStop(), StopAsyncIteration(), 2, Stop(), 3)
+    script_aiter = aiter(script_func, stop_exception=Stop)
+    assert aiter(script_aiter) is script_aiter
+    first_item = script_aiter.__anext__()
+    assert len(script_left) == 6
+    assert await_now(first_item) == 1
+    assert_raises(=> await_now(anext(script_aiter)), NotStop)
+    try:
+        await_now(anext(script_aiter))
+    except RuntimeError as err:
+        assert err.__cause__ `isinstance` StopAsyncIteration
+    else:
+        assert False
+    assert (collect_now(script_aiter), collect_now(script_aiter), script_left) == ([2], [], [3])
+    for bad_stop in (=> iter(5, stop_exception=Stop), => iter([], stop_value=1), => iter(int, 1, stop_value=1), => iter(int, 1, Stop), => iter(int, stop=1)):  # type: ignore
+        assert_raises(bad_stop, TypeError)
+    for bad_stop in (=> aiter(5, stop_exception=Stop), => aiter(count_to_2, 1), => aiter(int, 1, stop_value=1), => aiter(int, 1, Stop), => aiter(int)):  # type: ignore
+        assert_raises(bad_stop, TypeError)
     # operator definition syntax for Python operators defines their magic methods (#675)
     data OpVec(x, y):
         def self + other = OpVec(self.x + other.x, self.y + other.y)

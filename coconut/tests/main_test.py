@@ -8931,6 +8931,25 @@ from .missing import *
             finally:
                 shutil.rmtree(run_dir)
 
+    def test_site_install(self):
+        from coconut.command import command
+        from coconut.exceptions import CoconutException
+        get_python_lib = command.get_python_lib
+        with using_temp_files({"site_dir/other.pth": ""}) as temp_dir:
+            site_dir = os.path.join(temp_dir, "site_dir")
+            command.get_python_lib = lambda: site_dir
+            try:
+                command.Command().site_install()
+                assert sorted(os.listdir(site_dir)) == ["other.pth", "zcoconut.pth", "zcoconut.start"]
+                # (adding a directory does what Python does for the ones that it has when it starts)
+                call_python(["-c", "import site, sys; site.addsitedir(" + ascii(site_dir) + "); assert 'coconut.api' in sys.modules"])
+                command.Command().site_uninstall()
+                assert os.listdir(site_dir) == ["other.pth"]
+                with pytest.raises(CoconutException):
+                    command.Command().site_uninstall()
+            finally:
+                command.get_python_lib = get_python_lib
+
     def test_module_arg_with_auto_compilation(self):
         # what automatic compilation does in the process that runs the module, as with --site-install, has to be the same as what
         #  -m does, without compiling, or warning about, anything twice

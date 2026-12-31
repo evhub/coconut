@@ -91,7 +91,7 @@ from coconut.constants import (
     mypy_install_arg,
     jupyter_install_arg,
     mypy_builtin_regex,
-    coconut_pth_file,
+    coconut_startup_files,
     error_color_code,
     jupyter_console_commands,
     base_default_jobs,
@@ -2933,19 +2933,21 @@ class Command(object):
                 self.stop_watching = None
 
     def site_install(self):
-        """Add Coconut's pth file to site-packages."""
+        """Add the files that make Python import coconut.api when it starts to site-packages."""
         python_lib = get_python_lib()
 
-        shutil.copy(coconut_pth_file, python_lib)
-        logger.show_sig("Added %s to %s" % (os.path.basename(coconut_pth_file), python_lib))
+        for startup_file in coconut_startup_files:
+            shutil.copy(startup_file, python_lib)
+            logger.show_sig("Added %s to %s" % (os.path.basename(startup_file), python_lib))
 
     def site_uninstall(self):
-        """Remove Coconut's pth file from site-packages."""
+        """Remove what site_install adds from site-packages."""
         python_lib = get_python_lib()
-        pth_file = os.path.join(python_lib, os.path.basename(coconut_pth_file))
 
-        if os.path.isfile(pth_file):
-            os.remove(pth_file)
-            logger.show_sig("Removed %s from %s" % (os.path.basename(coconut_pth_file), python_lib))
-        else:
-            raise CoconutException("failed to find %s file to remove" % (os.path.basename(coconut_pth_file),))
+        # (older versions of Coconut only added some of them)
+        installed_files = [filepath for filepath in (os.path.join(python_lib, os.path.basename(startup_file)) for startup_file in coconut_startup_files) if os.path.isfile(filepath)]
+        if not installed_files:
+            raise CoconutException("failed to find %s file to remove" % (os.path.basename(coconut_startup_files[0]),))
+        for installed_file in installed_files:
+            os.remove(installed_file)
+            logger.show_sig("Removed %s from %s" % (os.path.basename(installed_file), python_lib))

@@ -122,6 +122,53 @@ def py35_test() -> bool:
         except StopAsyncIteration:
             return True
     assert loop.run_until_complete(anext_test()) is True
+    async def aiter_stop_test():
+        class Stop(Exception)
+        def get_queue(*items):
+            queue = asyncio.Queue()
+            for item in items:
+                queue.put_nowait(item)
+            async def get_item():
+                item = await asyncio.wait_for(queue.get(), 10)
+                if item is None:
+                    raise Stop()
+                return item
+            return get_item
+        items: typing.List[int] = []
+        async for item in aiter(get_queue(1, 2, None), stop_exception=Stop):
+            items.append(item)
+        async for item in aiter(get_queue(3, 4, None), stop_value=4):
+            items.append(item)
+        async for item in get_queue(5, 6, None) |> aiter$(?, 7, stop_exception=(ValueError, Stop)):
+            items.append(item)
+        assert items == [1, 2, 3, 5, 6]
+        # (it can be used by more than one task at once, stopped while it's waiting, and used after that)
+        async def get_later(get_item):
+            await asyncio.sleep(0)
+            return await get_item()
+        async def next_or_3(items):
+            try:
+                return await anext(items)
+            except StopAsyncIteration:
+                return 3
+        shared = aiter(get_later$(get_queue(1, 2, None, None)), stop_exception=Stop)
+        got = await asyncio.gather(*[asyncio.ensure_future(next_or_3(shared)) for _ in range(4)])
+        assert sorted(got) == [1, 2, 3, 3]
+        never = asyncio.Event()
+        async def wait_first():
+            if not never.is_set():
+                never.set()
+                await asyncio.sleep(100)
+            return 5
+        waiting = aiter(wait_first, stop_exception=Stop)
+        task = asyncio.ensure_future(waiting.__anext__())
+        await asyncio.wait_for(never.wait(), 10)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            return await anext(waiting) == 5
+    assert loop.run_until_complete(aiter_stop_test()) is True
 
     async def arec(x) = await arec(x-1) if x else x
     async def atest():

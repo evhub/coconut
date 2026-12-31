@@ -40,6 +40,7 @@ from __coconut__ import (
     _coconut_SupportsLe as _coconut_SupportsLe,
     _coconut_SupportsGt as _coconut_SupportsGt,
     _coconut_SupportsGe as _coconut_SupportsGe,
+    _coconut_iter as _coconut_iter,
     _coconut_iter_getitem as _coconut_iter_getitem,
     _coconut_base_compose as _coconut_base_compose,
     _coconut_forward_compose as _coconut_forward_compose,

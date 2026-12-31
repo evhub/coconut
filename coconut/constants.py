@@ -1660,7 +1660,11 @@ interpreter_uses_coconut_breakpoint = True
 interpreter_uses_incremental = get_bool_env_var("COCONUT_INTERPRETER_USE_INCREMENTAL_PARSING", True)
 
 command_resources_dir = os.path.join(base_dir, "command", "resources")
-coconut_pth_file = os.path.join(command_resources_dir, "zcoconut.pth")
+# (as of Python 3.15, .start files are what runs code when Python starts, instead of import lines in .pth files, which will be ignored from 3.18 on)
+coconut_startup_files = (
+    os.path.join(command_resources_dir, "zcoconut.pth"),
+    os.path.join(command_resources_dir, "zcoconut.start"),
+)
 auto_compilation_site_dir = os.path.join(base_dir, "command", "auto_compilation_site")
 spawned_main_script = os.path.join(base_dir, "command", "spawned_main.py")
 

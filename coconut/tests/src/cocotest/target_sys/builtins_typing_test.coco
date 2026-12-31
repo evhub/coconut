@@ -2199,6 +2199,27 @@ def function_builtins_typing_test() -> bool:
     assert flip(three)(1.0, "a", 1) == (1, "a", 1.0)
     assert flip(three, 2)("a", 1, 1.0) == (1, "a", 1.0)
 
+    # iter's and aiter's stop_value and stop_exception
+    digits = [3, 2, 1]
+    stopped = iter(digits.pop, stop_exception=IndexError)
+    if TYPE_CHECKING:
+        assert_type(stopped, Iterator[int])
+        assert_type(iter(show$(1), stop_value="2"), Iterator[str])
+        assert_type(iter(show$(1), "2", stop_exception=(IndexError, KeyError)), Iterator[str])
+        assert_type(iter(=> digits.pop() if digits else None, stop_value=None), Iterator[int])
+        assert_type(digits.pop |> iter$(stop_exception=IndexError) |> list, List[int])
+        iter(5, stop_exception=IndexError)  # type: ignore
+        iter(digits.pop, stop_exception="IndexError")  # type: ignore
+        async def next_digit() -> int = digits.pop()
+        async def next_or_none() -> int? = digits.pop() if digits else None
+        assert_type(aiter(next_digit, stop_exception=IndexError), AsyncIterator[int])
+        assert_type(aiter(next_digit, 1), AsyncIterator[int])
+        assert_type(aiter(next_digit, stop_value=1, stop_exception=(IndexError, KeyError)), AsyncIterator[int])
+        assert_type(aiter(next_or_none, None), AsyncIterator[int])
+        aiter(digits.pop, stop_exception=IndexError)  # type: ignore
+        aiter(next_digit)  # type: ignore
+    assert list(stopped) == [1, 2, 3]
+
     # lift and lift_apart
     if TYPE_CHECKING:
         assert_type(lift(add).func(1, 2), int)

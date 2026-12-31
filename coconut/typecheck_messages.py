@@ -69,6 +69,7 @@ builtin_func_names = {
 
 # Coconut's stubs give these built-ins (and these exceptions, warnings, and protocols) the name _coconut_<name>
 builtin_names = (
+    "iter",
     "map",
     "zip",
     "zip_longest",

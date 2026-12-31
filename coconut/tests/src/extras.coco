@@ -12748,6 +12748,9 @@ def test_reused_iterators() -> bool:
         "items = iter(enumerate(xs))\nnext(items)\nf(*items)",
         "items = reiterable(enumerate(xs))\nfor x in items:\n    if x: break\nf(*items)",
         "items = map(f, iter(xs))\nnext(items)\nf(*items)",
+        "items = map(f, iter(xs, stop_exception=ys))\nnext(items)\nf(*items)",
+        "items = map(f, xs |> iter)\nnext(items)\nf(*items)",
+        "items = map(f, xs |> iter$(stop_exception=ys))\nnext(items)\nf(*items)",
         "items = zip((x for x in xs), iter(ys))\nnext(items)\nf(*items)",
         "items = py_enumerate(xs)\nnext(items)\nf(*items)",
         "items = enumerate(xs) |> list\nfor x in items:\n    if x: break\nf(*items)",
@@ -14799,6 +14802,58 @@ def test_eager_calls() -> bool:
     lines = parse("a = (\n    xs\n    |> map$(x => x + 1)\n    |> filter$(\n        x => x > 0\n    )\n    |> list\n)\n", "block")
     for ln, part in ((2, "xs for"), (3, "[x + 1] if"), (5, "_coconut_comp_x > 0")):
         assert any(part in line and f"  #{ln} (line" in line for line in lines.splitlines()), lines
+    setup()
+    return True
+
+
+def test_iter_calls() -> bool:
+    """Test that only the uses of iter that need Python 3.16's new arguments compile to anything other than iter itself."""
+    setup(target="3.13", line_numbers=False)
+    def compiled(line, before="") = parse(before + "a = " + line + "\n", "block").rstrip().rsplit("a = ", 1)[-1]
+    for line, out in (
+        ("iter(f, stop_exception=E)", "_coconut_iter(f, stop_exception=E)"),
+        ("iter(f, stop_value=1)", "_coconut_iter(f, stop_value=1)"),
+        ("iter(f, 1, stop_exception=(E, F))", "_coconut_iter(f, 1, stop_exception=(E, F))"),
+        ("iter(f, **kwargs)", "_coconut_iter(f, **kwargs)"),
+        ("iter(iter(f, stop_exception=E))", "iter(_coconut_iter(f, stop_exception=E))"),
+        ("iter(iter(f, 1), stop_exception=E)", "_coconut_iter(iter(f, 1), stop_exception=E)"),
+        ("iter$(?, stop_exception=E)", "_coconut_partial(_coconut_iter, stop_exception=E)"),
+        ("f |> iter$(stop_exception=E)", "(_coconut_iter)(f, stop_exception=E)"),
+        ("call(iter, f, stop_exception=E)", "call(_coconut_iter, f, stop_exception=E)"),
+        ("(x => iter(x, stop_exception=E))", "(lambda x: _coconut_iter(x, stop_exception=E))"),
+        ('f"{iter(f, stop_exception=E)}{iter(f, 1)}"', 'f"{_coconut_iter(f, stop_exception=E)}{iter(f, 1)}"'),
+        # what doesn't use the new arguments, or isn't the built-in
+        ("iter(xs)", "iter(xs)"),
+        ("iter(f, 1)", "iter(f, 1)"),
+        ("iter(*args)", "iter(*args)"),
+        ("iter(f(stop_exception=E))", "iter(f(stop_exception=E))"),
+        ("iter(f, stop_exception == E)", "iter(f, stop_exception == E)"),
+        ("xs |> iter", "(iter)(xs)"),
+        ("map(iter, xs)", "map(iter, xs)"),
+        ("f(iter(xs), stop_exception=E)", "f(iter(xs), stop_exception=E)"),
+        ("x.iter(f, stop_exception=E)", "x.iter(f, stop_exception=E)"),
+        ("'iter(f, stop_exception=E)'", "'iter(f, stop_exception=E)'"),
+    ):
+        assert compiled(line) == out, (line, compiled(line), out)
+    # iter might be something else
+    for before in ("from f import *\n", "def g():\n    global iter\n    iter = 1\n", "def g(iter):\n    return iter\n", "g = (iter => iter)\n"):
+        out = compiled("iter(f, stop_exception=E)", before)
+        assert " is _coconut.iter else iter)(f, stop_exception=E)" in out or " is not _coconut.iter else _coconut_iter)(f, stop_exception=E)" in out, (before, out)
+        assert compiled("iter(xs)", before) == "iter(xs)", before
+    setup(target="sys", line_numbers=False)
+    exec_vars: dict = {}
+    exec(parse("""
+def g(\\iter) = iter(1, stop_exception=2)
+def until(func, exc) = iter(func, stop_exception=exc)
+def until_f(func, exc) = f"{list(iter(func, stop_exception=exc))}"
+class A:
+    def iter(self, x, stop_exception) = (x, stop_exception)
+    def items(self) = (self.iter(3, stop_exception=4), list(iter([5].pop, stop_exception=IndexError)))
+""", "exec"), exec_vars)
+    assert exec_vars["g"]((x, stop_exception) => (x, stop_exception)) == (1, 2)
+    assert exec_vars["until"]([1, 2].pop, IndexError) |> list == [2, 1]
+    assert exec_vars["until_f"]([1, 2].pop, (KeyError, IndexError)) == "[2, 1]"
+    assert exec_vars["A"]().items() == ((3, 4), [5])
     setup()
     return True
 
@@ -18176,6 +18231,7 @@ def test_extras() -> bool:
         assert test_shown_patterns() is True
         assert test_match_explanations() is True
         assert test_eager_calls() is True
+        assert test_iter_calls() is True
         assert test_eager_generator_expressions() is True
         assert test_eager_lazy_lists() is True
         assert test_direct_calls() is True
