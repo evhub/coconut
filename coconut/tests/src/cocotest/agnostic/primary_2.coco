@@ -3310,6 +3310,9 @@ def primary_test_2_part_2() -> bool:
     assert (=> _)(5) == 5 == (def => _)(5)
     assert ((x, y) => (x, y))(1, 2) == (1, 2) == (def (x, y) => (x, y))(1, 2)
     assert (def (int(x)) => x)(5) == 5 == (def (int -> x) => x)("5")
+    assert "12px" matches (safe_call$(int) -> Expected(12)) + "px"
+    assert not ("apx" matches (safe_call$(int) -> Expected(_)) + "px")
+    assert_raises((def ((int -> n) + "px") => n)$("apx"), ValueError)
     assert (def (x: int) -> int => x)(5) == 5 == (def (int(x)) -> int => x)(5)
     assert (x ⇒ x)(5) == 5 == (def x ⇒ x)(5)
     assert f"a: { "abc" }" == "a: abc" == f'a: { 'abc' }'

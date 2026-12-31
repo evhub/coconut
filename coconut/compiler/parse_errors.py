@@ -1444,7 +1444,7 @@ def string_split_message(text, start, end, loc):
         if cls_loc <= loc:
             return (
                 "what's joined with a string in a pattern has to be a name, which matches a string (as in '" + name + "')"
-                + ("" if cls == "str" else " or, to convert it, a view pattern in parentheses (as in '(" + cls + " -> " + name + ")', which raises any error that '" + cls + "' does)"),
+                + ("" if cls == "str" else " or, to convert it, a view pattern in parentheses (as in '(" + cls + " -> " + name + ")', which raises any error that '" + cls + "' does, or '(safe_call$(" + cls + ") -> Expected(" + name + "))', which just doesn't match then)"),
                 cls_loc,
             )
     return None

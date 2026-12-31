@@ -1004,7 +1004,7 @@ duplicate data field 'x' (line 1)
         ("p |> (.x += 1; .y -= z)", "an update section only makes one update (to make several, chain update sections with '..>': '(.x += 1) ..> (.y -= z)')"),
         ("p |> (.x += 1; 5)", "';' separates statements, so it can't go inside parentheses"),
         ("match s:\n    case str(k) + ':' + v: pass", "what's joined with a string in a pattern has to be a name, which matches a string (as in 'k') (line 2)"),
-        ("def f(s) = match s:\n    case (k + ':' + int(v), 2) = v", "has to be a name, which matches a string (as in 'v') or, to convert it, a view pattern in parentheses (as in '(int -> v)', which raises any error that 'int' does)"),
+        ("def f(s) = match s:\n    case (k + ':' + int(v), 2) = v", "has to be a name, which matches a string (as in 'v') or, to convert it, a view pattern in parentheses (as in '(int -> v)', which raises any error that 'int' does, or '(safe_call$(int) -> Expected(v))', which just doesn't match then)"),
         ("s matches 'a' + int(_)", "what's joined with a string in a pattern has to be a name"),
         ("x = y matches n if n > 1", "or, since the pattern of a 'matches' test can't have a guard, use 'and' (as in 'x matches int() and x > 0')"),
         ("case def f:\n    case([*_, x if x > 0, *_]) = x", "or, for a guard, put the 'if' after the whole pattern (or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]')"),
