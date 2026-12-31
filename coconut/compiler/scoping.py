@@ -675,8 +675,8 @@ class SuperFinder(Renamer):
         self.super_code = super_code
 
     def add_super_args(self, code):
-        """Get the given compiled code of a module with what super_code gives for the name of the class and that of the first
-        parameter of the function in place of each super() in a comprehension."""
+        """Get the given compiled code of a module with what super_code gives for the name of the class, that of the first
+        parameter of the function, and whether the function is a method in place of each super() in a comprehension."""
         all_toks = self.go_through(code, Scope("root"))
         super_args = {}
         for use in self.uses:
@@ -695,7 +695,7 @@ class SuperFinder(Renamer):
 
     def get_comp_super_args(self, use):
         """Get what the class and the first parameter of the function that the given use of super is in a comprehension in are
-        called, or None if it isn't in one, or if super() doesn't work there on any Python."""
+        called and whether that function is a method, or None if it isn't in one, or if super() doesn't work there on any Python."""
         scope = use.scope
         while scope.kind == "comprehension" and not scope.is_generator:
             scope = scope.parent
@@ -718,7 +718,7 @@ class SuperFinder(Renamer):
             outer_scope = outer_scope.parent
             if outer_scope.kind == "class":
                 cls_name = outer_scope.class_name + "." + cls_name
-        return cls_name, param
+        return cls_name, param, scope.def_scope is not None and scope.def_scope.kind == "class"
 
 
 class HandlerDeclarationMover(Renamer):

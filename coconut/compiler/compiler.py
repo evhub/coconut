@@ -8887,11 +8887,13 @@ if TYPE_CHECKING:
         ):
             return inputstring
 
-        def super_code(cls_name, param):
-            """Get the code for super(), given what the class and the first parameter of the function that it's in are called."""
+        def super_code(cls_name, param, is_method):
+            """Get the code for super(), given what the class and the first parameter of the function that it's in are called, and
+            whether that function is a method."""
             # (MyPy doesn't know __class__, and only checks what's called on super() if it's called directly by that name; type
-            #  checkers don't know that the first argument of a pattern-matching function is an instance of the class)
-            if param == match_first_arg_var:
+            #  checkers don't know that the first argument of a pattern-matching function, or of a function in a method, is an
+            #  instance of the class)
+            if param == match_first_arg_var or not is_method:
                 param = "_coconut.super_obj(" + param + ", lambda: " + cls_name + ")"
             return "super(_coconut.super_class(lambda: TYPE_CHECKING or __class__, lambda: " + cls_name + "), " + param + ")"
         return SuperFinder(self, super_code).add_super_args(inputstring)

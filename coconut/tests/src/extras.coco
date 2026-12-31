@@ -5925,7 +5925,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
             ("def f(me, x) = [{y: super().f(y) for y in z} for z in x]", "me"),
             ("def f(me, x) = [y for z in x for y in super().f(z)]", "me"),
             ("def f(me, x) = [f'{super().f(y)}' for y in x]", "me"),
-            ("def f(me, x):\n        g = lambda you: [super().f(y) for y in x]\n        return g(me)", "you"),
+            ("def f(me, x):\n        g = lambda you: [super().f(y) for y in x]\n        return g(me)", "_coconut.super_obj(you, lambda: A)"),
             ("match def f(me, [x]) = [super().f(y) for y in x]", "_coconut.super_obj(_coconut_match_first_arg, lambda: A)"),
         ):
             super_class = "super(_coconut.super_class(lambda: TYPE_CHECKING or __class__, lambda: A), " + super_arg + ").f("
