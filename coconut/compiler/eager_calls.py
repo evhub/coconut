@@ -590,6 +590,8 @@ class EagerCallConverter(object):
 
     def convert_lazy(self):
         """Use just an iterator for each of the lazy lists and chains that are only iterated over once."""
+        if "lazy_list(" not in self.code:
+            return
         for match in reversed(list(lazy_regex.finditer(self.code))):
             start = match.start()
             # (this one could have been part of another chain, since what's after it has been converted already)

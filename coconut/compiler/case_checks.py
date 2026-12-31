@@ -760,6 +760,67 @@ def same_literal(comp, const, other_const):
     return reftype == other_reftype == "str" and data[0] == other_data[0] and str_matches[0].group(1) == str_matches[1].group(1)
 
 
+def const_key(comp, const):
+    """Get something that's only equal for two constants from patterns if same_literal could hold for them, or None if we can't tell."""
+    if not isinstance(const, str) or not is_literal(const):
+        return None
+    str_match = python_str_pattern_regex.match(const)
+    if str_match is None:
+        return "code", const
+    reftype, data = comp.get_ref(None, str_match.group(2))
+    return (str_match.group(1), data[0]) if reftype == "str" else None
+
+
+def distinct_part(comp, tokens, path=()):
+    """Get (where it is, what it is) for a part of the given pattern such that if another pattern has something else in the same
+    place, neither can match anything that the other one does (so pattern_covers and takes_non_sequences don't hold for them),
+    or None if we can't find any."""
+    tokens = strip_names(tokens)
+    if "const" in tokens:
+        key = const_key(comp, tokens[0])
+        return None if key is None else (path + ("const",), key)
+    elif "data" in tokens or "class" in tokens or "data_or_class" in tokens:
+        # (int patterns also match bools)
+        return path + ("class",), "int" if tokens[0] == "bool" else tokens[0]
+    elif is_sequence_pattern(tokens):
+        parts = sequence_parts(tokens)
+        if parts is not None and parts[1] is None:
+            for i, item in enumerate(parts[0]):
+                found = distinct_part(comp, item, path + (len(parts[0]), i))
+                if found is not None:
+                    return found
+    elif "dict" in tokens:
+        keys = [const_key(comp, key) for key, _ in tokens[0]]
+        for key, (_, item) in zip(keys, tokens[0]):
+            if key is not None and keys.count(key) == 1:
+                found = distinct_part(comp, item, path + (key,))
+                if found is not None:
+                    return found
+    return None
+
+
+class EarlierCases(object):
+    """The indices of the cases before one, where only those that might match something that it does have to be looked at, since
+    looking at every pair of cases takes a long time when there are many of them."""
+
+    def __init__(self):
+        # {where the distinct_part of a case is or None if it doesn't have one: {what it is: [the index of the case, ...]}}
+        self.by_part = {}
+
+    def add(self, comp, ind, patterns):
+        """Add the case with the given index and patterns, returning the indices of those before it that it could have in common with."""
+        path, part = next((found for found in (distinct_part(comp, tokens, (i,)) for i, tokens in enumerate(patterns)) if found is not None), (None, None))
+        earlier = []
+        for other_path, inds in self.by_part.items():
+            if path is None or other_path != path:
+                for other_inds in inds.values():
+                    earlier += other_inds
+            else:
+                earlier += inds.get(part, ())
+        self.by_part.setdefault(path, {}).setdefault(part, []).append(ind)
+        return sorted(earlier)
+
+
 def any_pattern_covers(comp, pairs, names):
     """Whether pattern_covers holds for any of the given (pattern, other pattern) pairs (which adds only that one's names to names)."""
     for tokens, other_tokens in pairs:

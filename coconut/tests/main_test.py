@@ -27,6 +27,7 @@ import re
 import shutil
 import functools
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
@@ -5350,6 +5351,11 @@ def rm_path(path, allow_keep=False):
         return
     try:
         if os.path.isdir(path):
+            if WINDOWS:
+                # (Windows can't delete read-only files, which Git makes)
+                for dirpath, _, filenames in os.walk(path):
+                    for filename in filenames:
+                        os.chmod(os.path.join(dirpath, filename), stat.S_IREAD | stat.S_IWRITE)
             shutil.rmtree(path)
         elif os.path.isfile(path):
             os.remove(path)

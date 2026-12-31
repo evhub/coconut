@@ -33,6 +33,7 @@ from coconut.constants import (
     close_chars,
     tabideal,
 )
+from coconut.util import lazy_regex
 
 # -----------------------------------------------------------------------------------------------------------------------
 # STATEMENTS:
@@ -41,20 +42,20 @@ from coconut.constants import (
 def_prefixes = r"(?:(?:async|match|addpattern|copyclosure|yield)[ \t]+)*"
 
 # (so it doesn't end in the '=' that starts a block)
-ends_in_op_regex = re.compile(r"[=!<>+*/%&|^@~?:-]=$")
-comment_regex = re.compile(r"(?:^|[ \t]+)#.*$")
+ends_in_op_regex = lazy_regex(r"[=!<>+*/%&|^@~?:-]=$")
+comment_regex = lazy_regex(r"(?:^|[ \t]+)#.*$")
 
-brackets_regex = re.compile(r"\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\}")
-block_start_regex = re.compile(r"(?<![=!<>])=(?!=)|:[ \t]*\S")
-passthrough_regex = re.compile(r"\\[\\(]")
+brackets_regex = lazy_regex(r"\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\}")
+block_start_regex = lazy_regex(r"(?<![=!<>])=(?!=)|:[ \t]*\S")
+passthrough_regex = lazy_regex(r"\\[\\(]")
 # how far to look for the end of an expression in an f-string
 max_f_str_lines = 20
 
-special_regex = re.compile(r"""#|\\|[rbfut]*(?:\"\"\"|'''|"|')|[()\[\]{}]""", re.I)
+special_regex = lazy_regex(r"""#|\\|[rbfut]*(?:\"\"\"|'''|"|')|[()\[\]{}]""", re.I)
 
 # lines that start a statement even if there's a bracket before them that isn't closed, unless they're indented by more than the
 #  statement that it's in
-stmt_start_regex = re.compile(
+stmt_start_regex = lazy_regex(
     r"(?:"
     + def_prefixes + r"(?:case[ \t]+)?def[ \t]+[\w`]"
     + r"|class[ \t]+\w+[ \t]*[(:\[]"
@@ -70,31 +71,31 @@ stmt_start_regex = re.compile(
     re.U,
 )
 # lines that probably go on with what's in brackets
-continuation_regex = re.compile(r"[)\]},.|&^+*/%<>=?:;-]|(?:and|or|in|is|else|if|for|not|as|from|async|then|where|matches)\b", re.U)
+continuation_regex = lazy_regex(r"[)\]},.|&^+*/%<>=?:;-]|(?:and|or|in|is|else|if|for|not|as|from|async|then|where|matches)\b", re.U)
 
 # what a string that's really what's between two others looks like
-code_in_str_regex = re.compile(
+code_in_str_regex = lazy_regex(
     def_prefixes + r"(?:case[ \t]+)?def[ \t]+\w+[ \t]*[(\[:]|(?:class|data|union)[ \t]+\w+.*:$|import[ \t]+\w+$|from[ \t]+[\w.]+[ \t]+import\b|return[ \t]+.*$",
     re.U,
 )
 
 # (a 'where' that's missing its ':' is one too)
-clause_regex = re.compile(r"(?:(?:elif|else|except|finally|case(?![ \t]+(?:def|data)\b))\b|where[ \t]*(?::|$|[^\W\d]\w*[ \t]*=(?!=)))", re.U)
+clause_regex = lazy_regex(r"(?:(?:elif|else|except|finally|case(?![ \t]+(?:def|data)\b))\b|where[ \t]*(?::|$|[^\W\d]\w*[ \t]*=(?!=)))", re.U)
 # a line that a custom operator is declared or imported on (and not one that just has something else called operator on it)
-operator_regex = re.compile(r"\boperator[ \t]+(?!(?:import|as)\b|[=,)#](?:[ \t\w]|$))\S", re.U)
+operator_regex = lazy_regex(r"\boperator[ \t]+(?!(?:import|as)\b|[=,)#](?:[ \t\w]|$))\S", re.U)
 
 # what could have been meant to declare or import a custom operator
-maybe_operator_regex = re.compile(r"[^\w@\"'()\[\]{}]|operator\b|\w+[ \t]+[^\w\s=({\[\"']+(?:[ \t]*#.*)?$|\w*[ \t]*(?:from|import)\b|fr|im", re.U)
+maybe_operator_regex = lazy_regex(r"[^\w@\"'()\[\]{}]|operator\b|\w+[ \t]+[^\w\s=({\[\"']+(?:[ \t]*#.*)?$|\w*[ \t]*(?:from|import)\b|fr|im", re.U)
 other_symbols = ("*", ".", "..", "...", ";", ":", "=", "\\", "->", "|")
-operator_name_regex = re.compile(r"\boperator[ \t]+([^\s,)]+)", re.U)
-unknown_operator_regex = re.compile(r"^unknown operator '([^']+)'", re.U)
-symbols_regex = re.compile(r"[^\s\w,()\[\]{}\"'#]+", re.U)
+operator_name_regex = lazy_regex(r"\boperator[ \t]+([^\s,)]+)", re.U)
+unknown_operator_regex = lazy_regex(r"^unknown operator '([^']+)'", re.U)
+symbols_regex = lazy_regex(r"[^\s\w,()\[\]{}\"'#]+", re.U)
 
-def_regex = re.compile(def_prefixes + r"def\b", re.U)
-case_def_regex = re.compile(r"case[ \t]+def\b", re.U)
-async_def_regex = re.compile(r"(?:\w+[ \t]+)*?async[ \t]+(?:\w+[ \t]+)*?def\b", re.U)
-def_name_regex = re.compile(r"def[ \t]+(\w+)[ \t]*(?:[(\[:=]|$)", re.U)
-header_regex = re.compile(r"(?:match[ \t]+)?(async[ \t]+)?(case[ \t]+def|class|data|union|if|elif|else|while|for|with|try|except|finally|match|case)\b(?:[ \t]*(\*|\w+))?", re.U)
+def_regex = lazy_regex(def_prefixes + r"def\b", re.U)
+case_def_regex = lazy_regex(r"case[ \t]+def\b", re.U)
+async_def_regex = lazy_regex(r"(?:\w+[ \t]+)*?async[ \t]+(?:\w+[ \t]+)*?def\b", re.U)
+def_name_regex = lazy_regex(r"def[ \t]+(\w+)[ \t]*(?:[(\[:=]|$)", re.U)
+header_regex = lazy_regex(r"(?:match[ \t]+)?(async[ \t]+)?(case[ \t]+def|class|data|union|if|elif|else|while|for|with|try|except|finally|match|case)\b(?:[ \t]*(\*|\w+))?", re.U)
 
 # what to replace the start of each kind of block with, such that the block can still have the same things in it
 header_replacements = {
@@ -118,14 +119,14 @@ header_replacements = {
 
 
 # what has cases in it
-match_header_regex = re.compile(r"\bmatch\b[^=]*:$", re.U)
-cases_header_regex = re.compile(r"(?:match|case)[ \t]+(?!.*=.*\bmatch\b)", re.U)
-case_type_regex = re.compile(r"type[ \t]*[(\[]", re.U)
+match_header_regex = lazy_regex(r"\bmatch\b[^=]*:$", re.U)
+cases_header_regex = lazy_regex(r"(?:match|case)[ \t]+(?!.*=.*\bmatch\b)", re.U)
+case_type_regex = lazy_regex(r"type[ \t]*[(\[]", re.U)
 
-line_num_regex = re.compile(r"\blines? (\d+)")
+line_num_regex = lazy_regex(r"\blines? (\d+)")
 
 # what probably isn't what should have been in the block before it
-definition_regex = re.compile(def_prefixes + r"(?:case[ \t]+)?(?:def|class|data|union|import|from)[ \t]+\w|@", re.U)
+definition_regex = lazy_regex(def_prefixes + r"(?:case[ \t]+)?(?:def|class|data|union|import|from)[ \t]+\w|@", re.U)
 
 
 class Statement(object):
