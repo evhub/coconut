@@ -2953,7 +2953,7 @@ class CompAhead(ScannedToken):
     again for each comprehension that it could be in (see Wrap.parse_wrapped), so, without finding out first which of them
     it can be, brackets in brackets would take exponentially long to parse."""
     # (compiled code, unlike source code when it's parsed, can have strings in it)
-    token_regex = lazy_regex(r":=|[()\[\]{},;:\n]|(?<![=!<>:])=(?![=>])|(?<![\\\w])(?:for|async|match|lambda)\b|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"", re.U)
+    token_regex = lazy_regex(r":=|[()\[\]{},;:\n]|(?<![=!<>:])=(?![=>])|(?<![\\\w])(?:for|async|match|lambda)\b|(?<!\w)[0-9][0-9_]*(?:[eE][0-9]+)?[jJ]?(?:for|async)\b|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"", re.U)
     dubstar_regex = lazy_regex(r"[ \t\f]*(?:\*\*|\u2191)", re.U)
     star_regex = lazy_regex(r"[ \t\f]*\*(?!\*)")
 
@@ -2975,6 +2975,9 @@ class CompAhead(ScannedToken):
         depth = 0
         for match in self.token_regex.finditer(instring, loc):
             token = match.group()
+            # (a keyword can come right after a number, as in [1for x in xs])
+            if token[0].isdigit():
+                token = "async" if token.endswith("async") else "for"
             if token in open_chars:
                 depth += 1
             elif token in close_chars:

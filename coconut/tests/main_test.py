@@ -3112,6 +3112,41 @@ assert ImplementsAll().total == 1 == HasLambdas().get_n() - 1
 
 # (lines marked "# ERR" should get errors from both type checkers on every target, and lines marked "# MYPY" only
 #  from MyPy, which doesn't infer the variance of a data type's type parameters, and so treats them all as invariant)
+# (what's wrong here has to be an error, and nothing else)
+type_unions_snip = r"""
+from typing import Any, List, cast
+from typing_extensions import assert_type
+
+class A
+class B
+class C
+
+def narrow(x: A | B | int | None, y: object, cls: type[A], any_cls: Any) -> None:
+    if isinstance(x, A | B):
+        assert_type(x, A | B)
+    else:
+        assert_type(x, int | None)
+    if x `isinstance` (B | None):
+        assert_type(x, B | None)
+    if x |> isinstance$(?, int | None):
+        assert_type(x, int | None)
+    if isinstance(y, A | (B | C)):
+        assert_type(y, A | B | C)
+    if isinstance(y, cls | None):
+        assert_type(y, A | None)
+    if isinstance(y, list | any_cls):
+        print(y)
+    if issubclass(cls, B | C):
+        print(cls)
+
+def casts(x: object) -> None:
+    assert_type(cast(A | B, x), A | B)
+    assert_type(cast(List[int | None] | None, x), List[int | None] | None)
+    assert_type(x |> cast$(A | B), A | B)
+    if TYPE_CHECKING:
+        cast(A | B, x).upper()  # ERR
+"""
+
 unpacking_comprehensions_snip = """
 from typing import Dict, Generator, Iterator, List, Set, assert_type
 def f(xs: List[int], it: Iterator[str], ds: List[Dict[str, int]]) -> None:
@@ -7502,6 +7537,26 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
                     assert "reportSelfClsParameterName" not in output, output
             finally:
                 shutil.rmtree(typing_dir)
+
+        def test_type_unions_type_check(self):
+            # (below Python 3.10, '|' between types in calls of isinstance and cast needs compiling, which type checkers shouldn't notice)
+            unions_dir = tempfile.mkdtemp()
+            try:
+                unions_coco = os.path.join(unions_dir, "type_unions_test.coco")
+                with open(unions_coco, "w") as unions_file:
+                    unions_file.write(type_unions_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(type_unions_snip.splitlines()) if "# ERR" in line)
+                for target in ("3.9", "3.10"):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(unions_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", unions_coco, "--force", "--no-cache", "--target", target] + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"type_unions_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target, checker_args, error_lines, expected_errors, output)
+            finally:
+                shutil.rmtree(unions_dir)
 
         def test_unpacking_comprehensions_type_check(self):
             unpacking_dir = tempfile.mkdtemp()

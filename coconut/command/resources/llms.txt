@@ -551,8 +551,8 @@ from typing import cast
 port = cast(type int?, {"port": 80}.get("port"))       # `type` before a type is an alias without a name, for wherever a type is expected outside of
                                                        #  annotations; like any alias, it's only evaluated once it's needed, so it can use what's
                                                        #  defined later, even the class it's in: class Node(Box[type Node?])
-                                                       #  (type (x) and type [x] are still Python's, so use :type (A)[] for types like that; and in
-                                                       #  isinstance, A | B needs Python 3.10+: below that, use isinstance(x, (A, B)))
+                                                       #  (type (x) and type [x] are still Python's, so use :type (A)[] for types like that; in
+                                                       #  isinstance(x, A | B) and cast(A | B, x), A | B works without it on every target)
                                                        # to write a function that takes any type like that, use typing_extensions.TypeForm (3.9+):
                                                        #  def decode[A](tp: TypeForm[A], x: object) -> A (type[A] only accepts classes)
 type Mapper[T, U] = (T -> U, T$[]) -> U$[]             # rather than Callable[[Callable[[T], U], Iterable[T]], Iterable[U]]

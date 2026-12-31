@@ -629,6 +629,91 @@ def decorators_test() -> bool:
     return True
 
 
+class Shape
+class Square(Shape)
+class Circle(Shape)
+
+class PickyMeta(type):
+    """A metaclass with its own '|', which only takes other classes that have it."""
+    def __or__(cls, other: typing.Any) -> typing.Any = Square if other `isinstance` PickyMeta else NotImplemented
+
+Picky: typing.Any = PickyMeta(py_str("Picky"), (object,), {})
+
+
+def type_union_test() -> bool:
+    """'|' between types as the type in a call of isinstance, issubclass, or cast, which needs compiling below 3.10."""
+    square: typing.Any = Square()
+    one: typing.Any = 1
+    assert isinstance(square, Square | Circle)
+    assert isinstance(square, Circle | None | Square)
+    assert not isinstance(square, Circle | None)
+    assert isinstance(None, Circle | None) and isinstance(None, None | Circle)
+    assert not isinstance(one, Circle | (Square | None))
+    assert isinstance(None, (Circle | (Square | None)))
+    assert isinstance(one, (Square, Circle | (int | str))) and isinstance(None, (Square, (Circle, int | None)))
+    assert isinstance(
+        square,
+        Circle  # (a comment)
+        | Square,
+    )
+    assert issubclass(Square, int | Shape) and not issubclass(Square, int | Circle)
+    union: typing.Any = typing.Union[int, str] if TYPE_CHECKING or sys.version_info >= (3, 5) else (Square | Square if sys.version_info >= (3, 10) else int)
+    assert isinstance(one, union | None) and isinstance(one, None | union) and not isinstance(square, union | None)
+
+    # partials, pipes, sections, and infix calls
+    assert square `isinstance` (Square | Circle) and square `isinstance` Circle | Square
+    assert not square `isinstance` (int | Circle)
+    assert square |> isinstance$(?, Square | Circle) and one |?> isinstance$(?, int | None)
+    assert square |> (. `isinstance` (Circle | Square))
+    assert [1, "a", None, square] |> filter$(isinstance$(?, int | None)) |> list == [1, None]
+    assert [1, "a", None, square] |> filter$(. `isinstance` Square | None) |> list == [None, square]
+    assert square matches _ `isinstance` (Circle | Square) and not one matches _ `isinstance` (Circle | Square)
+
+    # each of the types is evaluated once, in order, and only if there's any need to
+    log: list[str] = []
+    def logged(name: str, value: typing.Any) -> typing.Any =
+        log.append(name)
+        value
+    assert isinstance(logged("x", 1), logged("a", Circle) | logged("b", int) | (logged("c", None) | logged("d", str)))
+    assert log == ["x", "a", "b", "c", "d"]
+    del log[:]
+    assert not (logged("x", None) and isinstance(1, logged("a", int) | logged("b", str)))
+    assert log == ["x"]
+
+    # what already has a '|' keeps it, and what never has one still doesn't
+    assert isinstance(square, Picky | Picky) and not isinstance(square, Picky | int) and isinstance(one, Picky | int)
+    def isinstance_errors(value: typing.Any) =
+        assert_raises(=> isinstance(one, value | 2), TypeError)
+        assert_raises(=> isinstance(one, value | Circle), TypeError)
+        assert_raises(=> isinstance(one, Circle | value), TypeError)
+        assert_raises(=> isinstance(one, Circle | Square | value), TypeError)
+    isinstance_errors(1)
+    def shadowing(\isinstance: typing.Any) -> int = isinstance(1, 2 | 4)
+    assert shadowing((x, y) => x + y) == 7
+
+    if TYPE_CHECKING or sys.version_info >= (3, 5):
+        assert typing.cast(Square | None, square) is square
+        assert typing.cast(typing.List[int | None] | (int | str), one) == 1
+        assert (square |> typing.cast$(Circle | Square)) is square
+        assert typing.cast(typing.Dict[str, typing.Callable[[int | str], None]], one) == 1
+    return True
+
+
+def keyword_after_number_test() -> bool:
+    """Test that a keyword can come right after a number."""
+    assert [1for _ in "ab"] == [1, 1] == [1if 1else 2for _ in "ab"]
+    assert {1_0for _ in "ab"} == {10}
+    assert {1: 2.5for _ in "ab"} == {1: 2.5}
+    assert list(1e1jfor _ in "a") == [10j] == [1.0e1jfor _ in "a"]
+    assert sum(1for x in[1, 2, 3]if 1<x) == 2
+    assert [[1for x in range(2)]for y in range(2)] == [[1, 1], [1, 1]]
+    # (these are 0xf or [] and a name)
+    assert [0xfor []] == [15]
+    x1for = 3
+    assert [x1for] == [3] == [x1for for _ in "a"]
+    return True
+
+
 def newer_syntax_test() -> bool:
     assert starred_assignment_test() is True
     assert starred_loop_test() is True
@@ -642,6 +727,8 @@ def newer_syntax_test() -> bool:
     assert raw_string_test() is True
     assert exec_attr_test() is True
     assert decorators_test() is True
+    assert type_union_test() is True
+    assert keyword_after_number_test() is True
     return True
 
 
