@@ -1,42 +1,37 @@
-name: Windows Quick
+name: Python 2 Quick
 on: [push]
 concurrency:
-  # cancel superseded runs on the same branch
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  other-platforms:
-    # runs what the build job runs on Linux on Windows and macOS (without publishing anything)
-    runs-on: ${{ matrix.os }}
+  py2:
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
-        os:
-          - windows-latest
+        python-version: ['2.7', 'pypy-2.7']
       fail-fast: false
-    name: Python 3.13 (${{ matrix.os }})
-    timeout-minutes: 330
-    defaults:
-      run:
-        # (which is Git Bash on Windows, where make isn't always there, so this doesn't use the Makefile)
-        shell: bash
+    name: Python ${{ matrix.python-version }}
+    timeout-minutes: 90
     env:
       PYTHONUNBUFFERED: "1"
-      # (without -s, so that only the output of what fails is shown, and with where everything is if a test takes over 40 minutes)
-      PYTEST_ADDOPTS: "--strict-markers --verbose --tb=short --durations=15 -o faulthandler_timeout=2400"
     steps:
       - uses: actions/checkout@v4
       - name: Setup python
-        uses: actions/setup-python@v5
+        uses: MatteoH2O1999/setup-python@v4
         with:
-          python-version: '3.13'
+          python-version: ${{ matrix.python-version }}
           cache: pip
-      - name: Install Coconut
-        id: install
+      - run: make install
+      - run: make test-univ
+      - name: Run the extras without tail call optimization
+        if: ${{ !cancelled() }}
         run: |
-          python -m pip install --upgrade setuptools wheel pip cython
-          python -m pip install -e .[tests]
-      # (once it's installed, every step runs even if one before it failed, so that a single run shows everything that's wrong)
-      - name: Rerun the tests that failed
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+          python -m coconut --stack-size 6144 --recursion-limit 6144 coconut/tests/src/extras.coco coconut/tests/dest --no-cache --no-tco --quiet --force
+          python coconut/tests/dest/extras.py
+      - name: Check that the new test fails without the fix
+        if: ${{ !cancelled() }}
         run: |
-          pytest ./coconut/tests/main_test.py -k "test_import_hook"
+          git fetch -q --depth 1 origin 3c511f90769652824765459873b9dcef8034dcbf
+          git checkout -q FETCH_HEAD -- coconut/root.py
+          cd coconut/tests/dest
+          python -c "import extras; extras.test_dropped_header()"

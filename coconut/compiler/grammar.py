@@ -728,7 +728,7 @@ def make_lazy_list(loc, tokens, show_code, eager_names=False, unpack=False):
             items = func_var + "() for " + func_var + " in " + funcs_expr
         if has_temp_var:
             items = "(lambda " + func_var + "s: (" + items + "))(" + funcs + ")"
-        return "_coconut_reiterable(" + items + ")"
+        return "_coconut_lazy_list(" + items + ")"
 
 
 def make_lazy_comp(loc, comp, show_code):
@@ -746,7 +746,7 @@ def make_lazy_comp(loc, comp, show_code):
     first_for = next(loc for kwd, _, loc in own_clauses if kwd == "for")
     # (the generator expression has its own parentheses since otherwise Pyright, which doesn't support native unpacking in
     #  comprehensions, can't tell that it's a generator expression at all when elem is unpacked on --target 3.15)
-    return "_coconut_reiterable(({elem}for {func_var} in ({iterable_lambda},) {target} {func_var}(){rest}))".format(
+    return "_coconut_lazy_list(({elem}for {func_var} in ({iterable_lambda},) {target} {func_var}(){rest}))".format(
         func_var=func_var,
         elem=comp[:first_for],
         target=comp[first_for:start],
@@ -1012,6 +1012,11 @@ def alt_ternary_handle(tokens):
     return "{if_true} if {cond} else {if_false}".format(cond=cond, if_true=if_true, if_false=if_false)
 
 
+def right_section_code(op, arg):
+    """Get the code for a right operator section, as in (. - 1), with the given compiled operator function and argument."""
+    return "_coconut_complex_partial(" + op + ", {1: " + arg + "}, 2, ())"
+
+
 def partial_op_item_handle(tokens):
     """Handle operator function implicit partials."""
     tok_grp, = tokens
@@ -1020,7 +1025,7 @@ def partial_op_item_handle(tokens):
         return left_section_func_for(op, arg) + "(" + op + ", " + arg + ")"
     elif "right partial" in tok_grp:
         _, op, _, arg, _ = tok_grp
-        return "_coconut_complex_partial(" + op + ", {1: " + arg + "}, 2, ())"
+        return right_section_code(op, arg)
     else:
         raise CoconutInternalException("invalid operator function implicit partial token group", tok_grp)
 
@@ -1700,8 +1705,9 @@ class Grammar(object):
         #  whether it could be a dictionary comprehension (checking first whether there's a for in the line, or what can come
         #  before it, which there usually isn't)
         # (this finds the last "for" before looking at what's around it since that's much faster than looking for a \b first)
-        for_in_line = FollowedBy(regex_item(r"[^\n]*for\b(?<=\bfor)"))
-        comp_in_line = FollowedBy(regex_item(r"[^\n]*\b(?:for|async|match)\b"))
+        # (like any keyword, these can come right after a number, as in [1for x in xs], which CompAhead checks properly)
+        for_in_line = FollowedBy(regex_item(r"[^\n]*for\b(?:(?<=\bfor)|(?<=[0-9jJ]for))"))
+        comp_in_line = FollowedBy(regex_item(r"[^\n]*(?:\b|(?<=[0-9jJ]))(?:for|async|match)\b"))
         comp_ahead = comp_in_line + CompAhead(incomplete=True)
         only_comp_ahead = for_in_line + CompAhead(only=True)
         only_comp_in_dict_ahead = for_in_line + CompAhead(only=True, in_dict=True)
@@ -4605,9 +4611,9 @@ class Grammar(object):
         trailing_attr_regex = lazy_compile_regex(r"^(.+)\.\s*([^\W\d]\w*)$", options=re.S)
         simple_index_regex = lazy_compile_regex(r"^-?(?:\d[\w.]*|" + re.escape(strwrapper) + r"\d+" + re.escape(unwrapper) + r")$")
         await_yield_regex = lazy_compile_regex(r"(?<![\w.])(?:await|yield)\b")
-        # (a call, other than those that dicts and slices compile to, comprehension, await, yield, assignment expression, or unpacking)
+        # (a call, other than those that dicts, slices, and '|' between types compile to, comprehension, await, yield, assignment expression, or unpacking)
         runs_code_regex = lazy_compile_regex(
-            r"(?<!\w)(?!(?:and|or|not|in|is|if|else)\b|_coconut_mk_dict\()(?:(?<!_coconut\.)|(?!slice\())[^\W\d]\w*\s*\(|[)\]}]\s*\(|(?<![\w.])(?:for|await|yield)\b|:=|^\s*\*",
+            r"(?<!\w)(?!(?:and|or|not|in|is|if|else)\b|_coconut_(?:mk_dict|unionable)\()(?:(?<!_coconut\.)|(?!slice\())[^\W\d]\w*\s*\(|[)\]}]\s*\(|(?<![\w.])(?:for|await|yield)\b|:=|^\s*\*",
         )
 
         original_function_call_tokens = (

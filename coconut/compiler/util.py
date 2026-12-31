@@ -2953,7 +2953,7 @@ class CompAhead(ScannedToken):
     again for each comprehension that it could be in (see Wrap.parse_wrapped), so, without finding out first which of them
     it can be, brackets in brackets would take exponentially long to parse."""
     # (compiled code, unlike source code when it's parsed, can have strings in it)
-    token_regex = lazy_regex(r":=|[()\[\]{},;:\n]|(?<![=!<>:])=(?![=>])|(?<![\\\w])(?:for|async|match|lambda)\b|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"", re.U)
+    token_regex = lazy_regex(r":=|[()\[\]{},;:\n]|(?<![=!<>:])=(?![=>])|(?<![\\\w])(?:for|async|match|lambda)\b|(?<!\w)[0-9][0-9_]*(?:[eE][0-9]+)?[jJ]?(?:for|async)\b|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"", re.U)
     dubstar_regex = lazy_regex(r"[ \t\f]*(?:\*\*|\u2191)", re.U)
     star_regex = lazy_regex(r"[ \t\f]*\*(?!\*)")
 
@@ -2975,6 +2975,9 @@ class CompAhead(ScannedToken):
         depth = 0
         for match in self.token_regex.finditer(instring, loc):
             token = match.group()
+            # (a keyword can come right after a number, as in [1for x in xs])
+            if token[0].isdigit():
+                token = "async" if token.endswith("async") else "for"
             if token in open_chars:
                 depth += 1
             elif token in close_chars:
@@ -5348,10 +5351,10 @@ class AssociativeFlattener(ast.NodeTransformer):
 
     def chain_thunks(self, node):
         """Get the list of thunks in the given :: chain, or None if it isn't one."""
-        if not self.is_call_to(node, "_coconut_flatten"):
+        if not self.is_call_to(node, "_coconut_chain"):
             return None
         reiterable = node.args[0]
-        if not self.is_call_to(reiterable, "_coconut_reiterable") or not isinstance(reiterable.args[0], ast.GeneratorExp):
+        if not self.is_call_to(reiterable, "_coconut_lazy_list") or not isinstance(reiterable.args[0], ast.GeneratorExp):
             return None
         generators = reiterable.args[0].generators
         if len(generators) != 1 or not isinstance(generators[0].iter, ast.Tuple):
@@ -5379,7 +5382,7 @@ class AssociativeFlattener(ast.NodeTransformer):
                 else:
                     args.append(arg)
             node.args = args
-        # :: chains: _coconut_flatten(_coconut_reiterable(_coconut_func() for _coconut_func in (thunk, ...)))
+        # :: chains: _coconut_chain(_coconut_lazy_list(_coconut_func() for _coconut_func in (thunk, ...)))
         thunks = self.chain_thunks(node)
         if thunks is not None:
             new_thunks = []

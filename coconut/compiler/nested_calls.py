@@ -49,6 +49,7 @@ from coconut.constants import (
     openindent,
     closeindent,
     reserved_prefix,
+    lambda_func_start,
     max_match_nesting,
     max_nested_call_checks,
     max_nested_call_checks_in_loop,
@@ -144,7 +145,6 @@ variable_index_regex = lazy_compile_regex(r"\[[^\W\d]")
 # a name and the first of its attributes, which is as much of what's assigned to as we look at to see what depends on it
 ref_regex = lazy_compile_regex(r"(?<![\w.])(" + name_regex_str + r")(\." + name_regex_str + ")?")
 stage_regex = lazy_compile_regex(r"\b" + reserved_prefix + r"_stage_\w+")
-lambda_func_start = reserved_prefix + "_lambda_"
 
 # -----------------------------------------------------------------------------------------------------------------------
 # PARSING:
@@ -321,13 +321,15 @@ def parse_nested_calls(code, start, end):
 class NestedCallSplitter(object):
     """Splits up the nested calls in the given line of compiled code. What gets split off is in stages, which has (the name of the
     variable for it, its code, whether Pyright shouldn't look for errors in it) for each one, and in between those, the starts
-    and ends of blocks. originals has the code that the outermost of those variables are for."""
+    and ends of blocks. originals has the code that the outermost of those variables are for. is_header is whether what we show in
+    place of the line is also what runs, other than for what's in stages."""
 
-    def __init__(self, code, max_checks, for_mypy, get_name):
+    def __init__(self, code, max_checks, for_mypy, get_name, is_header=False):
         self.code = code
         self.max_checks = max_checks
         self.for_mypy = for_mypy
         self.get_name = get_name
+        self.is_header = is_header
         self.originals = {}
         self.num_blocks = 0
 
@@ -349,7 +351,7 @@ class NestedCallSplitter(object):
         if expr.num_checks <= (1 if is_split_off else self.max_checks):
             return self.original(expr)
         if expr.kind == "local":
-            return self.split_in_expr(expr)
+            return self.split_in_expr(expr, only_shown=is_split_off or not self.is_header)
         if expr.kind in ("if", "and", "or"):
             return self.split_conditional(expr, stages, is_split_off)
         if expr.kind == "call" and expr.func_name == update_func:
@@ -498,7 +500,7 @@ def split_nested_calls(line, loop, for_mypy, get_name, pyright_ignore, comments)
     if is_header and not line.rstrip().endswith(":"):
         return None
     expr = loop.get_expr(line)
-    splitter = NestedCallSplitter(line, loop.get_max_checks(), for_mypy, get_name)
+    splitter = NestedCallSplitter(line, loop.get_max_checks(), for_mypy, get_name, is_header)
     stages = []
     shown = line[:expr.start] + splitter.split_in_statements(expr, stages) + line[expr.end:]
     if shown == line:
@@ -510,8 +512,12 @@ def split_nested_calls(line, loop, for_mypy, get_name, pyright_ignore, comments)
             stage = name + " = " + code + (pyright_ignore if is_unchecked and not for_mypy else "")
         lines.append(stage)
     if is_header:
-        shown = stage_regex.sub(lambda name: show_only_to_type_checkers(name.group(), splitter.originals[name.group()], for_mypy), shown)
-        return ["if TYPE_CHECKING:", openindent] + lines + [closeindent, shown + comments]
+        # (the variables in lambdas and comprehensions are only in what those show type checkers already)
+        shown = stage_regex.sub(
+            lambda name: show_only_to_type_checkers(name.group(), splitter.originals[name.group()], for_mypy) if name.group() in splitter.originals else name.group(),
+            shown,
+        )
+        return (["if TYPE_CHECKING:", openindent] + lines + [closeindent] if lines else []) + [shown + comments]
     return ["if TYPE_CHECKING:", openindent] + lines + [shown + comments, closeindent, "else:", openindent, line + comments, closeindent]
 
 

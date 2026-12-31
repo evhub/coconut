@@ -2667,21 +2667,85 @@ def early_super_test() -> bool:
     assert SubNamed().is_cls(Named) and not SubNamed().is_cls(SubNamed)
     assert SubNamed().in_lambda() == "base"
 
-    # (only since CPython 3.12 are comprehensions, including those of dicts and sets, in the same scope as what's around them)
-    if sys.version_info >= (3, 12) and platform.python_implementation() == "CPython":
+    # (things that Coconut compiles to functions and generator expressions of their own)
+    class InMade(HasLabel):
+        def label(self) = "made"
+        def in_lazy_list(self) = (| super().label(), *super().label(), (| super().label() |) |)
+        def in_lazy_comp(self) = (| super().label() + c for c in super().label() if super().label() |)
+        def in_chain(self) = super().label() :: "|" :: super().label()
+        def in_matches(self, x) = x matches ==(super().label())
+        def in_match_comp(self, xs) = [x for [==(super().label()), x] in xs]
+        def in_default(self) = (match def (x=super().label()) => x)()
+        def in_coalesced(self) = (| ident(None) ?? super().label(), ident(super().label()) ?? None |)
+        def in_multiset(self) = m{super().label() for _ in range(2)}
+        match def in_match_def(self, [x]) = (| super().label() + x |)
+        # (lazy lists and chains that are only gone through once)
+        def in_consumed(self) = "".join((| super().label(), "|" |) :: super().label())
+        def in_loop(self):
+            labels = []
+            for label in (| super().label() |) :: [super().label() for _ in range(1)]:
+                labels.append(label)
+            return labels
+        @classmethod
+        def of_cls(cls) = (| super().__new__(cls) |)
+    in_made = InMade()
+    assert (in_made.in_lazy_list() |> list)[:5] == ["base", "b", "a", "s", "e"]
+    assert (in_made.in_lazy_list() |> list)[5] |> list == ["base"]
+    assert in_made.in_lazy_comp() |> list == ["baseb", "basea", "bases", "basee"]
+    assert in_made.in_chain() |> "".join == "base|base"
+    assert in_made.in_matches("base") and not in_made.in_matches("made")
+    assert in_made.in_match_comp([("base", 1), ("base", 2)]) == [1, 2]
+    assert in_made.in_default() == "base"
+    assert in_made.in_coalesced() |> list == ["base", "base"]
+    assert in_made.in_multiset() == m{"base", "base"}
+    assert in_made.in_match_def(["!"]) |> list == ["base!"]
+    assert in_made.in_consumed() == "base|base"
+    assert in_made.in_loop() == ["base", "base"]
+    assert [type(obj) for obj in InMade.of_cls()] == [InMade]
+
+    # (since CPython 3.12, comprehensions, including those of dicts and sets, are in the same scope as what's around them, which
+    #  Coconut only has to make super() work the same as if they were in below that)
+    if sys.version_info < (3, 12) or platform.python_implementation() == "CPython":
         class InComps(HasLabel):
+            def __init__(self, name="in"):
+                self.name = name
+            def label(self) = self.name
             def in_dict(self) = {i: super().label() for i in range(2)}
             def in_nested(self) = {**{i: {super().label(): i} for i in range(1)}, 5: {}}
             def in_f_str(self) = {f"{super().label()}": i for i in range(1)}
             def in_unpacking(self) = {**{super().label(): i} for i in range(1)}
             def in_set(self) = s{super().label() for _ in range(2)}
             def in_unpacked_set(self) = {*[super().label(), i] for i in range(1)}
+            def in_list(me) = [super().label() for _ in range(2) if super().label()]
+            match def in_match(self, [x, *_]) = {super().label() + x for _ in range(1)}
+            case def in_cases:
+                case(self, int() as x) = {x: super().label() for _ in range(1)}
+                case(me, x if {super().label() for _ in range(1)}) = {super().label() + x for _ in range(1)}
+            def in_inner(self):
+                def inner(this) = [{super().label() for _ in range(1)}]
+                return inner(self)
+            def in_gen(self) = list({y for _ in range(1)} for y in {super().label() for _ in range(1)})
+            @classmethod
+            def of_cls(cls) = {super().__new__(cls) for _ in range(1)}
+            # (super() uses whatever the first parameter is then, including if that's a variable of the comprehension)
+            def of_others(self) = {super().__getattribute__("name") for self in (InComps("a"), InComps("b"))}
+            def reassigned(self):
+                self = InComps("c")
+                return {super().__getattribute__("name"): super().label() for _ in range(1)}
         in_comps = InComps()
         assert in_comps.in_dict() == {0: "base", 1: "base"}
         assert in_comps.in_nested() == {0: {"base": 0}, 5: {}}
         assert in_comps.in_f_str() == {"base": 0} == in_comps.in_unpacking()
         assert in_comps.in_set() == {"base"}
         assert in_comps.in_unpacked_set() == {"base", 0}
+        assert in_comps.in_list() == ["base", "base"]
+        assert in_comps.in_match(["a"]) == {"basea"} == in_comps.in_cases("a")
+        assert in_comps.in_cases(1) == {1: "base"}
+        assert in_comps.in_inner() == [{"base"}] == in_comps.in_gen()
+        assert [type(obj) for obj in InComps.of_cls()] == [InComps]
+        assert in_comps.of_others() == {"a", "b"}
+        assert in_comps.reassigned() == {"c": "base"}
+    if sys.version_info >= (3, 12) and platform.python_implementation() == "CPython":
         def locals_in_comps(x: int) =
             y = x
             {i: (locals()["y"], "x" in vars()) for i in range(1)}, {len(locals()) for i in range(1)}
@@ -2736,6 +2800,76 @@ def object_bases_test() -> bool:
     assert not FalseDict(a=1) and FalseDict(a=1) == {"a": 1}
     assert_raises(OnlyNextCalled, TypeError)
     return True
+
+def lazy_iterators_test() -> bool:
+    """Test when lazy lists and :: chains evaluate what's in them, whether they're iterated over once or many times."""
+    def untyped(x: Any) -> Any = x
+    log: list = []
+    def noted(x):
+        log.append(x)
+        return x
+    def notes() =
+        seen = log[:]
+        log[:] = []
+        seen
+    def lazy(n) = (| noted(n), noted(n + 1) |) :: noted([n + 2]) :: (| noted(n + 3) |)
+
+    # any number of iterators can use the same lazy list at the same time, and only the first to get to an item evaluates it
+    shared = lazy(0)
+    first, second = iter(shared), iter(shared)
+    assert next(first) == 0 == next(second) and notes() == [0]
+    assert next(second) == 1 == next(first) and notes() == [1]
+    assert next(first) == 2 and list(second) == [2, 3] and notes() == [[2], 3]
+    assert list(first) == [3] and list(shared) == [0, 1, 2, 3] == list(shared) and notes() == []
+
+    # stopping partway through doesn't lose anything
+    parts = (| noted(1), noted(2), noted(3) |)
+    for part in parts:
+        break
+    stopped: Any = iter(parts)
+    assert next(stopped) == 1 and next(stopped) == 2
+    stopped.close()
+    assert notes() == [1, 2] and list(parts) == [1, 2, 3] == list(parts) and notes() == [3]
+    left: Any = iter(parts)
+    assert next(left) == 1
+    del left
+    assert [(x, y) for x in parts for y in parts] |> len == 9 and notes() == []
+
+    # what only gets iterated over once evaluates things at the same times
+    in_loop: list = []
+    for x in lazy(0):
+        in_loop.append((x, notes()))
+    assert in_loop == [(0, [0]), (1, [1]), (2, [[2]]), (3, [3])]
+    in_loop = [(x, notes()) for x in (| noted(1) |) :: noted([2]) :: (| noted(3), noted(4) |)]
+    assert in_loop == [(1, [1]), (2, [[2]]), (3, [3]), (4, [4])]
+    assert any((| noted(0), noted(1), noted(2) |) :: noted([3])) and notes() == [0, 1]
+    assert (| noted(1) |) :: noted([2]) |> map$(x => (x, notes())) |> list == [(1, [1]), (2, [[2]])]
+    later = [1]
+    items: list = []
+    for x in (| 0 |) :: later:
+        items.append(x)
+        later = [2]  # NOQA
+    assert items == [0, 1] and later == [2]
+    assert_raises(=> list((| noted(1) |) :: noted(untyped(2))), TypeError)
+    assert notes() == [1, 2]
+    assert_raises(=> list((| 1 |) :: (| 1 // 0 |)), ZeroDivisionError)
+
+    # iterators should be iterable themselves, but don't have to be
+    class OnlyNext:
+        num = 0
+        def __next__(self):
+            if self.num >= 3:
+                raise StopIteration
+            self.num += 1
+            return self.num
+        next = __next__
+    class GivesOnlyNext:
+        def __iter__(self) = OnlyNext()
+    for only_next in (reiterable(untyped(GivesOnlyNext())), reiterable(untyped(GivesOnlyNext())) :: range(0)):
+        start = iter(only_next)
+        assert next(start) == 1 and list(only_next) == [1, 2, 3] == list(only_next) and list(start) == [2, 3]
+    return True
+
 
 def primary_test_2() -> bool:
     """Basic no-dependency tests (2/2)."""
@@ -6525,6 +6659,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert error_messages_test()
     assert consistent_iterators_test()
     assert reiterable_errors_test()
+    assert lazy_iterators_test()
     assert single_updates_test()
     assert partial_attrs_test()
     assert data_comparisons_test()

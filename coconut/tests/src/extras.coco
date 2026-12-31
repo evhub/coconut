@@ -1,3 +1,4 @@
+import gc
 import os
 import re
 import sys
@@ -3575,10 +3576,22 @@ def test_data_pattern_fields() -> bool:
         ("data Atom(value=1)\nmatch Atom(valeu=1) in input(): pass", "data pattern 'Atom(...)' never matches, since 'Atom' doesn't have a field 'valeu', only 'value'"),
         ("data Atom(value=1)\nmatch Atom(valeu=1, **_) in input(): pass", "since 'Atom' doesn't have a field 'valeu'"),
         ("data Atom(value)\nmatch Atom(valeu=1) in input(): pass", "leaves out the required field 'value' of 'Atom', which doesn't have a field 'valeu'"),
+        # (including for Expected)
+        ("match Expected(value=x) in input(): pass", ["data pattern 'Expected(...)' never matches, since 'Expected' doesn't have a field 'value', only 'result', 'error'", "\n        ^~~~~~~~~~~~~~~~~/"]),
+        ("match input():\n    case Expected(res): pass\n    case Expected(err=e, **_): pass", ["'Expected' doesn't have a field 'err'", "(line 3)"]),
+        ("match Expected(a, b, c) in input(): pass", "since it has 3 positional patterns, but 'Expected' only has 2 fields ('result', 'error')"),
         # (including one that comes before its data type, or that's in something else)
         ("def f(x) = x matches Atom(1, 2)\ndata Atom(value)", "never matches"),
         ("data Atom(value)\ncase def f:\n    case([Atom(a, b), *_]) = 1", "never matches"),
         ("union Tree:\n    data Leaf(n)\n    data Node(l, r)\nmatch Leaf(_, _) in input(): pass", "never matches"),
+        # (including in a file with a case def whose signature has several parameters)
+        ("data Atom(value)\ncase def f:\n    type(a: Atom, b: int) -> int\n    case(Atom(1, 2), 1) = 1", ["since it has 2 positional patterns", "(line 4)"]),
+        # (or where something takes and returns values of the data type)
+        ("data Atom(value)\ndef f(a: Atom, xs: list[Atom], g: Atom -> int) -> Atom:\n    match Atom(1, 2) in a: pass\n    return a", ["since it has 2 positional patterns", "(line 3)"]),
+        # (and pointing at that pattern rather than at another one with the same names in it)
+        ("data Pair(a, b)\nmatch input():\n    case Pair(1): pass\n    case Pair(1, 2): pass\n    case class Pair(): pass", ["leaves out the required field 'b'", "(line 3)", "\n       ^~~~~~~/"]),
+        ("data Pair(a, b)\nmatch input():\n    case class Pair(1): pass\n    case Pair(1): pass", ["leaves out the required field 'b'", "(line 4)"]),
+        ("data Pair(a, b)\nmatch input():\n    case Pair([1, 2]): pass\n    case Pair(1, 2): pass\n    case Pair(): pass", ["leaves out the required field 'b'", "(line 3)"]),
     ):
         assert_raises(=> parse(bad_code), CoconutStyleError, err_has=expected)
         noqa_code = "\n".join(line + "  # NOQA" for line in bad_code.split("\n"))
@@ -3602,15 +3615,32 @@ def test_data_pattern_fields() -> bool:
         "data Atom(value)\ndef f(base):\n    class Sub(base):\n        pass\nmatch Atom(1, 2) in input(): pass",
         "data Atom(value):\n    def __new__(cls, *args) = makedata(cls, *args)\nmatch Atom(1, 2) in input(): pass",
         "data Atom(value)\nsetattr(Atom, 'other', 1)\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value)\nSub = type('Sub', (Atom,), {'other': 1})\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value)\nSub = type(input(), (Atom,), {'other': 1})\nmatch Atom(1, other=1) in input(): pass",
         # (what might not be the data type)
         "data Atom(value)\ndef f(x, Atom) = x matches Atom(1, 2)",
         "data Atom(value)\nf = Atom => (x => x matches Atom(1, 2))",
+        "data Atom(value)\nf = def (Atom: type) => (x => x matches Atom(1, 2))",
+        "data Atom(value)\nf = match def ([Atom, b]) => (x => x matches Atom(1, 2))",
         "@ident\ndata Atom(value)\nmatch Atom(1, 2) in input(): pass",
         "if input():\n    data Atom(value)\nelse:\n    data Atom(a, b)\nmatch Atom(1, 2) in input(): pass",
         "from q import Atom\nmatch Atom(1, 2) in input(): pass",
+        # (what an Expected has that isn't a field, and what might not be Coconut's)
+        "match Expected(join=_, **_) in input(): pass",
+        "match Expected(1, count=_) in input(): pass",
+        "match Expected(1, .value=_) in input(): pass",
+        "match class Expected(value=1) in input(): pass",
+        "from q import \\Expected\nmatch Expected(value=1) in input(): pass",
+        "data \\Expected(value)\nmatch Expected(value=1) in input(): pass",
+        "match Expected(value=1) in input(): pass\ndata \\Expected(value)",
+        "def f(x, \\Expected) = x matches Expected(value=1)",
+        "class Sub(Expected):\n    value = 1\nmatch Expected(1, value=1) in input(): pass",
+        "class Sub(q):\n    value = 1\nq = 1\nmatch Expected(1, value=1) in input(): pass",
     ):
         assert parse(good_code), good_code
     setup(line_numbers=False)
+    # (these have to be all of the attributes that Expected has)
+    assert [attr for attr in dir(Expected) if not attr.startswith("_") and not hasattr(tuple, attr)] |> set == Compiler.expected_fields + Compiler.expected_methods |> set
     return True
 
 
@@ -5915,6 +5945,70 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "a[(*b,)]" in parse("a[*b]")
     assert "@" not in parse("async def f(x): yield x")
 
+    # super() in list, set, and dict comprehensions gets the arguments that it has there from Python 3.12 on, except where it doesn't
+    #  work on any version of Python (see also early_super_test)
+    for super_target in ("", "2.7", "3", "3.8", "3.11"):
+        setup(line_numbers=False, target=super_target)
+        for super_code, super_arg in (
+            ("def f(me, x) = [super().f(y) for y in x]", "me"),
+            ("def f(me, x) = {y for y in x if super().f(y)}", "me"),
+            ("def f(me, x) = [{y: super().f(y) for y in z} for z in x]", "me"),
+            ("def f(me, x) = [y for z in x for y in super().f(z)]", "me"),
+            ("def f(me, x) = [f'{super().f(y)}' for y in x]", "me"),
+            ("def f(me, x):\n        g = lambda you: [super().f(y) for y in x]\n        return g(me)", "_coconut.super_obj(you, lambda: A)"),
+            ("match def f(me, [x]) = [super().f(y) for y in x]", "_coconut.super_obj(_coconut_match_first_arg, lambda: A)"),
+        ):
+            super_class = "super(_coconut.super_class(lambda: TYPE_CHECKING or __class__, lambda: A), " + super_arg + ").f("
+            assert super_class in parse("class A(B):\n    " + super_code, "block"), (super_target, super_code)
+        for super_code in (
+            "class A(B):\n    def f(me, x) = [y for y in super().f(x)]",
+            "class A(B):\n    def f(me, x) = [y for y in (super().f(z) for z in x)]",
+            "class A(B):\n    def f(me, x) = ([super().f(y) for y in z] for z in x)",
+            "class A(B):\n    def f(*x) = [super().f(y) for y in x]",
+            "class A(B):\n    def f(me, x, super) = [super().f(y) for y in x]",
+            "from a import super\nclass A(B):\n    def f(me, x) = [super().f(y) for y in x]",
+        ):
+            assert "super().f(" in parse(super_code, "block"), (super_target, super_code)
+    setup(line_numbers=False, target="3.12")
+    assert "return [super().f(y) for y in x]" in parse("class A(B):\n    def f(me, x) = [super().f(y) for y in x]", "block")
+    # and so does what Coconut compiles to a function or generator expression of its own, on every target
+    for super_target in ("", "2.7", "3.7", "3.11", "3.14"):
+        setup(line_numbers=False, target=super_target)
+        for super_code in (
+            "(| 0, super().f(x), *super().f(x) |)",
+            "(| super().f(y) for y in x |)",
+            "(| y for y in super().f(x) if super().f(y) |)",
+            "[(| super().f(y) |) for y in x]",
+            "x :: super().f(x)",
+            "(| super().f(x) ?? 1 |)",
+            "x matches ==(super().f(1))",
+            "[y for [==(super().f(1)), y] in x]",
+            "(match def (y=super().f(1)) => y)()",
+            "f{super().f(y) for y in x}",
+            "m{super().f(y) for y in x}",
+            "f'{(| super().f(x) |)}'",
+        ):
+            super_compiled = parse("class A(B):\n    def f(me, x) = " + super_code, "block")
+            # (what matches a pattern can also have its source in a string)
+            assert super_compiled.count("_class(lambda: TYPE_CHECKING or __class__, lambda: A), me).f(") >= super_code.count("super()"), (super_target, super_code)
+        # (but not what's in a function or generator expression in that)
+        for super_code in ("(| (y => super().f(y)) |)", "(| super().f(y) for z in (super().g(y) for y in x) |)"):
+            assert "super()." in parse("class A(B):\n    def f(me, x) = " + super_code, "block"), (super_target, super_code)
+
+    # global and nonlocal statements in except clauses are only moved if the else clause uses the same names, and only where Python
+    #  3.13 allows what's there
+    for global_code, is_moved in (
+        ("    global x\n    x = 1\nelse:\n    x = 2", True),
+        ("    if a:\n        global x, y; x = 1\nelse:\n    print(f'{y}')", True),
+        ("    global x\n    x = 1\nelse:\n    y = 2", False),
+        ("    global x\n    x = 1\nelse:\n    def f(x) = x", False),
+        ("    global x\n    x = 1\nfinally:\n    x = 2", False),
+        ("    x = 1\n    global x\nelse:\n    x = 2", False),
+        ("    global x\n    x = 1\nelse:\n    global x\n    x = 2", False),
+    ):
+        global_out = parse("def f(a):\n    try: a()\n    except E:\n" + "\n".join("    " + line for line in global_code.split("\n")), "block")
+        assert (global_out.index("global x") < global_out.index("try:")) is is_moved, global_code
+
     # the comma at the end of a function's parameters is left out, since Python only allows one after *args, **kwargs,
     #  and keyword-only parameters on 3.6+
     for trailing_comma_target in ("2.7", "3.5", "3.13"):
@@ -6730,6 +6824,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "_coconut_stage_0 = (starmap)(lambda x, y: (list)((map)(f, y)), (map)(g, xs))" in parse(
         "while a:\n    xs = xs |> map$(g) |> starmap$((x, y) => y |> map$(f) |> list) |> list", "block"
     )
+    # (and in the start of a block, what shows its calls to type checkers in the lambda has to run the original ones)
+    in_lambda = split_block(f"for y in g((| ({loop_expr}) |)):")
+    assert in_lambda.startswith("while a:\nfor y in g(") and in_lambda.count(" if TYPE_CHECKING else ") == 1, in_lambda
+    assert in_lambda.split(" if TYPE_CHECKING else ")[1].startswith(orig_expr), in_lambda
     setup(line_numbers=False, target="3.5")
     assert "        xs = (list)(_coconut_stage_3)  # type: T" in parse("while a:\n    " + loop_pipe.replace("xs =", "xs: T ="), "block").splitlines()
     setup(line_numbers=False, target="3.8")
@@ -10446,17 +10544,19 @@ def f[T](x):
     ):
         for comp_format in ("[{} for x in xs]", "({} for (x, z) in xs if x)", "(| {} for x in xs |)", "[*{} for x in xs]", "{{x: {} for x in xs}}"):
             lazy_list_marker = "_lazy_list_"
+            # (what's unpacked is only iterated over once)
+            compiled_lazy_list = parse(f"list({lazy_list})", "lenient")[len("list("):-1] if "*" in comp_format else parse(lazy_list, "lenient")
             assert (
                 parse(comp_format.format(lazy_list), "lenient")
-                == parse(comp_format.format(lazy_list_marker), "lenient").replace(lazy_list_marker, parse(lazy_list, "lenient"))
+                == parse(comp_format.format(lazy_list_marker), "lenient").replace(lazy_list_marker, compiled_lazy_list)
             ), (comp_format, lazy_list)
     for lazy_code in ("for x in xs:\n    f((| x |))", "x => (| x |)", "[x for x in (| x |)]", "[1 for y in ys if (| x |) for x in xs]"):
         assert "_coconut.next(" not in parse(lazy_code, "block"), lazy_code
     assert parse("[(| x, y |) for x in xs]", "lenient") == (
-        "[_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in (lambda: x, lambda: y)) for x in (x,)) for x in xs]"
+        "[_coconut.next(_coconut_lazy_list(_coconut_func() for _coconut_func in (lambda: x, lambda: y)) for x in (x,)) for x in xs]"
     )
     assert parse("[(| x, *y, *f(x) |) for x in xs]", "lenient") == (
-        "[_coconut.next(_coconut_reiterable(_coconut_lazy_item for _coconut_func in (lambda: (x,), lambda: y, lambda: f(x))"
+        "[_coconut.next(_coconut_lazy_list(_coconut_lazy_item for _coconut_func in (lambda: (x,), lambda: y, lambda: f(x))"
         + " for _coconut_lazy_item in _coconut_func()) for x in (x,)) for x in xs]"
     )
     # (None-aware operators' temporary variables can't be assigned in what a comprehension iterates over, and what they're in isn't
@@ -10468,17 +10568,17 @@ def f[T](x):
         "((((X := f()), None if X is None else X.x)[1]) if TYPE_CHECKING else None if (X := f()) is None else X.x)"
     ).replace("X", "__coconut_none_coalesce_0__")
     assert parse("(| f()?.x, *y |)", "lenient") == (
-        "_coconut_reiterable((lambda _coconut_funcs: (_coconut_lazy_item for _coconut_func in _coconut_funcs for _coconut_lazy_item in _coconut_func()))"
+        "_coconut_lazy_list((lambda _coconut_funcs: (_coconut_lazy_item for _coconut_func in _coconut_funcs for _coconut_lazy_item in _coconut_func()))"
         + "((lambda: (" + shown_attr + ",), lambda: y)))"
     )
     assert parse("[1] :: (f()?.x,)", "lenient") == (
-        "_coconut_flatten(_coconut_reiterable((lambda _coconut_funcs: (_coconut_func() for _coconut_func in _coconut_funcs))"
+        "_coconut_chain(_coconut_lazy_list((lambda _coconut_funcs: (_coconut_func() for _coconut_func in _coconut_funcs))"
         + "((lambda: [1,], lambda: (" + shown_attr + ",)))))"
     )
     setup(line_numbers=False)
     # (once for all the comprehensions around them)
     assert parse("[[(| x, y, (| x, z |) |) for x in xs] for y in ys]", "lenient") == (
-        "[[_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in (lambda: x, lambda: y, lambda: _coconut_reiterable("
+        "[[_coconut.next(_coconut_lazy_list(_coconut_func() for _coconut_func in (lambda: x, lambda: y, lambda: _coconut_lazy_list("
         + "_coconut_func() for _coconut_func in (lambda: x, lambda: z)))) for x, y in ((x, y),)) for x in xs] for y in ys]"
     )
 
@@ -10925,64 +11025,84 @@ def f[T](x):
     ):
         assert not compose_call_warnings(not_composing), not_composing
 
-    # 'A | B' as the type of a call of cast, isinstance, or issubclass when targeting Pythons below 3.10, where '|'
-    #  between types raises a TypeError (outside of type annotations and type aliases, which compile it to typing.Union)
-    def type_union_call_warnings(code, target=None):
-        setup(line_numbers=False, target=target)
+    # 'A | B' as the type in a call of isinstance, issubclass, or typing.cast when targeting Pythons below 3.10, which don't have
+    #  '|' between types
+    def last_line(code, target) =
+        setup(line_numbers=False, strict=True, target=target)
         with collect_warnings() as collected:
-            parse(code)
-        return [warn for warn in collected if "as a type outside of type annotations" in warn.bare_message]
-    isinstance_warnings = type_union_call_warnings("class A\nclass B\nx = isinstance(1, A | B)")
-    assert [warn.bare_message for warn in isinstance_warnings] == [
-        "'A | B' as a type outside of type annotations and type aliases needs Python 3.10+, so this call of 'isinstance' raises a TypeError on the older Pythons that the current target supports; use a tuple of the types instead ('isinstance(..., (A, B))'), or compile with '--target 3.10' (add '# NOQA' to suppress)",
-    ], isinstance_warnings
-    assert isinstance_warnings[0].suggestion == ("A | B", "(A, B)"), isinstance_warnings[0].suggestion
-    assert "\n  x = isinstance(1, A | B)\n                    ^~~~~/" in str(isinstance_warnings[0]), str(isinstance_warnings[0])
-    #  (including where some of the types are in parentheses, but not all of them)
-    isinstance_warnings = type_union_call_warnings("class A\nclass B\ndef f(x) = A\nx = isinstance(1, (f)(1) | (A | (B)))")
-    assert len(isinstance_warnings) == 1 and isinstance_warnings[0].suggestion == ("(f)(1) | (A | (B))", "((f)(1), A, (B))"), isinstance_warnings
-    cast_warnings = type_union_call_warnings("import typing as T\nclass A\nclass B\nx = T.cast(A | B | None, 1)", target="3.9")
-    assert [warn.bare_message for warn in cast_warnings] == [
-        "'A | B | None' as a type outside of type annotations and type aliases needs Python 3.10+, so this call of 'cast' raises a TypeError on the older Pythons that the current target supports; use a type expression instead ('cast(type A | B | None, ...)'), or compile with '--target 3.10' (add '# NOQA' to suppress)",
-    ], cast_warnings
-    assert cast_warnings[0].suggestion == ("A | B | None", "type A | B | None"), cast_warnings[0].suggestion
-    assert "\n  x = T.cast(A | B | None, 1)\n             ^~~~~~~~~~~~/" in str(cast_warnings[0]), str(cast_warnings[0])
-    for warned, fix in (
-        ("from typing import cast\nclass A\nclass B\nx = cast(A | B, 1)", "'cast(type A | B, ...)'"),
-        ("class A\nclass B\nx = issubclass(int, A | B)", "'issubclass(..., (A, B))'"),
-        ("class A\nclass B\nx = isinstance(1, (A | B))", "'isinstance(..., (A, B))'"),
-        ("class A\nclass B\nclass C\nx = isinstance(1, A | (B | C))", "'isinstance(..., (A, B, C))'"),
-        ("import typing as T\nclass A\nclass B\nx = T.cast(1, 2).cast(A | B, 1)", "'cast(type A | B, ...)'"),
-        ("class A\nclass B\nx = isinstance(\n    1,  # one\n    A  # a\n    | B,\n)", "'isinstance(..., (A, B))'"),
+            compiled = parse("A, B, C, D, a, b, f, x, y, self, Integer = range(11)\n" + code, "lenient")
+        assert not collected, (code, target, collected)
+        compiled.rsplit("\n", 1)[-1]
+    for code, below_310 in (
+        ("isinstance(1, A | B)", "isinstance(1, _coconut_unionable(A) | B)"),
+        ("issubclass(int, A | B | None)", "issubclass(int, _coconut_unionable(A) | B | None)"),
+        ("isinstance(1, (f)(1) | (A | (B)))", "isinstance(1, _coconut_unionable((f)(1)) | (_coconut_unionable(A) | (B)))"),
+        ("isinstance(1, ((A | B) | C))", "isinstance(1, ((_coconut_unionable(A) | B) | C))"),
+        ("isinstance(1, (A, B | C, (D,)))", "isinstance(1, (A, _coconut_unionable(B) | C, (D,)))"),
+        ("isinstance(1, A | B if C else D | None)", "isinstance(1, _coconut_unionable(A) | B if C else _coconut_unionable(D) | None)"),
+        ("isinstance$(?, A | B)", "_coconut_complex_partial(isinstance, {1: _coconut_unionable(A) | B}, 2, ())"),
+        ("x |> isinstance$(?, A | B)", "(isinstance)(x, _coconut_unionable(A) | B)"),
+        ("x `isinstance` (A | B)", "(isinstance)(x, (_coconut_unionable(A) | B))"),
+        ("(. `isinstance` A | B)", "(_coconut_complex_partial(isinstance, {1: _coconut_unionable(A) | B}, 2, ()))"),
+        ("from builtins import \\isinstance\nisinstance(1, A | B)", "isinstance(1, _coconut_unionable(A) | B)"),
+        ("from typing import cast\ncast(A | B, 1)", "cast(_coconut.typing.Union[A, B], 1)"),
+        ("import typing as T\nT.cast(A | (B | None), 1)", "T.cast(_coconut.typing.Union[A, (_coconut.typing.Union[B, None])], 1)"),
+        ("from typing_extensions import cast as c\nc(D[A | B, C], 1)", "c(D[_coconut.typing.Union[A, B], C], 1)"),
+        ("import typing\ntyping.cast(typing.Annotated[A | B, C | D], 1)", "typing.cast(typing.Annotated[_coconut.typing.Union[A, B], C | D], 1)"),
+        ("from typing import cast\nx |> cast$(A | B)", "(cast)(_coconut.typing.Union[A, B], x)"),
+        ("from typing import *  # NOQA\ncast(A | B, x)", "cast(_coconut.typing.Union[A, B], x)"),
     ):
-        # (for the universal target and any target below 3.10)
-        for target in (None, "2", "3.9"):
-            warned_warnings = type_union_call_warnings(warned, target)
-            assert len(warned_warnings) == 1, (warned, target, warned_warnings)
-            assert fix in warned_warnings[0].bare_message, (warned, target, warned_warnings)
-    for not_warned, target in (
-        # (Python 3.10+ can use '|' between types anywhere)
-        ("class A\nclass B\nx = isinstance(1, A | B)", "3.10"),
-        ("import typing as T\nclass A\nclass B\nx = T.cast(A | B, 1)", "3.13"),
-        # (ordinary uses of '|')
-        ("x = 1 | 2\ny = len(x | 3)", None),
-        ("class A\nclass B\nx = isinstance(A | B, A)", None),
-        ("import typing as T\nclass A\nclass B\nx = T.cast(A, A | B)", None),
-        ("class A\nclass B\nclass C:\n    def isinstance(self, x, t) = t\nx = C().isinstance(1, A | B)", None),
-        # (type annotations and type aliases, which compile '|' to typing.Union)
-        ("class A\nclass B\ndef f(x: A | B) -> A | B = x", None),
-        ("class A\nclass B\nx: A | B = A()", None),
-        ("class A\nclass B\ntype AB = A | B\nx = isinstance(1, (A, B))", None),
-        ("class A\nclass B\nx = isinstance(1, A | B)  # NOQA", None),
+        for target in ("2", "3.9"):
+            assert last_line(code, target) == below_310, (code, target, last_line(code, target))
+        above_310 = below_310.replace("_coconut_unionable((f)(1))", "(f)(1)") |> re.sub$(r"_coconut_unionable\((\w)\)", r"\1")
+        assert "cast" in code or last_line(code, "3.10") == above_310, (code, last_line(code, "3.10"))
+    #  (but anywhere that it could be something else, it's left alone)
+    for code in (
+        "len(x | 3)",
+        "isinstance(A | B, A)",
+        "isinstance(1, f(A | B))",
+        "isinstance(1, [T for T in x | y])",
+        "isinstance(1, A | B == C)",
+        "C().isinstance(1, A | B)",
+        "def \\isinstance(x, y) = x\nisinstance(1, A | B)",
+        "from other import \\isinstance\nisinstance(1, A | B)",
+        "import typing\ntyping.cast(A, A | B)",
+        "import typing\ntyping.cast(f(A | B), 1)",
+        "import typing\ntyping.cast(typing.Literal[A | B], 1)",
+        "from sqlalchemy import cast\ncast(a | b, Integer)",
+        "import sqlalchemy as typing\ntyping.cast(a | b, Integer)",
+        "from typing import cast\n\\cast = f\ncast(a | b, 1)",
+        "cast = f\ncast(a | b, 1)",
+        "self.cast(a | b, 1)",
     ):
-        assert not type_union_call_warnings(not_warned, target), (not_warned, target)
-    # (with --strict, an error)
-    setup(line_numbers=False, strict=True)
-    assert_raises(
-        => parse("class A\nclass B\nx = isinstance(1, A | B)"),
-        CoconutStyleError,
-        err_has="'A | B' as a type outside of type annotations and type aliases needs Python 3.10+",
-    )
+        for target in ("2", "3.9", "3.10"):
+            assert last_line(code, target) == code.rsplit("\n", 1)[-1], (code, target, last_line(code, target))
+
+    # '|' in a type annotation, which is Python's own operator wherever it might not be between types
+    for typedef, below_310, above_310 in (
+        ("A | B | None", "_coconut.typing.Union[A, B, None]", None),
+        ("dict[str, A | B]", "dict[str, _coconut.typing.Union[A, B]]", None),
+        ("D[A | B]", "D[_coconut.Union[A, B]]", None),
+        ("Annotated[A | B, C | D, {a | b}, 1 | 2, f(a | 3, k={a} | {b})]", "Annotated[_coconut.typing.Union[A, B], _coconut.type_or(C, D), {_coconut.type_or(a, b)}, 1 | 2, f(a | 3, k={a} | {b})]", None),
+        ("An[A | B, a | b] | None", "_coconut.typing.Union[An[_coconut.typing.Union[A, B], _coconut.type_or(a, b)], None]", None),
+        ("Annotated[A, D[a | b], list[A | B], f(D[a, a | b])]", "Annotated[A, D[_coconut.Union[a, b]], list[_coconut.typing.Union[A, B]], f(D[a, _coconut.Union[a, b]])]", None),
+        ("Annotated[A, f((A | B) -> C)]", "Annotated[A, f(_coconut.typing.Callable[[_coconut.Union[A, B]], C])]", "Annotated[A, f(_coconut.typing.Callable[[A | B], C])]"),
+        ("Annotated[A, f(Annotated[A | B, a | b])]", "Annotated[A, f(Annotated[_coconut.typing.Union[A, B], _coconut.type_or(a, b)])]", None),
+        ("Annotated[A, lambda x: isinstance(x, A | B)]", "Annotated[A, lambda x: isinstance(x, _coconut_unionable(A) | B)]", None),
+        ("Annotated[A, a if (a | b) else b]", "Annotated[A, a if (_coconut.type_or(a, b)) else b]", None),
+        ("Annotated[A, a.f(a | b)(a | b)]", "Annotated[A, a.f(_coconut.type_or(a, b))(_coconut.type_or(a, b))]", None),
+    ):
+        for target, expected_annotation in (("3.9", below_310), ("3.10", above_310 or typedef)):
+            setup(line_numbers=False, target=target)
+            with collect_warnings():
+                annotated_out = parse("from typing import Annotated, Annotated as An\nT: " + typedef + " = f(Annotated, An)", "lenient")
+            assert "\nT: " + expected_annotation + " = f(" in annotated_out, (typedef, target, annotated_out)
+    if sys.version_info >= (3, 7):
+        # (forward references can only be used with '|' from Python 3.14 on, but have always been able to be in a Union)
+        setup(line_numbers=False, target="3.7")
+        forward_ref_vars: dict = {}
+        exec(parse("import typing\ndef args(*xs) = xs\ndef f(x: args(int | 'C', 'C' | int)): pass\n", "exec"), forward_ref_vars)
+        assert eval("f.__annotations__['x'] == (typing.Union[int, 'C'], typing.Union['C', int])", forward_ref_vars)
 
     setup()
     return True
@@ -12370,7 +12490,7 @@ def test_reused_iterators() -> bool:
                 with collect_warnings(strict_errors=True) as collected_fixed:
                     parse("xs = ys = [1]\nf = print\n" + fixed + "\n", "file")
                 assert not collected_fixed, (fixed, collected_fixed)
-    assert_raises(=> next(reversed(range(5))), TypeError)  # NOQA  # type: ignore
+    assert_raises(=> next(reversed(range(5))), TypeError)  # type: ignore  # NOQA
     # what to use for groups of items
     for code, hint in (
         ("f(zip(items, items))", "(use 'groupsof(2, items)' for that, 'iter(map(...))' to also leave out a last group that's shorter, or 'list("),
@@ -12631,6 +12751,82 @@ def test_interpreter_input() -> bool:
     return True
 
 
+def test_wrong_super_warnings() -> bool:
+    """Test the warning for a super() that can never work."""
+    lambda_msg = "'super()' in a lambda uses the lambda's own first argument (here 'x') rather than 'self' (give it its arguments, as in 'super(B, self)') (add '# NOQA' to suppress)"
+    no_params_msg = "'super()' always fails in a {kind} without any positional parameters, since it uses the {kind}'s own first argument rather than 'self' (give it its arguments, as in 'super(B, self)')"
+    generator_msg = "'super()' always fails in a generator expression, since it only knows what the object is directly in a method (use a list comprehension, or give it its arguments, as in 'super(B, self)')"
+    for method, expected in (
+        ("def g(self, xs) = xs |> map$(x => super().f(x)) |> list", lambda_msg),
+        ("def g(self, xs) = [(x => super().f(y=[x])) for _ in xs]", lambda_msg),
+        ("def g(self, xs) = (| (x => [super().f(x)]) |)", lambda_msg),
+        ("def g(self, xs) = xs |> map$(def (x) => super().f(x + 1))", lambda_msg),
+        ("def g(self, xs) = xs |> map$(def (x) =>\n        y = super().f(x);\n        y)", lambda_msg),
+        ("def g(self, xs) = [\n        1,\n        *(xs |> map$(x => super().f(x))),\n    ]", lambda_msg),
+        ("match def g(self, [y]) = [y] |> map$(x => super().f(x))", lambda_msg),
+        ("def g(self, xs) = xs |> map$(=> super().f(1))", lambda_msg.replace("here 'x'", "here '_'")),
+        ("@classmethod\n    def g(cls, xs) = xs |> map$(x => super().f(x))", lambda_msg.replace("self", "cls")),
+        ("def g(self) = (() => super().f(1))()", no_params_msg.format(kind="lambda")),
+        ("def g(self) = ((*xs) => super().f(*xs))(1)", no_params_msg.format(kind="lambda")),
+        ("def g(self):\n        def h():\n            return super().f(1)\n        return h()", no_params_msg.format(kind="function")),
+        ("def g(self, xs) = h(xs) where:\n        def h(x) = super().f(x)", lambda_msg.replace("lambda", "function")),
+        ("def g(self, xs) = sum(super().f(x) for x in xs)", generator_msg),
+        ("def g(self, xs) = list([super().f(y) for y in x] for x in xs)", generator_msg),
+        ("def g(self, xs) = f'{sum(super().f(x) for x in xs)}'", generator_msg),
+    ):
+        code = "from a import A\nclass B(A):\n    " + method
+        for target in ("2.7", "3.11", "3.14"):
+            for strict in (False, True):
+                setup(target=target, strict=strict)
+                with collect_warnings() as collected:
+                    try:
+                        parse(code + "\n", "file")
+                    except CoconutStyleError as err:
+                        collected += [err, *err.other_errors]
+                assert len(collected) == 1, (code, target, strict, collected)
+                warning, = collected
+                assert expected in warning.bare_message, (code, target, strict, warning.bare_message)
+                # (it points at the super(), and what it suggests works)
+                assert "^~~~~~~/" in str(warning), (code, target, strict, str(warning))
+                old, new = warning.suggestion
+                with collect_warnings() as fixed_collected:
+                    parse(code.replace(old, new) + "\n", "file")
+                    parse("\n".join(line + "  # NOQA" for line in code.split("\n")) + "\n", "file")
+                assert not fixed_collected, (code, target, strict, fixed_collected)
+    setup(target="sys", strict=True)
+    for method in (
+        # where the first parameter is, or could be, the object
+        "g = property(def (self) => super().f(1))",
+        "g = property(obj => super().f(1))",
+        "g = staticmethod(x => super().f(x))",
+        "def g(self) = property(self => super().f(self))",
+        "def g(this) = property(self => super().f(self))",
+        "def g(me) = property(me => super().f(me))",
+        "def g(self) = property(obj => super().f(obj.x))",
+        "def g(self) = property(obj => super().f(self))",
+        "def g(self):\n        def h(obj, x) = super().f(x)\n        return h",
+        "def g(self):\n        def h(self, x) = super().f(x)\n        return h",
+        "def g(self) = sum(super().f(1) for _ in self)",
+        # where it's directly in the method
+        "def g(self, xs) = [super().f(x) for x in xs]",
+        "def g(self, xs) = sum(x for x in super().f(xs))",
+        "def g(self, xs) = xs |> map$(super().f)",
+        "def g(self, xs) = (| super().f(x) for x in xs |)",
+        "def g(self, xs) = xs :: super().f(xs) if xs matches ==(super().f(1)) else xs",
+        # where it has its arguments, or it's something else
+        "def g(self, xs) = xs |> map$(x => super(B, self).f(x))",
+        "def g(self, \\super) = [1] |> map$(x => \\super().f(x))",
+    ):
+        code = "from a import A\nclass B(A):\n    " + method + "\n"
+        with collect_warnings() as collected:
+            assert parse(code, "file"), code
+        assert not collected, (code, collected)
+    with collect_warnings() as collected:
+        assert parse("from a import B\ndef f(self) = [1] |> map$(x => super().f(x)) |> list$(self, B)\n", "file")
+    assert not collected, collected
+    return True
+
+
 def test_interpreter_warnings() -> bool:
     from coconut.command import Command
     command = Command()
@@ -12745,6 +12941,22 @@ def test_parse_in_threads() -> bool:
         thread.join()
     assert not errors, errors
     assert results == expected
+    return True
+
+
+def test_dropped_header() -> bool:
+    """Test that nothing stops working once the last module that Coconut's header was run in is gone, since Python 2 then sets all of the
+    module's globals to None, and Coconut replaces some of its operator module."""
+    import operator
+    from types import ModuleType
+    setup()
+    dropped_mod: Any = ModuleType(py_str("dropped_mod"))
+    exec(parse("", "exec"), dropped_mod.__dict__)
+    del dropped_mod
+    gc.collect()
+    assert operator.attrgetter("real")(5) == 5 and operator.attrgetter("real", "real.imag")(5) == (5, 0)
+    assert operator.itemgetter(1)("ab") == "b" and operator.itemgetter(1, 0)("ab") == ("b", "a")
+    assert operator.methodcaller("split", ",")("a,b") == ["a", "b"]
     return True
 
 
@@ -12896,6 +13108,72 @@ def test_same_on_every_target() -> bool:
     same order as it does natively, and that it can use the same things."""
     # each is (what's needed to run it, the first target that it works on, the code, what it sets results to)
     snippets = [
+        # '|' in a type annotation can be between types or anything else
+        ("3.7", "3", '''
+import re
+import typing
+from typing_extensions import Annotated, Annotated as An
+class Flags:
+    def __class_getitem__(cls, item) = item
+class C
+def note(*args, **kwargs) = (args, kwargs)
+flags = re.I
+type P = Annotated[int | None, flags | re.M, note(flags | re.M, k=flags | re.S), {1} | {2}, 1 | 2]
+type Q = An[int, flags | re.M, Flags[flags | re.M], {"k": [flags | re.M]}]
+type R = Flags[flags | re.M]
+type S = Annotated[int, note(int | None, C | (int | None), Annotated[C | int, flags | re.M])]
+type T = Annotated[int, lambda x: isinstance(x, C | int), lambda x: x | flags]
+type U = Annotated[C, note(1 | C)]
+union: typing.Any = typing.Union
+results = [
+    P.__value__ == Annotated[union[int, None], re.I | re.M, note(re.I | re.M, k=re.I | re.S), {1, 2}, 3],
+    Q.__value__ == Annotated[int, re.I | re.M, re.I | re.M, {"k": [re.I | re.M]}],
+    R.__value__ == re.I | re.M,
+    S.__value__.__metadata__[0][0] == (union[int, None], union[C, int, None], Annotated[union[C, int], re.I | re.M]),
+    [T.__value__.__metadata__[0](x) for x in (1, C(), "")] == [True, True, False],
+    T.__value__.__metadata__[1](re.M) == re.I | re.M,
+]
+try:
+    U.__value__
+except TypeError:
+    results.append(True)
+''', [True] * 7),
+        # an except clause can declare what the else clause uses
+        ("", "", '''
+x = 0
+def f(err):
+    try:
+        if err: raise ValueError()
+    except ValueError:
+        global x
+        x = "except"
+    except TypeError:
+        pass
+    else:
+        x = f"{x} else"
+    finally:
+        x += "!"
+    return x
+results = [f(True), x, f(False), x]
+''', ["except!", "except!", "except! else!", "except! else!"]),
+        ("3", "3", '''
+def f(errs):
+    n = 0
+    def g(err):
+        try:
+            if err: raise ValueError()
+        except ValueError:
+            if err:
+                nonlocal n
+                n += 1
+        else:
+            for i in range(2):
+                n += 10
+    for err in errs:
+        g(err)
+    return n
+results = f([True, False, True])
+''', 22),
         # each item is unpacked before the ones after it are evaluated
         ("", "", '''
 def items() = iter([1, 2, 3, 4])
@@ -13678,7 +13956,6 @@ def h(z):
 
 def test_match_explanations() -> bool:
     import ast
-    import gc
     import traceback
     import warnings
     import weakref
@@ -13999,6 +14276,29 @@ def test_lazy_regex() -> bool:
     return True
 
 
+def test_unpacked_annotations() -> bool:
+    """Check that *args: *Ts annotations are only evaluated when they're accessed, like other annotations."""
+    if sys.version_info < (3, 11):
+        return True
+    for unpacked_target in ("3.11", "sys"):
+        setup(line_numbers=False, target=unpacked_target)
+        unpacked_vars: dict = {}
+        coconut_exec("""
+import typing
+Ts = typing.TypeVarTuple("Ts")
+def variadic(*args: *Ts) -> tuple[*Ts] = args
+def variadic_ints(*args: *tuple[int, *LaterTypes]) -> int = args[0]
+LaterTypes = (str, bytes)
+expected = {"args": [*Ts][0], "return": tuple[*Ts]}
+expected_ints = {"args": [*tuple[int, str, bytes]][0], "return": int}
+""", unpacked_vars)
+        assert unpacked_vars["variadic"](1, "a") == (1, "a")
+        assert unpacked_vars["variadic"].__annotations__ == unpacked_vars["expected"], unpacked_target
+        assert unpacked_vars["variadic_ints"](1, "a", b"b") == 1
+        assert unpacked_vars["variadic_ints"].__annotations__ == unpacked_vars["expected_ints"], unpacked_target
+    return True
+
+
 def test_annotations_in_threads() -> bool:
     """Check that the annotations of a function are only evaluated once, even if several threads access them for the first time at once."""
     import threading
@@ -14146,6 +14446,45 @@ def test_eager_generator_expressions() -> bool:
         ("f.join(x + 1 for x in xs)", "f.join((x + 1 for x in xs))"),
     ):
         assert compiled(line) == out, (line, compiled(line), out)
+    setup()
+    return True
+
+
+def test_eager_lazy_lists() -> bool:
+    """Test that lazy lists and :: chains only compile to plain iterators where they're only iterated over once."""
+    setup(target="3.13", line_numbers=False)
+    def compiled(line) = parse("def h(f, xs, ys, y):\n    a = " + line + "\n", "block").split("    a = ", 1)[1].rstrip()
+    from_iterable = "_coconut.itertools.chain.from_iterable(_coconut_func() for _coconut_func in ({}))".format
+    chain = from_iterable("_coconut_eager_thunk(lambda: xs), _coconut_eager_thunk(lambda: ys)")
+    lazy = "(_coconut_func() for _coconut_func in (lambda: 1, lambda: f(y)))"
+    for line, out in (
+        ("list(xs :: ys)", f"list({chain})"),
+        ("xs :: ys |> list", f"(list)({chain})"),
+        ("','.join(xs :: ys)", f"','.join({chain})"),
+        ("sum(xs :: ys, 1)", f"sum({chain}, 1)"),
+        ("max(xs :: ys, key=f)", f"max({chain}, key=f)"),
+        ("tuple((| 1, f(y) |))", f"tuple({lazy})"),
+        ("[x for x in (xs :: ys) if x]", f"[x for x in ({chain}) if x]"),
+        ("[x + z for x in xs :: ys for z in ys]", f"[x + z for x in {chain} for z in ys]"),
+        ("[x for x in (| 1, f(y) |)]", f"[x for x in {lazy}]"),
+        ("xs :: ys |> map$(x => x + 1) |> list", f"[x + 1 for x in {chain}]"),
+        ("xs :: ys |> map$(f) |> list", f"(list)((map)(f, {chain}))"),
+        # (each part is still only evaluated once it's needed)
+        ("list((| y |) :: f(xs))", "list(" + from_iterable("lambda: (y,), lambda: f(xs)") + ")"),
+        ("list((| f(1), y |) :: f(xs))", "list(" + from_iterable("lambda: (_coconut_func() for _coconut_func in (lambda: f(1), lambda: y)), lambda: f(xs)") + ")"),
+        ("list((| next(xs) |) :: ys)", "list(" + from_iterable("lambda: (_coconut_func() for _coconut_func in (lambda: next(xs),)), _coconut_eager_thunk(lambda: ys)") + ")"),
+        ("list([y] :: map(x => x + 1, xs))", "list(" + from_iterable("lambda: [y,], lambda: _coconut.map(lambda x: x + 1, xs)") + ")"),
+    ):
+        assert compiled(line) == out, (line, compiled(line), out)
+    for line in (
+        "xs :: ys", "f(xs :: ys)", "xs.list(xs :: ys)", "f(list)(xs :: ys)", "max(xs :: ys, ys)", "[x for x in (xs :: ys, y)]", "[x for x in (xs :: ys)$[1:]]",
+        "[x for x in xs if x in (xs :: ys)]", "[x for x in (xs :: ys if y else ys)]", "(list => list(xs :: ys))", "iter(xs :: ys)", "reversed(xs :: ys)",
+        "[x for x in f(xs :: ys)]",
+    ):
+        assert "_coconut_chain(_coconut_lazy_list(" in compiled(line) and "from_iterable" not in compiled(line), (line, compiled(line))
+    for before, loop in (("for x in ", ": pass"), ("for x, *y in (", "): pass")):
+        assert parse(before + "xs :: ys" + loop, "block").startswith(before + from_iterable("_coconut_eager_thunk(lambda: xs), _coconut_eager_thunk(lambda: ys)")), before
+    assert "from_iterable" not in parse("async def f(xs):\n    async for x in xs :: xs:\n        pass", "block")
     setup()
     return True
 
@@ -14349,7 +14688,7 @@ z = 1  #6
     for y in z
 ]
 """,
-            """x = [_coconut_flatten(_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in  #1
+            """x = [_coconut_chain(_coconut.next(_coconut_lazy_list(_coconut_func() for _coconut_func in  #1
     (lambda: [y,], lambda:  #2
     [f(y),],  #3
     lambda: [  #4
@@ -14855,7 +15194,7 @@ def test_line_numbers() -> bool:
 
 
 def test_typecheck_messages() -> bool:
-    from coconut.typecheck_messages import CopiedErrors, add_fall_through_hint, clean_message, find_fall_through, is_internal_note, mentions_internals
+    from coconut.typecheck_messages import CopiedErrors, add_fall_through_hint, clean_message, drop_covered_overload_errors, find_fall_through, is_internal_note, mentions_internals
     def no_match_args(cls) = (
         f' (positional arguments in a class pattern match the attributes that the class lists in "__match_args__", and "{cls}" doesn\'t list any,'
         + f' so match its attributes by name instead, as in "{cls}(attr=pattern)")'
@@ -14925,6 +15264,26 @@ def test_typecheck_messages() -> bool:
         ('"_coconut_anon_namedtuple_1a_4b_c2[int, list[str]]" and "_coconut_anon_namedtuple_1x"', '"(a: int, b_c2: list[str])" and "(x)"'),
         ('"_coconut_updater" and "_coconut_frozendict[str, int]" and "__coconut__._coconut_map[int]"', '"update section" and "frozendict[str, int]" and "map[int]"'),
         ('Argument 1 to "_coconut_base_compose" has incompatible type', "Argument 1 to function composition has incompatible type"),
+        ('No overloads for "_coconut_base_compose" match the provided arguments', "No overloads for function composition match the provided arguments"),
+        (
+            'Incompatible types in capture pattern (pattern captures type "list[int]", variable has type "Iterator[int]")  [assignment]',
+            'Incompatible types in capture pattern (pattern captures type "list[int]", variable has type "Iterator[int]")  [assignment]',
+        ),
+        ('No overloads for "_coconut_caught" match the provided arguments', 'No overloads for "except" match the provided arguments'),
+        (
+            'Class "tuple[Any | None, Any | None, fallback=_coconut_patterns.Expected[Any, Any]]" has no attribute "value"  [misc]',
+            'Class "tuple[Any | None, Any | None, fallback=Expected[Any, Any]]" has no attribute "value"  [misc]',
+        ),
+        (
+            'No overload variant of "__call__" of "_coconut_collectby_func" matches argument types "str", "list[int]"  [call-overload]',
+            'No overload variant of "__call__" of "collectby" matches argument types "str", "list[int]"  [call-overload]',
+        ),
+        (
+            'Argument of type "int" cannot be assigned to parameter "index" of type "slice" in function "_coconut_iter_getitem"',
+            'Argument of type "int" cannot be assigned to parameter "index" of type "slice" in function "$[]"',
+        ),
+        ('Type "(_coconut_match_arg_0: Any, x: int, /) -> Any"', 'Type "(arg0: Any, x: int, /) -> Any"'),
+        ('parameter "_func" of type "_coconut_right_section[Any] | _coconut_left_section[Any]"', 'parameter "_func" of type "operator section"'),
         ('Property "x" defined in "Point@base1" is read-only  [misc]', 'Property "x" defined in "Point" is read-only  [misc]'),
         # (the function of a custom operator is shown as the operator function it is in the Coconut code)
         (
@@ -15238,6 +15597,43 @@ def test_typecheck_messages() -> bool:
         )
     ] == [False, True, False, True]
     assert not copied_errors.is_copy(union_method_err("__iter__"), "other.coco", variant_lines, 0)
+    # (Pyright can report the same argument of a call of a class several times, with different explanations)
+    copied_errors = CopiedErrors()
+    def arg_err(explanation, arg="f") = f'Argument of type "{arg}" cannot be assigned to parameter "function" of type "(_T1@__new__) -> _T@map" in function "__new__"\n  {explanation}'
+    call_lines = ["map(f, xs); map(g, xs)  #1", "map(f, xs)  #2"]
+    assert [
+        copied_errors.is_copy(err, "c.coco", call_lines, i)
+        for err, i in (
+            (arg_err('Type "f" is not assignable to type "(int) -> str"'), 0),
+            (arg_err('Type "f" is not assignable to type "(_T1@__new__) -> _T@map"'), 0),
+            (arg_err('Type "g" is not assignable to type "(int) -> str"', arg="g"), 0),
+            (arg_err('Type "f" is not assignable to type "(int) -> str"'), 1),
+        )
+    ] == [False, True, False, False]
+    # (Pyright says both that no overload matches and what's wrong for the one that could have been meant)
+    def pyright_diag(message, start, end, file="c.py", rule="reportArgumentType") = {
+        "file": file,
+        "severity": "error",
+        "message": message,
+        "rule": rule,
+        "range": {"start": {"line": start, "character": 4}, "end": {"line": end, "character": 9}},
+    }
+    no_overloads = 'No overloads for "f" match the provided arguments'
+    covered = pyright_diag(no_overloads, 1, 3, rule="reportCallIssue")
+    explained = pyright_diag(no_overloads + "\n  Argument types: (int)", 1, 3, rule="reportCallIssue")
+    in_call = pyright_diag('Argument of type "int" cannot be assigned', 2, 2)
+    in_other_file = pyright_diag('Argument of type "int" cannot be assigned', 2, 2, file="d.py")
+    outside = pyright_diag('Argument of type "int" cannot be assigned', 4, 4)
+    assert drop_covered_overload_errors([covered, in_call]) == [in_call]
+    # (other than for fmap, where what could have been meant is always an array)
+    covered_fmap = pyright_diag('No overloads for "fmap" match the provided arguments', 1, 3, rule="reportCallIssue")
+    not_an_array = pyright_diag('Argument of type "int" cannot be assigned to parameter "obj" of type "_coconut_array" in function "fmap"', 2, 2)
+    assert drop_covered_overload_errors([covered_fmap, not_an_array]) == [covered_fmap]
+    assert drop_covered_overload_errors([covered_fmap, not_an_array, in_call]) == [in_call]
+    assert drop_covered_overload_errors([not_an_array]) == [not_an_array]
+    assert "one (key, value) tuple at a time" in clean_message(covered_fmap["message"])
+    for kept in ([explained, in_call], [covered, in_other_file], [covered, outside], [covered]):
+        assert drop_covered_overload_errors(kept) == kept
     # (which match a function falls off the end of, if that's certain, though not on Python 2, which can't parse the compiled code, and which no type checker runs on)
     if not PY2:
         setup(line_numbers=True, target="sys")
@@ -17309,19 +17705,23 @@ def test_extras() -> bool:
     assert test_reused_iterators() is True
     assert test_non_sequences_taken() is True
     assert test_interpreter_input() is True
+    assert test_wrong_super_warnings() is True
     assert test_interpreter_warnings() is True
     assert test_parse_in_threads() is True
+    assert test_dropped_header() is True
     assert test_first_match_closes() is True
     assert test_lazy_regex() is True
     if not SKIP_API_TESTS:
         assert test_nested_parses() is True
         assert test_f_strings() is True
         assert test_f_string_exprs() is True
+        assert test_unpacked_annotations() is True
         assert test_annotations_in_threads() is True
         assert test_shown_patterns() is True
         assert test_match_explanations() is True
         assert test_eager_calls() is True
         assert test_eager_generator_expressions() is True
+        assert test_eager_lazy_lists() is True
         assert test_direct_calls() is True
         assert test_expression_lines() is True
         assert test_line_numbers() is True

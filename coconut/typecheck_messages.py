@@ -56,6 +56,17 @@ op_func_symbols = {
     "bool_or": "or",
 }
 
+# the built-ins that Coconut's stubs give classes of their own (also _coconut_<name>_func)
+builtin_func_names = {
+    "ident": "ident",
+    "fmap": "fmap",
+    "memoize": "memoize",
+    "mapreduce": "mapreduce",
+    "collectby": "collectby",
+    "parallel_mapreduce": "mapreduce",
+    "parallel_collectby": "collectby",
+}
+
 # Coconut's stubs give these built-ins (and these exceptions, warnings, and protocols) the name _coconut_<name>
 builtin_names = (
     "map",
@@ -108,6 +119,9 @@ renamed_names = {
     "_coconut_is_not_none": "(. is not None)",
     "_coconut_lru_cache_wrapper": "_lru_cache_wrapper",
     "_coconut_base_compose": "compose",
+    "_coconut_iter_getitem": "$[]",
+    # (what the types of an except clause with a guard get passed to)
+    "_coconut_caught": "except",
     "_coconut_map_using_processes": "process_map",
     "_coconut_map_using_threads": "thread_map",
     "_coconut_itemgetter": "itemgetter",
@@ -120,7 +134,7 @@ renamed_names = {
 internal_name_regex = re.compile(r"(?<![\w.])_{1,2}coconut")
 
 # the module prefixes of internal names, e.g. _coconut.operator.add or __coconut__._coconut_partial
-internal_module_regex = re.compile(r"(?<![\w.])(?:__coconut__|__coconut|_coconut)\.(?:(?:typing|operator|collections|abc|itertools|functools|builtins)\.)*")
+internal_module_regex = re.compile(r"(?<![\w.])(?:_coconut_patterns\.(?:fields\.)?|(?:__coconut__|__coconut|_coconut)\.)(?:(?:typing|operator|collections|abc|itertools|functools|builtins)\.)*")
 
 # Pyright's names for type variables include the scope they're from (e.g. _T@_coconut_comma_op),
 #  and MyPy's names for the NamedTuple bases of data types include their position (e.g. Point@base1)
@@ -129,12 +143,19 @@ internal_scope_regex = re.compile(r"(?<![\w.])(\w+)@(?:_coconut\w*|base\d+)\b")
 section_regex = re.compile(r"(?<![\w.])_coconut_(\w+?)_(right|left)_section\[")
 # (as in the stubs of versions of Coconut before each operator had its own classes for its sections)
 old_section_regex = re.compile(r"(?<![\w.])_coconut_(operator|left)_section\[")
+any_section_regex = re.compile(r"(?<![\w.])_coconut_(?:right|left)_section(?:\[[^][|]*\])?(?:\s*\|\s*(?:_coconut\.operator\.)?_coconut_(?:right|left)_section(?:\[[^][|]*\])?)*")
+# (what the parameters that are patterns rather than names are called in the signatures that type checkers see)
+pattern_param_regex = re.compile(r"(?<![\w.])_coconut_match_arg_(\d+)\b")
 itemgetter_regex = re.compile(r"(?<![\w.])_coconut_itemgetter_(neg_)?(\d+)\b")
 op_func_regex = re.compile(r"(?<![\w.])_coconut_(\w+?)_func\b")
 anon_namedtuple_regex = re.compile(r"(?<![\w.])_coconut_anon_namedtuple((?:_\d+\w+?)+)(?=\W|$)(\[)?")
 builtin_regex = re.compile(r"(?<![\w.])_coconut_(" + "|".join(builtin_names) + r"|Supports\w+)\b")
 renamed_regex = re.compile(r"(?<![\w.])(" + "|".join(sorted(renamed_names, key=len, reverse=True)) + r")\b")
-quoted_compose_regex = re.compile(r'"_coconut_base_compose"')
+quoted_compose_regex = re.compile(r'(?:\bfunction\s+)?"_coconut_base_compose"')
+fmap_array_regex = re.compile(r'"_coconut_array" in function "fmap"')
+fmap_overloads_regex = re.compile(r'(No overloads for "fmap" match the provided arguments)\s*\Z')
+fmap_overloads_hint = " (either the function that it got can't take what's in the object, which for a mapping is one (key, value) tuple at a time, or fmap doesn't support that type of object)"
+unexplained_overloads_regex = re.compile(r'No overloads for "[^"]*" match the provided arguments\s*\Z')
 # (after which it can have the type of its error, which is BaseException if it's left out)
 expected_type_regex = re.compile(r"(?<![\w.])(?:__coconut__\.)?(?:_coconut_)?Expected\[")
 # the name of a custom operator's function: _coconut_op, then _U and the hex code point of each of its characters,
@@ -661,13 +682,16 @@ def is_internal_note(message, compiled_lines, line_ind):
 
 
 class CopiedErrors(object):
-    """Finds the errors that are about another copy of code that already has the same error. Type checkers check the code of a
-    case of a case def with several type(...) signatures once for each of them (see coconut/compiler/case_checks.py), and what's
-    wrong with it for one of them is usually wrong with it for all of them, other than for the types that the message gives."""
+    """Finds the errors that are about the same code, or another copy of it, as the same error that it already has. Type
+    checkers check the code of a case of a case def with several type(...) signatures once for each of them (see
+    coconut/compiler/case_checks.py), and what's wrong with it for one of them is usually wrong with it for all of them,
+    other than for the types that the message gives."""
 
     def __init__(self):
         # {(path, compiled line, message without its types): the index of the first such line with that error}
         self.first_line_inds = {}
+        # the (path, line index, start of the error)s of the errors so far
+        self.line_errors = set()
         # {(path, number of a Coconut line): the names of the data types that have a data pattern on it that never matches}
         self.never_matching = {}
         # the (path, start of the error)s of the errors about a method of a union not matching the one in another class
@@ -700,9 +724,54 @@ class CopiedErrors(object):
             is_copy = key in self.union_methods
             self.union_methods.add(key)
             return is_copy
-        # (the other lines of a Pyright message only explain the first)
+        # (the other lines of a Pyright message only explain the first, and it can report the same argument of a call of a class
+        #  several times with different ones, having tried to work out its type parameters in several ways)
+        first_line = message if mypy_error_code_regex.search(message) else message.split("\n", 1)[0]
+        line_error = path, line_ind, " ".join(first_line.split())
+        if line_error in self.line_errors:
+            return True
+        self.line_errors.add(line_error)
         message = " ".join(quoted_regex.sub('""', message.split("\n", 1)[0]).split())
         return self.first_line_inds.setdefault((path, compiled_line, message), line_ind) != line_ind
+
+
+def drop_covered_overload_errors(diagnostics):
+    """Get the given Pyright diagnostics without the errors that only say that no overload of a function matches where there's
+    another error inside of the same call. When only one overload could have been meant, Pyright reports both that and what's
+    wrong with the arguments for that overload. For fmap, that's always the overload for arrays, whatever the object is, so
+    there it's the other way around."""
+    diagnostics_by_file = {}
+    for diagnostic in diagnostics:
+        if diagnostic.get("severity") == "error" and not fmap_array_regex.search(diagnostic.get("message", "")):
+            diagnostics_by_file.setdefault(diagnostic.get("file", ""), []).append(diagnostic)
+
+    def get_span(diagnostic):
+        """Get the (line, column)s where the given diagnostic starts and ends."""
+        return tuple((pos.get("line", 0), pos.get("character", 0)) for pos in (diagnostic.get("range", {}).get(end, {}) for end in ("start", "end")))
+
+    def is_covered(diagnostic):
+        """Whether the given diagnostic is such an error."""
+        if diagnostic.get("severity") != "error" or not unexplained_overloads_regex.match(diagnostic.get("message", "")):
+            return False
+        start, end = get_span(diagnostic)
+        for other in diagnostics_by_file[diagnostic.get("file", "")]:
+            other_start, other_end = get_span(other)
+            if start <= other_start and other_end <= end and other.get("rule") == "reportArgumentType":
+                # (the language server doesn't show messages about Coconut's internals)
+                if not mentions_internals(clean_message(other.get("message", ""))):
+                    return True
+        return False
+
+    def is_about_arrays(diagnostic):
+        """Whether the given diagnostic is an error about something that fmap got not being an array, in a call with such an error."""
+        return fmap_array_regex.search(diagnostic.get("message", "")) and any(
+            unexplained_overloads_regex.match(other.get("message", ""))
+            and get_span(other)[0] <= get_span(diagnostic)[0] and get_span(diagnostic)[1] <= get_span(other)[1]
+            for other in diagnostics_by_file.get(diagnostic.get("file", ""), ())
+        )
+
+    diagnostics = [diagnostic for diagnostic in diagnostics if not is_about_arrays(diagnostic)]
+    return [diagnostic for diagnostic in diagnostics if not is_covered(diagnostic)]
 
 
 def split_bracketed(text, start):
@@ -937,6 +1006,9 @@ def rewrite_union_method_message(message):
 
 def add_iterator_hint(message):
     """Explain a type checker's message about using something that isn't an iterator, but can be iterated over, as one, if it's one."""
+    # (a name in a pattern that already has another type should get another name instead)
+    if message.startswith("Incompatible types in capture pattern"):
+        return message
     match = pyright_not_an_iterator_regex.search(message)
     if match:
         hint_ind = message.index("\n")
@@ -1051,6 +1123,7 @@ def clean_message(message):
     message = add_simple_hint(message, empty_tuple_type_regexes, empty_tuple_type_hint)
     message = add_simple_hint(message, chain_regexes, chain_hint)
     message = add_tuple_arg_hint(message)
+    message = fmap_overloads_regex.sub(lambda match: match.group(1) + fmap_overloads_hint, message)
     for hint_regex, coconut_hint in tuple_type_hints:
         message = hint_regex.sub(coconut_hint, message)
     if (
@@ -1073,9 +1146,12 @@ def clean_message(message):
     message = internal_scope_regex.sub(r"\1", message)
     message = rewrite_generics(message, section_regex, render_section)
     message = rewrite_generics(message, old_section_regex, render_old_section)
+    message = any_section_regex.sub("operator section", message)
+    message = pattern_param_regex.sub(r"arg\1", message)
     message = rewrite_anon_namedtuples(message)
     message = itemgetter_regex.sub(lambda m: "(.[" + ("-" if m.group(1) else "") + m.group(2) + "])", message)
     message = op_func_regex.sub(lambda m: "(" + op_func_symbols[m.group(1)] + ")" if m.group(1) in op_func_symbols else m.group(0), message)
+    message = op_func_regex.sub(lambda m: builtin_func_names.get(m.group(1), m.group(0)), message)
     message = quoted_compose_regex.sub("function composition", message)
     message = builtin_regex.sub(r"\1", message)
     message = renamed_regex.sub(lambda m: renamed_names[m.group(1)], message)

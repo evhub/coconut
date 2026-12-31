@@ -359,7 +359,7 @@ class reiterable(_coconut_has_iter[_Tco]):
         ...
 # (for the iterators in compiled lazy lists and :: chains, which are only checked once here, since what's in them is checked
 #  again for every overload of what they're passed to, which takes exponentially long when they're nested)
-def _coconut_reiterable(iterable: _t.Iterable[_T]) -> reiterable[_T]: ...
+def _coconut_lazy_list(items: _t.Iterable[_T]) -> reiterable[_T]: ...
 
 
 # map.using_processes is process_map and map.using_threads is thread_map
@@ -1150,8 +1150,9 @@ class flatten(_coconut_has_iter[_Tco]):
         """Find the index of elem in the flattened iterable."""
         ...
     def __fmap__(self, func: _t.Callable[[_Tco], _U]) -> _t.Union[flatten[_U], map[_U]]: ...  # type: ignore[override]
-# (see _coconut_reiterable)
+# (see _coconut_lazy_list)
 def _coconut_flatten(iterable: _t.Iterable[_t.Iterable[_T]]) -> flatten[_T]: ...
+def _coconut_chain(iterables: _t.Iterable[_t.Iterable[_T]]) -> flatten[_T]: ...
 
 
 class cartesian_product(_t.Iterable[_Tco]):
@@ -2765,9 +2766,7 @@ class _coconut_minus_func(__coconut.operator._coconut_sectionable[__coconut.oper
     @_t.overload
     def __call__(self, a: _t.Any, b: _t.Any, /) -> _t.Any: ...
     @_t.overload
-    def __call__(self, a: __coconut.operator._SupportsNeg[_Tco], /) -> _Tco: ...
-    @_t.overload
-    def __call__(self, a: _t.Any, /) -> _t.Any:
+    def __call__(self, a: __coconut.operator._SupportsNeg[_Tco], /) -> _Tco:
         """Minus operator (-). Effectively equivalent to (a, b=None) => a - b if b is not None else -a."""
         ...
 _coconut_minus: _coconut_minus_func
@@ -3106,6 +3105,10 @@ def _coconut_handle_cls_stargs(*args: _t.Any) -> _t.Any: ...
 # (type checkers only see this on lambdas, since they see definitions of functions that don't need it; the lambda's parameters
 #  aren't the ones that it takes)
 def _coconut_def_params(pos_only: int = ..., kwd_only: int = ..., required: _t.Tuple[int, ...] = ..., star_arg: bool = ..., dubstar_arg: bool = ...) -> _t.Callable[[_t.Callable[..., _T]], _t.Callable[..., _T]]: ...
+
+
+# (what isinstance and issubclass narrow to is the same as without it)
+def _coconut_unionable(obj: _T, /) -> _T: ...
 
 
 # (a tuple's items can have different types, which there's no way to split up into the right types)

@@ -2707,7 +2707,7 @@ def first_x_and_rest(pts: List[Pt]) -> Tuple[str, List[str]]:
 '''
 
 pyright_match_cases_snip = '''
-from typing import Tuple
+from typing import List, NamedTuple, Tuple
 data Pair(x: int, y: int)
 data Triple(x: int, y: int, z: int)
 def total(xs: Tuple[int, ...]) -> int:
@@ -2743,6 +2743,13 @@ case def pair_or_seq_total:
     case((a, b, c)) = a + b + c
     case((a, b, c, d)) = a + b + c + d
     case(_) = 0
+class Token(NamedTuple):
+    kind: str
+    pos: int
+def number(tokens: List[Token]) -> int = match tokens:
+    case [Token("num", pos), *_] = pos.end  # ERR
+    case [Token(kind, pos=pos)] = pos + kind  # ERR
+    case _ = 0
 '''
 
 # (type checkers' errors about these should be in terms of the Coconut code)
@@ -3112,6 +3119,59 @@ assert ImplementsAll().total == 1 == HasLambdas().get_n() - 1
 
 # (lines marked "# ERR" should get errors from both type checkers on every target, and lines marked "# MYPY" only
 #  from MyPy, which doesn't infer the variance of a data type's type parameters, and so treats them all as invariant)
+# (what's wrong here has to be an error, and nothing else)
+type_unions_snip = r"""
+import re
+from typing import Any, List, cast
+from typing_extensions import Annotated, Annotated as An, assert_type
+
+class A
+class B
+class C
+
+def narrow(x: A | B | int | None, y: object, cls: type[A], any_cls: Any) -> None:
+    if isinstance(x, A | B):
+        assert_type(x, A | B)
+    else:
+        assert_type(x, int | None)
+    if x `isinstance` (B | None):
+        assert_type(x, B | None)
+    if x |> isinstance$(?, int | None):
+        assert_type(x, int | None)
+    if isinstance(y, A | (B | C)):
+        assert_type(y, A | B | C)
+    if isinstance(y, cls | None):
+        assert_type(y, A | None)
+    if isinstance(y, list | any_cls):
+        print(y)
+    if issubclass(cls, B | C):
+        print(cls)
+
+def casts(x: object) -> None:
+    assert_type(cast(A | B, x), A | B)
+    assert_type(cast(List[int | None] | None, x), List[int | None] | None)
+    assert_type(x |> cast$(A | B), A | B)
+    if TYPE_CHECKING:
+        cast(A | B, x).upper()  # ERR
+
+# '|' in an annotation can also be between things that aren't types
+class Note[T]:
+    def __init__(self, flags: T, *rest: object) -> None: ...
+
+flags = re.I
+
+def annotated(
+    x: Annotated[int | None, flags | re.M, Note(re.I | re.M, int, {1} | {2})],
+    y: Annotated[Note[A | B], Note(Note[A | None])],
+    z: An[int, flags | re.M, lambda x: isinstance(x, A | B)],
+) -> None:
+    assert_type(x, int | None)
+    assert_type(y, Note[A | B])
+    assert_type(z, int)
+    if TYPE_CHECKING:
+        z.upper()  # ERR
+"""
+
 unpacking_comprehensions_snip = """
 from typing import Dict, Generator, Iterator, List, Set, assert_type
 def f(xs: List[int], it: Iterator[str], ds: List[Dict[str, int]]) -> None:
@@ -6120,6 +6180,26 @@ def run_cpython_tests(modules):
     )
 
 
+# runs pytest in another process, but if that takes over 20 minutes, shows where it is and stops it, along with the processes that the
+#  tests started, which would otherwise keep the pipes for its output open, so that whatever is reading those would wait for them forever
+#  (this doesn't use a thread for that since coconut-prelude's tests count how many there are)
+run_external_tests_code = """
+import os, signal, subprocess, sys, time
+pytest_code = "import sys; sys.path.pop(0); import faulthandler, pytest; faulthandler.enable(); faulthandler.dump_traceback_later(20 * 60); sys.exit(pytest.main(sys.argv[1:]))"
+proc = subprocess.Popen([sys.executable, "-c", pytest_code] + sys.argv[1:], preexec_fn=getattr(os, "setsid", None))
+end_time = time.time() + 21 * 60
+while proc.poll() is None and time.time() < end_time:
+    time.sleep(0.5)
+if proc.poll() is None:
+    if hasattr(os, "killpg"):
+        os.killpg(proc.pid, signal.SIGKILL)
+    else:
+        subprocess.call(["taskkill", "/F", "/T", "/PID", str(proc.pid)])
+    sys.exit("the tests took over 20 minutes")
+sys.exit(proc.returncode)
+"""
+
+
 def run_external_tests(path, **kwargs):
     """Runs the pytest tests of another project, showing where they are and failing if they take over 20 minutes (since they'd
     otherwise only stop when CI does, hours later, if they got stuck).
@@ -6132,11 +6212,14 @@ def run_external_tests(path, **kwargs):
     call([
         sys.executable,
         "-c",
-        "import sys; sys.path.pop(0); import faulthandler, pytest; faulthandler.dump_traceback_later(20 * 60, exit=True); sys.exit(pytest.main(sys.argv[1:]))",
+        run_external_tests_code,
         "--strict-markers",
         "-s",
         "-p",
         "no:xonsh",
+        # (which would cancel faulthandler's timer as soon as any test fails)
+        "-p",
+        "no:faulthandler",
         path,
     ], assert_output=(" passed in ", " passed, "), assert_output_only_at_end=False, check_errors=False, **kwargs)
 
@@ -7502,6 +7585,26 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
                     assert "reportSelfClsParameterName" not in output, output
             finally:
                 shutil.rmtree(typing_dir)
+
+        def test_type_unions_type_check(self):
+            # (below Python 3.10, '|' between types in calls of isinstance and cast needs compiling, which type checkers shouldn't notice)
+            unions_dir = tempfile.mkdtemp()
+            try:
+                unions_coco = os.path.join(unions_dir, "type_unions_test.coco")
+                with open(unions_coco, "w") as unions_file:
+                    unions_file.write(type_unions_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(type_unions_snip.splitlines()) if "# ERR" in line)
+                for target in ("", "3.9", "3.10"):
+                    for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(unions_dir, ".mypy_cache")]):
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", unions_coco, "--force", "--no-cache", "--target", target] + checker_args,
+                            color=False,
+                        )
+                        output = "".join(stdout + stderr)
+                        error_lines = set(int(ln) for ln in re.findall(r"type_unions_test\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target, checker_args, error_lines, expected_errors, output)
+            finally:
+                shutil.rmtree(unions_dir)
 
         def test_unpacking_comprehensions_type_check(self):
             unpacking_dir = tempfile.mkdtemp()

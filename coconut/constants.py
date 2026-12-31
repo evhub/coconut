@@ -351,6 +351,8 @@ reserved_prefix = "_coconut"
 none_coalesce_var = reserved_prefix + "_x"
 func_var = reserved_prefix + "_func"
 lazy_item_var = reserved_prefix + "_lazy_item"
+# what the names of the functions that statement lambdas are compiled to start with
+lambda_func_start = reserved_prefix + "_lambda_"
 is_data_var = reserved_prefix + "_is_data"
 starred_data_var = reserved_prefix + "_data_starred"
 # (a variable of a comprehension that needed a new name has this before its name, with a number and an underscore in between if
@@ -449,16 +451,6 @@ reserved_compiler_symbols = delimiter_symbols + (
 )
 
 tabideal = 4  # spaces to indent code for displaying
-
-# calls that take a type as their nth positional argument (as in cast(A | B, x) and isinstance(x, A | B)), where a
-#  top-level 'A | B' is warned about when targeting Pythons below 3.10, which can't use '|' between types (Coconut
-#  only compiles it to typing.Union in type annotations, type aliases and type parameters, since elsewhere '|' could
-#  just as well be between, e.g., ints or sets); cast is checked as a bare name or an attribute (as in typing.cast)
-type_union_call_arg_indices = {
-    "cast": 0,
-    "isinstance": 1,
-    "issubclass": 1,
-}
 
 # built-ins that are often piped into by mistake as calls with all but their last argument (as in xs |> map(f), rather
 #  than xs |> map$(f), which raises a TypeError), with how many positional arguments a call of each one needs; piping
@@ -997,6 +989,16 @@ untcoable_funcs = (
     + untcoable_header_funcs
 )
 
+# the built-ins that are generic types, so what they're subscripted with in a type annotation is always types
+generic_builtins = (
+    "dict",
+    "frozenset",
+    "list",
+    "set",
+    "tuple",
+    "type",
+)
+
 # calls of these built-ins with a generator expression use it up before they return, so the generator expression
 #  can't go on to use its function's variables after tail recursion elimination has given them new values (which is only
 #  relied on where the name is known to be the built-in; see Compiler.known_import_targets)
@@ -1114,6 +1116,7 @@ tco_unneeded_header_funcs = (
     "_coconut_bool_or",
     "_coconut_builtin_partial",
     "_coconut_call_or_coefficient",
+    "_coconut_chain",
     "_coconut_chain_op",
     "_coconut_comma_op",
     "_coconut_complex_partial",
@@ -1133,6 +1136,7 @@ tco_unneeded_header_funcs = (
     "_coconut_in",
     "_coconut_iter_getitem",
     "_coconut_lambda_partial",
+    "_coconut_lazy_list",
     "_coconut_left_section",
     "_coconut_map",
     "_coconut_matmul",
@@ -1148,7 +1152,6 @@ tco_unneeded_header_funcs = (
     "_coconut_partial",
     "_coconut_pipe",
     "_coconut_py_str",
-    "_coconut_reiterable",
     "_coconut_star_pipe",
     "_coconut_type",
     "_coconut_update",
