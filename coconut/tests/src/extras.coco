@@ -14022,6 +14022,29 @@ def test_lazy_regex() -> bool:
     return True
 
 
+def test_unpacked_annotations() -> bool:
+    """Check that *args: *Ts annotations are only evaluated when they're accessed, like other annotations."""
+    if sys.version_info < (3, 11):
+        return True
+    for unpacked_target in ("3.11", "sys"):
+        setup(line_numbers=False, target=unpacked_target)
+        unpacked_vars: dict = {}
+        coconut_exec("""
+import typing
+Ts = typing.TypeVarTuple("Ts")
+def variadic(*args: *Ts) -> tuple[*Ts] = args
+def variadic_ints(*args: *tuple[int, *LaterTypes]) -> int = args[0]
+LaterTypes = (str, bytes)
+expected = {"args": [*Ts][0], "return": tuple[*Ts]}
+expected_ints = {"args": [*tuple[int, str, bytes]][0], "return": int}
+""", unpacked_vars)
+        assert unpacked_vars["variadic"](1, "a") == (1, "a")
+        assert unpacked_vars["variadic"].__annotations__ == unpacked_vars["expected"], unpacked_target
+        assert unpacked_vars["variadic_ints"](1, "a", b"b") == 1
+        assert unpacked_vars["variadic_ints"].__annotations__ == unpacked_vars["expected_ints"], unpacked_target
+    return True
+
+
 def test_annotations_in_threads() -> bool:
     """Check that the annotations of a function are only evaluated once, even if several threads access them for the first time at once."""
     import threading
@@ -17397,6 +17420,7 @@ def test_extras() -> bool:
         assert test_nested_parses() is True
         assert test_f_strings() is True
         assert test_f_string_exprs() is True
+        assert test_unpacked_annotations() is True
         assert test_annotations_in_threads() is True
         assert test_shown_patterns() is True
         assert test_match_explanations() is True

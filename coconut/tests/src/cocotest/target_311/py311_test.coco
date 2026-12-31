@@ -24,11 +24,6 @@ def py311_test() -> bool:
     Ts = typing.TypeVarTuple("Ts")
     def variadic(*args: *Ts) -> tuple[*Ts] = args
     assert variadic(1, "a") == (1, "a")
-    assert variadic.__annotations__["args"] == [*Ts][0]
-    def variadic_ints(*args: *tuple[int, *LaterTypes]) -> int = args[0]
-    LaterTypes = (str, bytes)
-    assert variadic_ints(1, "a", b"b") == 1
-    assert variadic_ints.__annotations__ == {"args": [*tuple[int, str, bytes]][0], "return": int}
     class KW(typing.TypedDict):
         a: int
     def kwfunc(**kwargs: **KW) -> int = kwargs["a"]
