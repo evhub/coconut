@@ -1018,6 +1018,40 @@ class HandlerDeclarationMover(Renamer):
         return sorted(try_elses)
 
 
+class NonlocalToGlobal(Renamer):
+    """Makes the nonlocal statements in a copyclosure function for variables from outside of it into global ones. Its code is run in
+    an exec, where its copies of the variables around it are the globals, so that's what makes it keep its own state in them."""
+
+    def __init__(self, comp):
+        super(NonlocalToGlobal, self).__init__(comp, None)
+
+    def change_declarations(self, code):
+        """Get the given compiled code of a copyclosure function with the declarations that have to be changed changed."""
+        toks = self.go_through(code, Scope("root"))
+        for scope, stmt_toks in self.declaration_stmts:
+            if stmt_toks[0].text != "nonlocal":
+                continue
+            names = {"global": [], "nonlocal": []}
+            for tok in stmt_toks[1:]:
+                if tok.kind == NAME:
+                    names["global" if self.is_from_outside(tok.text, scope) else "nonlocal"].append(tok.text)
+            if names["global"]:
+                for tok in stmt_toks:
+                    tok.text = ""
+                stmt_toks[0].text = "; ".join(kwd + " " + ", ".join(names[kwd]) for kwd in ("global", "nonlocal") if names[kwd])
+        self.update_nested_code()
+        return join_toks(toks)
+
+    def is_from_outside(self, name, scope):
+        """Determine whether the given name, which is declared nonlocal in the given scope, is a variable from outside of the code."""
+        scope = scope.parent
+        while scope is not None and scope.kind != "root":
+            if scope.kind == "function" and name in scope.bound and name not in scope.declared:
+                return False
+            scope = scope.parent
+        return True
+
+
 class LazyListCapturer(Renamer):
     """Makes the lazy lists (including lazy chains and lazy list comprehensions) in a comprehension keep the values that the
     comprehension's variables have when they're made. What's in a lazy list is only evaluated once it's needed, by which time

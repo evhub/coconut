@@ -8716,6 +8716,16 @@ x = _coconut_where_a_0, _coconut_where_b_0, _coconut_where_c_0""" in where_submo
     # (it's Python that finds this error, which it can only do for a target that it can run the compiled code of)
     if PY38:
         assert_raises(=> parse("x = 1 where:\n    def g():\n        nonlocal z\n        z = 1", "sys"), CoconutSyntaxError, err_has="no binding for nonlocal 'z' found")
+        # (including in every kind of copyclosure function, whose own code is run by an exec, where a global doesn't count)
+        for copied_code, err_line in (
+            ("copyclosure def f():\n        nonlocal z\n        z = 1\n    return f\n", 4),
+            ("copyclosure match def f(int(x)):\n        nonlocal z\n        z = 1\n    return f\n", 4),
+            ("copyclosure case def f:\n        case(int(x)):\n            nonlocal z\n            z = 1\n    return f\n", 5),
+            ("copyclosure def f():\n        copyclosure def h():\n            nonlocal z\n            z = 1\n        return h\n    return f\n", 5),
+            ("class A:\n        z = 2\n        copyclosure def f(self):\n            nonlocal z\n            z = 1\n    return A\n", 6),
+        ):
+            assert_raises(=> parse("z = 0\ndef g():\n    " + copied_code, "sys"), CoconutSyntaxError, err_has=f"no binding for nonlocal 'z' found (line {err_line})")
+        assert_raises(=> parse("z = 0\ndef g():\n    return copyclosure def => nonlocal z; z = 1\n", "sys"), CoconutSyntaxError, err_has="no binding for nonlocal 'z' found")
     # the names of a case def's cases are only changed when one case's variable is something else in another case, which anything
     #  that isn't a use of the name, like a keyword argument or a string, doesn't count as
     case_scopes_compiled = parse("""case def f:

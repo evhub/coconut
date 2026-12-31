@@ -547,6 +547,7 @@ from coconut.compiler.scoping import (
     LazyListCapturer,
     SuperFinder,
     HandlerDeclarationMover,
+    NonlocalToGlobal,
     type_comment_regex,
     where_target_prefix,
     case_names_start,
@@ -2699,8 +2700,11 @@ class Compiler(Grammar, CompilerSettings):
         return wrapped
 
     def wrap_exec_str(self, code):
-        """Wrap a string of the given compiled statements (which have already been through deferred_code_proc)."""
-        wrapped = self.wrap_str_of(self.reformat_post_deferred_code_proc(code))
+        """Wrap a string of the given compiled statements (which have already been through deferred_code_proc), which are those of
+        a copyclosure function. (Its nonlocal statements are only changed in the string, since a where
+        statement that the function is in might still rename the variables around it.)"""
+        run_code = NonlocalToGlobal(self).change_declarations(code) if "nonlocal" in code else code
+        wrapped = self.wrap_str_of(self.reformat_post_deferred_code_proc(self.handler_declarations_proc(run_code)))
         self.exec_str_code[wrapped[len(strwrapper):-len(unwrapper)]] = code
         return wrapped
 
