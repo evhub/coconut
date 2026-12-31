@@ -14066,7 +14066,7 @@ def test_eager_calls() -> bool:
         ("xs |> map$(x => x + 1) |> tuple", "(tuple)([x + 1 for x in xs])"),
         ("xs |> map$(x => x + 1) |> sorted", "(sorted)([x + 1 for x in xs])"),
         ("sorted(map(x => x + 1, xs), key=str)", "sorted([x + 1 for x in xs], key=str)"),
-        ("xs |> map$(x => x + 'a') |> ','.join", "(','.join)([x + 'a' for x in xs])"),
+        ("xs |> map$(x => x + 'a') |> ','.join", "','.join([x + 'a' for x in xs])"),
         ("xs |> map$(x => x + 1) |> set", "{x + 1 for x in xs}"),
         ("xs |> map$(x => x + 1) |> frozenset", "(frozenset)(x + 1 for x in xs)"),
         ("xs |> map$(x => x + 1) |> sum", "(sum)(x + 1 for x in xs)"),
