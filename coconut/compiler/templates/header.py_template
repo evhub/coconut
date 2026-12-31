@@ -4573,7 +4573,51 @@ def addpattern(base_func, *add_funcs, **kwargs):
         return _coconut_base_pattern_func(base_func, *add_funcs)
     return _coconut_partial(_coconut_base_pattern_func, base_func)
 _coconut_addpattern = addpattern
+class _coconut_complex_partial_signature{object}:
+    """The __signature__ of a _coconut_complex_partial: the parameters of its function that are left, in the order that it takes them."""
+    __slots__ = ()
+    def __get__(self, obj, objtype=None):
+        if obj is None:
+            return None
+        if _coconut_sys.version_info < (3, 3):
+            raise _coconut.AttributeError("__signature__")
+        import inspect
+        Parameter = inspect.Parameter
+        try:
+            sig = inspect.signature(_coconut.functools.partial(obj.func, **obj.keywords) if obj.keywords else obj.func)
+        except (_coconut.TypeError, _coconut.ValueError):{COMMENT.the_function_has_no_signature_as_for_some_of_Python_s_built_in_functions}
+            raise _coconut.AttributeError("__signature__")
+        by_position, others, var_args = [], _coconut.OrderedDict(), None
+        for param in sig.parameters.values():
+            if param.kind is Parameter.VAR_POSITIONAL:
+                var_args = param
+            elif param.kind in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD):
+                by_position.append(param)
+            others[param.name] = param
+        required = []
+        for i in _coconut.range(obj._arglen + _coconut.len(obj._stargs)):
+            if i < _coconut.len(by_position):
+                param = by_position[i]
+                del others[param.name]
+            elif var_args is not None:
+                param = var_args.replace(name=var_args.name + "_" + _coconut.str(i), kind=Parameter.POSITIONAL_ONLY)
+            else:
+                raise _coconut.AttributeError("__signature__"){COMMENT.any_call_would_be_an_error}
+            if i < obj._arglen and i not in obj._argdict:
+                required.append(param)
+        if obj._pos_kwargs:
+            after_named = False
+            for param in _coconut.tuple(others.values()):
+                if param.name in obj._pos_kwargs:
+                    after_named = after_named or param.kind is Parameter.POSITIONAL_OR_KEYWORD
+                elif after_named and param.kind is Parameter.POSITIONAL_OR_KEYWORD:{COMMENT.one_passed_by_position_would_be_for_the_one_that_is_passed_by_name}
+                    others[param.name] = param.replace(kind=Parameter.KEYWORD_ONLY)
+                elif after_named and param.kind is Parameter.VAR_POSITIONAL:
+                    del others[param.name]
+            required += [others.pop(name, None) or Parameter(name, Parameter.POSITIONAL_ONLY) for name in obj._pos_kwargs]
+        return sig.replace(parameters=[param.replace(kind=Parameter.POSITIONAL_ONLY, default=Parameter.empty) for param in required] + _coconut.list(others.values()))
 class _coconut_complex_partial(_coconut_base_callable):
+    __signature__ = _coconut_complex_partial_signature()
     __slots__ = ("func", "_argdict", "_arglen", "_pos_kwargs", "_stargs", "keywords", "__name__", "_right_arg", "_other_args")
     def __init__(_coconut_self, _coconut_func, _coconut_argdict, _coconut_arglen, _coconut_pos_kwargs, *args, **kwargs):
         _coconut_self.func = _coconut_func
