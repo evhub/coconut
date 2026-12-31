@@ -1762,6 +1762,14 @@ def _coconut_lazy_annotate_def(
 ) -> None: ...
 
 
+def _coconut_lazy_annotated(func: _Tfunc) -> _Tfunc: ...
+def _coconut_lazy_annotated_method(func: _Tfunc) -> _Tfunc: ...
+def _coconut_lazy_annotated_in(
+    classdict: _t.Optional[_t.Mapping[_t.Text, _t.Any]],
+    closure: _t.Callable[[], _t.Mapping[_t.Text, _t.Callable[..., _t.Any]]],
+) -> _t.Callable[[_Tfunc], _Tfunc]: ...
+
+
 def _coconut_lazy_annotate_namespace(
     namespace: _t.MutableMapping[_t.Text, _t.Any],
     globals: _t.Dict[_t.Text, _t.Any],

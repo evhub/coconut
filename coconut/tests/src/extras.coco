@@ -6820,6 +6820,25 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     # lazy annotations (the after-def install is hidden from type checkers, which treat decorated methods differently)
     assert "\nif not TYPE_CHECKING: _coconut_lazy_annotate_def(f)\n" in parse("def f(x: int) -> int = x", "block")
     assert "_coconut_lazy_annotate" not in parse("def f(x) = x", "block")
+    #  (or before any other decorators, unless they're built-ins, which never look at annotations)
+    assert "@d\n@_coconut_lazy_annotated\ndef f(x: int)" in parse("@d\ndef f(x: int) -> int = x", "block")
+    assert "_coconut_lazy_annotate_def" not in parse("@d\ndef f(x: int) -> int = x", "block")
+    assert "_coconut_lazy_annotate" not in parse("@d\ndef f(x) = x", "block")
+    assert '    @d\n    @_coconut_lazy_annotated_in(None, lambda: {"T": lambda: not TYPE_CHECKING and T})\n    def g(x: T)' in parse("def f(T):\n    @d\n    def g(x: T) -> None: pass\n    return g", "block")
+    assert "    @property\n    @d\n    @_coconut_lazy_annotated_method\n    def m(self)" in parse("class C:\n    @property\n    @d\n    def m(self) -> int = 1", "block")
+    assert "@_coconut_lazy_annotated_method" in parse("from a import property\nclass C:\n    @property\n    def m(self) -> int = 1", "block")
+    assert '    @_coconut_lazy_annotated_in(_coconut.locals(), lambda: {"T": lambda: not TYPE_CHECKING and T})\n' in parse("def f(T):\n    class C:\n        @d\n        def m(self) -> T: pass\n    return C", "block")
+    for decorator, has_it in (
+        ("property", False),
+        ("staticmethod  # comment", False),
+        ("classmethod", False),
+        ("overload", False),
+        # (which could be anything)
+        ("override", True),
+        ("m.setter", True),
+        ("abc.abstractmethod", True),
+    ):
+        assert ("_coconut_lazy_annotated" in parse(f"class C:\n    @{decorator}\n    def m(self) -> int = 1", "block")) is has_it, decorator
     assert "_coconut_lazy_annotate" not in parse("match def f(x is int) = x", "block")
     nested_lazy = parse("def f(T):\n    def g(x: T) -> None: pass\n    return g", "block")
     assert 'if not TYPE_CHECKING: _coconut_lazy_annotate_def(g, None, lambda: {"T": lambda: T, "None": lambda: None})' not in nested_lazy  # (None is a keyword)

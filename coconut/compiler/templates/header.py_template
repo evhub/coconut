@@ -4272,12 +4272,13 @@ def _coconut_lazy_annotate_def(obj, classdict=None, closure=None, data_fields=()
     """Make the annotations of the function that obj was defined as (which may have been decorated) lazy (see _coconut_lazy_annotations)."""
     # (this should never break code that worked when annotations were strings, whatever obj is)
     try:
-        if _coconut_shares_annotations and _coconut_type(obj) is _coconut_FunctionType and classdict is None and not _coconut.hasattr(obj, "__wrapped__") and _coconut_share_annotations(obj, closure):
+        is_undecorated = _coconut_type(obj) is _coconut_FunctionType and not _coconut.hasattr(obj, "__wrapped__")
+        if _coconut_shares_annotations and is_undecorated and classdict is None and _coconut_share_annotations(obj, closure):
             return
         # find the original function, keeping track of everything around it, which may share its annotations
         #  (including wrappers that are functions themselves, like _coconut_tco, whose globals aren't the original function's)
-        func, wrappers = obj, []
-        while True:
+        func, wrappers, is_plain_func = obj, [], is_undecorated
+        while not is_undecorated:
             is_plain_func = _coconut_type(func) is _coconut_FunctionType
             if not is_plain_func and _coconut.isinstance(func, _coconut.property):
                 for accessor in (func.fget, func.fset, func.fdel):
@@ -4309,6 +4310,27 @@ def _coconut_lazy_annotate_def(obj, classdict=None, closure=None, data_fields=()
         func.__annotations__ = lazy_annotations
     except _coconut.Exception:
         pass
+def _coconut_lazy_annotated(func, classdict=None, closure=None):
+    """Decorator that makes the annotations of a function lazy before any other decorators (which could look at them) get it."""
+    _coconut_lazy_annotate_def(func, classdict, closure, classdict.get("__match_args__", ()) if classdict and "_coconut_is_data" in classdict else ())
+    if _coconut_copies_annotate:
+        annotations = func.__annotations__
+        def __annotate__(format):{COMMENT.setting_annotations_gets_rid_of_annotate_which_is_what_functools_wraps_copies}
+            import annotationlib
+            if format == annotationlib.Format.VALUE_WITH_FAKE_GLOBALS:
+                raise _coconut.NotImplementedError
+            return annotationlib.annotations_to_string(annotations) if format == annotationlib.Format.STRING else annotations
+        func.__annotate__ = __annotate__
+    return func
+def _coconut_lazy_annotated_method(func):
+    """_coconut_lazy_annotated for a function defined directly in a class body, whose namespace it finds."""
+    get_frame = _coconut.getattr(_coconut_sys, "_getframe", None)
+    return func if get_frame is None else _coconut_lazy_annotated(func, get_frame(1).f_locals){COMMENT.without_it_the_annotations_are_only_made_lazy_at_the_end_of_the_class}
+def _coconut_lazy_annotated_in(classdict, closure):
+    """_coconut_lazy_annotated for a function whose annotations need a closure (see _coconut_make_lazy_annotations)."""
+    def make_lazy(func):
+        return _coconut_lazy_annotated(func, classdict, closure)
+    return make_lazy
 class _coconut_lazy_annotations_hook{object}:
     """Make the annotations of the class this is defined in lazy once the class is created (see _coconut_lazy_annotate_namespace)."""
     __slots__ = ("globals", "classdict", "closure", "data_fields")
