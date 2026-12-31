@@ -4004,6 +4004,14 @@ def _coconut_arr_concat_op(  # (this gives an array, but often not of the same t
     /,
     *arrs: _t.Any,
 ) -> _t.Any: ...
+@_t.overload
+def _coconut_arr_concat_op(  # (as in [scalar ; array])
+    dim: int,
+    item: _t.Any,
+    arr: _coconut_array,
+    /,
+    *arrs: _t.Any,
+) -> _t.Any: ...
 
 @_t.overload
 def _coconut_arr_concat_op(

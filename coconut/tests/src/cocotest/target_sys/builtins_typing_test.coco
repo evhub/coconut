@@ -2432,6 +2432,8 @@ def syntax_typing_test() -> bool:
         assert_type([[1, 2] ; [3]], Sequence[int])
         assert_type([mat ; mat], Any)
         assert_type([mat ;; mat], Any)
+        assert_type([1 ; mat], Any)
+        assert_type([1, 2 ;; mat], Any)
     assert [1, 2 ;; 3, 4] == [[1, 2], [3, 4]] and [mat ; mat].rows == [[1, 1], [2, 2]] and [mat ;; mat].rows == [[1], [2], [1], [2]]
 
     # overloads
