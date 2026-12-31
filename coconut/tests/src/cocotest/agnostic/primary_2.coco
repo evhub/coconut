@@ -417,6 +417,16 @@ def data_base_ops_test() -> bool:
         def __eq__(self, other) = super().__eq__(other)
         def __hash__(self) = super().__hash__() + 1
     assert hash(HashVariant(1)) == 7 and hash(SubHash(1)) == 8
+    # (with only __eq__ in the with: block, a class variant isn't hashable, as in Python, which Python 2 does differently)
+    union EqUnion:
+        data EqData(x)
+        class EqClass
+        with:
+            def __eq__(self, other) = True  # NOQA
+    eq_class: Any = EqClass()
+    assert hash(EqData(1)) == hash(EqData(1))
+    if sys.version_info >= (3,):
+        assert_raises(=> hash(eq_class), TypeError)
     return True
 
 
@@ -3337,6 +3347,7 @@ def primary_test_2_part_2() -> bool:
     assert ["abc" ;; "def"] == [['abc'], ['def']] == [;;] <*| ("abc", "def")
     assert ["ab", "cd" ;; "ef", "gh"] == [["ab", "cd"], ["ef", "gh"]] == ["ab" ; "cd" ;; "ef" ; "gh"]
     assert ["a", "b" ; "c"] == ["a", "b", "c"] and ["a", 1 ;; b"b", None] == [["a", 1], [b"b", None]]
+    assert [1, 2 ;; 3] == [[1, 2], [3]] == [;;]([1, 2], 3) and [[1, 2 ;; 3] ; [4 ;; 5]] == [[1, 2, 4], [3, 5]] and [1, 2 ;; 3 ;;; 4] == [[[1, 2], [3]], [[4]]]
     assert [["ab"], ["cd"] ;; "ef"] == [["ab"], ["cd"], ["ef"]] and [[] ;; [""]] == [[], [""]]
     assert {"a":0, "b":1}$[0] == "a"
     assert (|0, NotImplemented, 2|)$[1] is NotImplemented
