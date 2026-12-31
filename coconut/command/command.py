@@ -1863,6 +1863,9 @@ class Command(object):
                 logger.print(compiled)
 
             if path is None:  # header is not included
+                if PY2:
+                    # (Python 2 doesn't run text with a coding line, such as one at the start of what's on standard input)
+                    compiled = rem_encoding(compiled)
                 if not self.type_checking:
                     no_str_code = self.comp.remove_strs(compiled)
                     if no_str_code is not None:
