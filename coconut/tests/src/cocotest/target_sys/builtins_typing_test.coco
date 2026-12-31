@@ -2228,6 +2228,16 @@ def function_builtins_typing_test() -> bool:
     assert lift(add)(x=inc, y=inc)(1) == 4
     assert lift_apart(add)(inc, len)(1, "abc") == 5
     assert lift_apart(three, ident, show, float)(1, 2, 3) == (1, "2", 3.0)
+    # (all of these can be called with anything, since MyPy can't work out what they take, or what (,) returns)
+    in_range = lift((and), (.>1), (.<5))
+    increases = lift((<), .[0], .[1])
+    sum_ends = lift(add, .[0], .[-1])
+    spread = lift((-), max, min)
+    max_and_min = lift((,))(max, min)
+    is_pos_and_next = lift((,), is_pos, (.+1))
+    pos, next_num = is_pos_and_next(1)
+    assert in_range(2) and not in_range(5) and increases([1, 2]) and not increases((2, 1))
+    assert sum_ends([1, 2, 4]) == 5 and spread([1, 4]) == 3 and max_and_min([1, 4]) == (4, 1) and (pos, next_num) == (True, 2)
 
     # memoize
     @memoize
@@ -2345,6 +2355,24 @@ def syntax_typing_test() -> bool:
         mixed_composed(1, 2)
         mixed_composed(1)  # type: ignore[call-arg]
         ((,) ..> map$(show) ..*> concat)(1, 2)
+        # compositions of any number of functions check that they go together, and know what they return
+        show_next = inc ..> inc ..> inc ..> inc ..> show
+        assert_type(show_next(1), str)
+        show_next("1")  # type: ignore[arg-type]
+        num_words = .split() ..> len ..> inc
+        num_words_int: int = num_words("a b")
+        by_index = (def (x: str) -> List[str] => [x]) ..> enumerate ..> dict
+        assert_type(by_index("a"), Dict[int, str])
+        unique = by_index ..> .values() ..> set
+        unique_strs: Set[str] = unique("a")
+        show_max = max ..> show
+        assert_type(show_max(1, 2), str)
+        assert_type(show_max([1, 2]), str)
+        show_sum = show .. sum .. map$(inc)
+        assert_type(show_sum([1, 2]), str)
+        inc ..> show ..> inc  # type: ignore[misc]
+        show ..> inc  # type: ignore[arg-type]
+        show .. show  # type: ignore[arg-type]
     # a composition with a matches section says nothing about its own argument, only about what the section gets
     maybe_units = [Unit(Vec2(1, 2), 1, "a", None), Unit(Vec2(1, 2), 1, "b", 2)]
     if TYPE_CHECKING:
@@ -2800,8 +2828,8 @@ def syntax_typing_test() -> bool:
     # partials of map, filter, starmap, and scan are still functools.partials at runtime (type checkers other than
     #  MyPy see them as types that check their function against the iterables each call gives; see test_pyright_sections in
     #  main_test.py)
-    inc_all = map$(.+1)
-    assert inc_all([1, 2]) |> list == [2, 3] and inc_all `isinstance` functools.partial and inc_all.func is map
+    lazy_inc_all = map$(.+1)
+    assert lazy_inc_all([1, 2]) |> list == [2, 3] and lazy_inc_all `isinstance` functools.partial and lazy_inc_all.func is map
     assert filter$(bool)([0, 1]) |> list == [1] and filter$(None)([0, 1]) |> list == [1]
     assert starmap$(add)([(1, 2)]) |> list == [3] and scan$(add)([1, 2]) |> list == [1, 3]
 

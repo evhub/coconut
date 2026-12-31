@@ -3292,7 +3292,10 @@ def primary_test_2_part_2() -> bool:
     assert {"a":0, "b":1}$[0] == "a"
     assert (|0, NotImplemented, 2|)$[1] is NotImplemented
     assert m{1, 1, 2} |> fmap$(.+1) == m{2, 2, 3}
-    assert (+) ..> ((*) ..> (/)) == (+) ..> (*) ..> (/) == ((+) ..> (*)) ..> (/)
+    # (these compositions are only compared, since calling them would call (*) and (/) with one argument, which type checkers report)
+    times_op: Any = (*)
+    div_op: Any = (/)
+    assert (+) ..> (times_op ..> div_op) == (+) ..> times_op ..> div_op == ((+) ..> times_op) ..> div_op
     def f(x, y=1) = x, y
     f.is_f = True  # type: ignore
     assert (f ..*> (+)).is_f  # type: ignore

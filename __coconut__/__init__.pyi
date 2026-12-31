@@ -68,6 +68,8 @@ _Tfunc = _t.TypeVar("_Tfunc", bound=_Callable)
 _Ufunc = _t.TypeVar("_Ufunc", bound=_Callable)
 _Tfunc_co = _t.TypeVar("_Tfunc_co", bound=_Callable, covariant=True)
 _Tfunc_contra = _t.TypeVar("_Tfunc_contra", bound=_Callable, contravariant=True)
+_Ts = _TypeVarTuple("_Ts")
+
 _Tclass = _t.TypeVar("_Tclass", bound=type)
 _Titer = _t.TypeVar("_Titer", bound=_Iterable)
 _T_iter_func = _t.TypeVar("_T_iter_func", bound=_t.Callable[..., _Iterable])
@@ -1804,6 +1806,7 @@ _coconut_negative_int_literal = _t.Literal[-1, -2, -3, -4, -5, -6, -7, -8, -9, -
 
 # (bounded so that MyPy doesn't try to make these whatever type is expected of a section, like the list[int] in xs: list[int] = (.+1))
 _T_right_section = _t.TypeVar("_T_right_section", bound=__coconut.operator._coconut_right_section[_t.Any])
+_T_unknown_base = _t.TypeVar("_T_unknown_base", bound=_coconut_unknown)
 _T_left_section = _t.TypeVar("_T_left_section", bound=__coconut.operator._coconut_left_section[_t.Any])
 
 # a right operator section (e.g. (.+1)) of one of Coconut's operator functions compiles to
@@ -1853,6 +1856,36 @@ def _coconut_complex_partial(
     _coconut_arglen: _t.Literal[2],
     _coconut_pos_kwargs: _t.Tuple[()],
 ) -> __coconut.operator._coconut_pow_right_section[_T]: ...
+# (only a class with a base class whose type isn't known matches this, which has to come before the ones for specific classes,
+#  since it'd match all of those too)
+@_t.overload
+def _coconut_complex_partial(
+    _coconut_func: _t.Type[_T_unknown_base],
+    _coconut_argdict: _t.Dict[int, _t.Any],
+    _coconut_arglen: int,
+    _coconut_pos_kwargs: _t.Sequence[_t.Text],
+    *args: _t.Any,
+    **kwargs: _t.Any,
+) -> __coconut.operator._coconut_complex_partial_of[_T_unknown_base]: ...
+# (what these are iterables of depends on how many arguments they get)
+@_t.overload
+def _coconut_complex_partial(
+    _coconut_func: _t.Type[cartesian_product[_t.Any]],
+    _coconut_argdict: _t.Dict[int, _t.Any],
+    _coconut_arglen: int,
+    _coconut_pos_kwargs: _t.Sequence[_t.Text],
+    *args: _t.Any,
+    **kwargs: _t.Any,
+) -> __coconut.operator._coconut_complex_partial_of[cartesian_product[_t.Tuple[_t.Any, ...]]]: ...
+@_t.overload
+def _coconut_complex_partial(
+    _coconut_func: _t.Type[zip[_t.Any]],
+    _coconut_argdict: _t.Dict[int, _t.Any],
+    _coconut_arglen: int,
+    _coconut_pos_kwargs: _t.Sequence[_t.Text],
+    *args: _t.Any,
+    **kwargs: _t.Any,
+) -> __coconut.operator._coconut_complex_partial_of[zip[_t.Tuple[_t.Any, ...]]]: ...
 @_t.overload
 def _coconut_complex_partial(
     _coconut_func: _t.Callable[..., _T],
@@ -2103,14 +2136,13 @@ def _coconut_attritemgetter(
 # update sections, (.<path> <op> <value>), where each update is (path, op, value)
 #  and each step of a path is either an attribute name or a one-element list of an index
 _coconut_update_t = _t.Tuple[_t.Tuple[_t.Any, ...], _t.Text, _t.Any]
-_coconut_update_ts = _TypeVarTuple("_coconut_update_ts")
 # _coconut_check is a lambda that only type checkers see, which checks that each update's path exists on obj and that its
 #  new value has the type of what it replaces (as _coconut_update's result has the type of obj), given obj and each update
 #  (see Compiler.update_check_lambda), by passing the new value to _coconut_update_target(<old value>)
 def _coconut_update(
     obj: _T,
-    *updates: _Unpack[_coconut_update_ts],
-    _coconut_check: _t.Optional[_t.Callable[[_T, _Unpack[_coconut_update_ts]], object]] = None,
+    *updates: _Unpack[_Ts],
+    _coconut_check: _t.Optional[_t.Callable[[_T, _Unpack[_Ts]], object]] = None,
 ) -> _T:
     """Return a copy of obj with each update applied in turn, without mutating obj."""
     ...
@@ -2134,76 +2166,179 @@ class _coconut_updater:
     def __call__(self, obj: _T) -> _T: ...
 
 
-# function composition (f ..> g, g <.. f, etc.) compiles directly to _coconut_base_compose,
-#  where each func_info is (func, number of stars, whether none-aware); the ParamSpec overloads
-#  come first so that type checkers don't give the parameters of a lambda as the first function
-#  the type of an unsolved type variable, and the single-argument overloads after them still
-#  cover overloaded functions that MyPy can't match against a ParamSpec
-@_t.overload
-def _coconut_base_compose(
-    func: _t.Callable[_P, _T],
-    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
-    /,
-) -> _t.Callable[_P, _U]: ...
-@_t.overload
-def _coconut_base_compose(
-    func: _t.Callable[_P, _T],
-    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
-    func_info2: _t.Tuple[_t.Callable[[_U], _V], _t.Literal[0], _t.Literal[False]],
-    /,
-) -> _t.Callable[_P, _V]: ...
-@_t.overload
-def _coconut_base_compose(
-    func: _t.Callable[_P, _T],
-    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
-    func_info2: _t.Tuple[_t.Callable[[_U], _V], _t.Literal[0], _t.Literal[False]],
-    func_info3: _t.Tuple[_t.Callable[[_V], _W], _t.Literal[0], _t.Literal[False]],
-    /,
-) -> _t.Callable[_P, _W]: ...
-@_t.overload
-def _coconut_base_compose(  # type: ignore[overload-overlap]
-    func: _t.Callable[[_S], _T],
-    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
-    /,
-) -> _t.Callable[[_S], _U]: ...
-@_t.overload
-def _coconut_base_compose(  # type: ignore[overload-overlap]
-    func: _t.Callable[[_S], _T],
-    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
-    func_info2: _t.Tuple[_t.Callable[[_U], _V], _t.Literal[0], _t.Literal[False]],
-    /,
-) -> _t.Callable[[_S], _V]: ...
-@_t.overload
-def _coconut_base_compose(  # type: ignore[overload-overlap]
-    func: _t.Callable[[_S], _T],
-    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]],
-    func_info2: _t.Tuple[_t.Callable[[_U], _V], _t.Literal[0], _t.Literal[False]],
-    func_info3: _t.Tuple[_t.Callable[[_V], _W], _t.Literal[0], _t.Literal[False]],
-    /,
-) -> _t.Callable[[_S], _W]: ...
-@_t.overload
-def _coconut_base_compose(
-    func: _t.Callable[_P, _t.Optional[_T]],
-    func_info1: _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[True]],
-    /,
-) -> _t.Callable[_P, _t.Optional[_U]]: ...
-@_t.overload
-def _coconut_base_compose(
-    func: _t.Callable[_P, _t.Tuple[_T1, _T2]],
-    func_info1: _t.Tuple[_t.Callable[[_T1, _T2], _U], _t.Literal[1], _t.Literal[False]],
-    /,
-) -> _t.Callable[_P, _U]: ...
-@_t.overload
-def _coconut_base_compose(
-    func: _t.Callable[_P, _t.Any],
-    *func_infos: _t.Tuple[_Callable, int, bool],
-) -> _t.Callable[_P, _t.Any]: ...
-@_t.overload
-def _coconut_base_compose(
-    func: _t.Callable[[_S], _t.Any],
-    *func_infos: _t.Tuple[_Callable, int, bool],
-) -> _t.Callable[[_S], _t.Any]: ...
+# type checkers have to report compositions of functions that don't go together, so none of the overloads below can match those,
+#  but they also have to accept every function that could go together with the ones it's composed with, and neither checker
+#  always works out what a generic function (one that returns something of whatever type it's given) takes or returns when
+#  it's composed; those are the only functions that _coconut_generic matches, since only a type variable that isn't solved yet
+#  (or Any) can be a _coconut_unknown
+class _coconut_unknown: ...
+class _coconut_generic_func(_t.Protocol):
+    def __call__(self, arg: _t.Any, /) -> _t.Union[
+        _coconut_unknown,
+        _t.Iterable[_t.Union[_coconut_unknown, _t.Iterable[_coconut_unknown]]],
+        _t.Tuple[_t.Any, _coconut_unknown],
+        _t.Tuple[_coconut_unknown, _t.Any],
+    ]: ...
+# (Pyright takes a partial of a generic function to return just that function's type variable; only _coconut_generic_func is
+#  used for MyPy, since it doesn't report most functions that don't go together with the partials here)
+_coconut_generic = _t.Union[
+    _coconut_generic_func,
+    _functools.partial[_coconut_unknown],
+    _functools.partial[_t.List[_coconut_unknown]],
+]
 
+# what comes after the first function in a composition, as (func, number of stars, whether none-aware)
+_coconut_then = _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]]
+_coconut_then_or_generic = _t.Tuple[_t.Union[_coconut_generic, _t.Callable[[_T], _U]], _t.Literal[0], _t.Literal[False]]
+_coconut_then_or_generic_func = _t.Tuple[_t.Union[_coconut_generic_func, _t.Callable[[_T], _U]], _t.Literal[0], _t.Literal[False]]
+_coconut_none_then = _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[True]]
+_coconut_star_then = _t.Tuple[_Callable, _t.Literal[1, 2], bool]
+_coconut_star_or_none_then = _t.Union[_coconut_star_then, _t.Tuple[_Callable, _t.Literal[0], _t.Literal[True]]]
+# (not using _coconut_star_or_none_then, since MyPy doesn't find the type variables with a union in a union)
+_coconut_then_or_unchecked = _t.Union[_coconut_then_or_generic[_T, _U], _coconut_star_then, _t.Tuple[_Callable, _t.Literal[0], _t.Literal[True]]]
+_coconut_then_or_unchecked_func = _t.Union[_coconut_then_or_generic_func[_T, _U], _coconut_star_then, _t.Tuple[_Callable, _t.Literal[0], _t.Literal[True]]]
+_coconut_any_then = _t.Tuple[_Callable, int, bool]
+
+# function composition (f ..> g, g <.. f, etc.) compiles directly to _coconut_base_compose; for each number of functions, the
+#  overload that checks all of them comes before the ones that don't check what comes right after a generic, starred, or
+#  none-aware function, and compositions of more functions than that only have their first functions checked (each checker has
+#  its own overloads, since they get different things wrong; these are as few as possible, since checking a composition can
+#  mean checking every function in it, and any compositions in those, with every overload; MyPy also has a limit of 49)
+if MYPY:
+    # (MyPy matches an overloaded function with the first of its overloads that could match while there are type variables that
+    #  it hasn't solved yet, such as list's one without arguments, so a type variable that's bound to something iterable
+    #  is needed to get, e.g., ..> map$(f) ..> list to give a list[T])
+    _Ui = _t.TypeVar("_Ui", bound=_Iterable)
+    _Vi = _t.TypeVar("_Vi", bound=_Iterable)
+    _Wi = _t.TypeVar("_Wi", bound=_Iterable)
+    # (these are Any where it can't work out what they are, instead of an error that asks for a type annotation)
+    _Ta = _TypeVar("_Ta", default=_t.Any)
+    _Ua = _TypeVar("_Ua", default=_t.Any)
+    _Va = _TypeVar("_Va", default=_t.Any)
+    _Wa = _TypeVar("_Wa", default=_t.Any)
+    _Xa = _TypeVar("_Xa", default=_t.Any)
+    # (it also only keeps the parameters of the first overload of an overloaded function that's called first, so if it could
+    #  be overloaded, which these find out by its number of arguments, calls to the composition aren't checked)
+    class _coconut_overloaded1(_t.Protocol[_Tco]):
+        @_t.overload
+        def __call__(self, arg1: _t.Any, /) -> _Tco: ...
+        @_t.overload
+        def __call__(self, arg1: _t.Any, arg2: _t.Any, /) -> _Tco: ...
+    class _coconut_overloaded0(_t.Protocol[_Tco]):
+        @_t.overload
+        def __call__(self) -> _Tco: ...
+        @_t.overload
+        def __call__(self, arg1: _t.Any, /) -> _Tco: ...
+    _coconut_generic_or_overloaded = _t.Union[_coconut_overloaded1[object], _coconut_overloaded0[object], _coconut_generic_func]
+
+    @_t.overload
+    def _coconut_base_compose(_f0: _coconut_generic_or_overloaded, _f1: _coconut_then[_t.Any, _Ua]) -> _t.Callable[..., _Ua]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U]) -> _t.Callable[_P, _U]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _coconut_generic_or_overloaded, _f1: _coconut_then_or_unchecked_func[_t.Any, _Ua], _f2: _coconut_then_or_unchecked_func[_Ua, _Va]) -> _t.Callable[..., _Va]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _Ui], _f2: _coconut_then[_Ui, _V]) -> _t.Callable[_P, _V]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _V]) -> _t.Callable[_P, _V]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _Ta], _f1: _coconut_then_or_unchecked_func[_Ta, _Ua], _f2: _coconut_then[_Ua, _Va]) -> _t.Callable[_P, _Va]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _Ta], _f1: _coconut_then_or_unchecked_func[_Ta, _Ua], _f2: _coconut_star_or_none_then) -> _t.Callable[_P, _t.Any]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _coconut_generic_or_overloaded, _f1: _coconut_then_or_unchecked_func[_t.Any, _Ua], _f2: _coconut_then_or_unchecked_func[_Ua, _Va], _f3: _coconut_then_or_unchecked_func[_Va, _Wa]) -> _t.Callable[..., _Wa]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _Vi], _f3: _coconut_then[_Vi, _W]) -> _t.Callable[_P, _W]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _V], _f3: _coconut_then[_V, _W]) -> _t.Callable[_P, _W]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _Ta], _f1: _coconut_then_or_unchecked_func[_Ta, _Ua], _f2: _coconut_then_or_unchecked_func[_Ua, _Va], _f3: _coconut_then[_Va, _Wa]) -> _t.Callable[_P, _Wa]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _Ta], _f1: _coconut_then_or_unchecked_func[_Ta, _Ua], _f2: _coconut_then_or_unchecked_func[_Ua, _Va], _f3: _coconut_star_or_none_then) -> _t.Callable[_P, _t.Any]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _coconut_generic_or_overloaded, _f1: _coconut_then_or_unchecked_func[_t.Any, _Ua], _f2: _coconut_then_or_unchecked_func[_Ua, _Va], _f3: _coconut_then_or_unchecked_func[_Va, _Wa], _f4: _coconut_then_or_unchecked_func[_Wa, _Xa]) -> _t.Callable[..., _Xa]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _V], _f3: _coconut_then[_V, _Wi], _f4: _coconut_then[_Wi, _X]) -> _t.Callable[_P, _X]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _V], _f3: _coconut_then[_V, _W], _f4: _coconut_then[_W, _X]) -> _t.Callable[_P, _X]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _Ta], _f1: _coconut_then_or_unchecked_func[_Ta, _Ua], _f2: _coconut_then_or_unchecked_func[_Ua, _Va], _f3: _coconut_then_or_unchecked_func[_Va, _Wa], _f4: _coconut_then[_Wa, _Xa]) -> _t.Callable[_P, _Xa]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _Ta], _f1: _coconut_then_or_unchecked_func[_Ta, _Ua], _f2: _coconut_then_or_unchecked_func[_Ua, _Va], _f3: _coconut_then_or_unchecked_func[_Va, _Wa], _f4: _coconut_star_or_none_then) -> _t.Callable[_P, _t.Any]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _coconut_generic_or_overloaded, _f1: _coconut_then_or_unchecked_func[_t.Any, _Ua], _f2: _coconut_then_or_unchecked_func[_Ua, _Va], _f3: _coconut_then_or_unchecked_func[_Va, _Wa], _f4: _coconut_then_or_unchecked_func[_Wa, _t.Any], *_fs: _coconut_any_then) -> _t.Callable[..., _t.Any]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _V], _f3: _coconut_then[_V, _W], _f4: _coconut_then[_W, _t.Any], *_fs: _coconut_any_then) -> _t.Callable[_P, _t.Any]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _Ta], _f1: _coconut_then_or_unchecked_func[_Ta, _Ua], _f2: _coconut_then_or_unchecked_func[_Ua, _Va], _f3: _coconut_then_or_unchecked_func[_Va, _Wa], _f4: _coconut_then_or_unchecked_func[_Wa, _t.Any], *_fs: _coconut_any_then) -> _t.Callable[_P, _t.Any]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _t.Optional[_T]], _f1: _coconut_none_then[_T, _U]) -> _t.Callable[_P, _t.Optional[_U]]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _coconut_generic_or_overloaded, _f1: _coconut_none_then[_t.Any, _U]) -> _t.Callable[..., _t.Optional[_U]]: ...
+    # (MyPy crashes if a type variable tuple has to match a union of tuples)
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _t.Tuple[_T1, _T2]], _f1: _t.Tuple[_t.Callable[[_T1, _T2], _U], _t.Literal[1], _t.Literal[False]]) -> _t.Callable[_P, _U]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _t.Any], _f1: _coconut_star_then) -> _t.Callable[_P, _t.Any]: ...
+else:
+    # (Pyright takes all overloads of a name to belong together, unless there's something else with that name between them)
+    def _coconut_base_compose() -> None: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U]) -> _t.Callable[_P, _U]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _coconut_generic, _f1: _coconut_then[_t.Any, _U]) -> _t.Callable[..., _U]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _V]) -> _t.Callable[_P, _V]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then_or_unchecked[_T, _U], _f2: _coconut_then_or_unchecked[_U, _V]) -> _t.Callable[_P, _V]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _coconut_generic, _f1: _coconut_then_or_unchecked[_t.Any, _U], _f2: _coconut_then_or_unchecked[_U, _V]) -> _t.Callable[..., _V]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _V], _f3: _coconut_then[_V, _W]) -> _t.Callable[_P, _W]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then_or_unchecked[_T, _U], _f2: _coconut_then_or_unchecked[_U, _V], _f3: _coconut_then_or_unchecked[_V, _W]) -> _t.Callable[_P, _W]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _coconut_generic, _f1: _coconut_then_or_unchecked[_t.Any, _U], _f2: _coconut_then_or_unchecked[_U, _V], _f3: _coconut_then_or_unchecked[_V, _W]) -> _t.Callable[..., _W]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _V], _f3: _coconut_then[_V, _W], _f4: _coconut_then[_W, _X]) -> _t.Callable[_P, _X]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then_or_unchecked[_T, _U], _f2: _coconut_then_or_unchecked[_U, _V], _f3: _coconut_then_or_unchecked[_V, _W], _f4: _coconut_then_or_unchecked[_W, _X]) -> _t.Callable[_P, _X]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _coconut_generic, _f1: _coconut_then_or_unchecked[_t.Any, _U], _f2: _coconut_then_or_unchecked[_U, _V], _f3: _coconut_then_or_unchecked[_V, _W], _f4: _coconut_then_or_unchecked[_W, _X]) -> _t.Callable[..., _X]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _V], _f3: _coconut_then[_V, _W], _f4: _coconut_then[_W, _X], _f5: _coconut_then[_X, _Y]) -> _t.Callable[_P, _Y]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then_or_unchecked[_T, _U], _f2: _coconut_then_or_unchecked[_U, _V], _f3: _coconut_then_or_unchecked[_V, _W], _f4: _coconut_then_or_unchecked[_W, _X], _f5: _coconut_then_or_unchecked[_X, _Y]) -> _t.Callable[_P, _Y]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _coconut_generic, _f1: _coconut_then_or_unchecked[_t.Any, _U], _f2: _coconut_then_or_unchecked[_U, _V], _f3: _coconut_then_or_unchecked[_V, _W], _f4: _coconut_then_or_unchecked[_W, _X], _f5: _coconut_then_or_unchecked[_X, _Y]) -> _t.Callable[..., _Y]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _V], _f3: _coconut_then[_V, _W], _f4: _coconut_then[_W, _X], _f5: _coconut_then[_X, _t.Any], *_fs: _coconut_any_then) -> _t.Callable[_P, _t.Any]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then_or_unchecked[_T, _U], _f2: _coconut_then_or_unchecked[_U, _V], _f3: _coconut_then_or_unchecked[_V, _W], _f4: _coconut_then_or_unchecked[_W, _X], _f5: _coconut_then_or_unchecked[_X, _t.Any], *_fs: _coconut_any_then) -> _t.Callable[_P, _t.Any]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _coconut_generic, _f1: _coconut_then_or_unchecked[_t.Any, _U], _f2: _coconut_then_or_unchecked[_U, _V], _f3: _coconut_then_or_unchecked[_V, _W], _f4: _coconut_then_or_unchecked[_W, _X], _f5: _coconut_then_or_unchecked[_X, _t.Any], *_fs: _coconut_any_then) -> _t.Callable[..., _t.Any]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _t.Optional[_T]], _f1: _coconut_none_then[_T, _U]) -> _t.Callable[_P, _t.Optional[_U]]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _coconut_generic, _f1: _coconut_none_then[_t.Any, _U]) -> _t.Callable[..., _t.Optional[_U]]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _t.Tuple[_Unpack[_Ts]]], _f1: _t.Tuple[_t.Callable[[_Unpack[_Ts]], _U], _t.Literal[1], _t.Literal[False]]) -> _t.Callable[_P, _U]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _t.Any], _f1: _coconut_star_then) -> _t.Callable[_P, _t.Any]: ...
+    # (Pyright explains why the last of the overloads that could have been meant doesn't match, so these are the ones above that
+    #  check everything)
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U]) -> _t.Callable[_P, _U]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _V]) -> _t.Callable[_P, _V]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _V], _f3: _coconut_then[_V, _W]) -> _t.Callable[_P, _W]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _V], _f3: _coconut_then[_V, _W], _f4: _coconut_then[_W, _X]) -> _t.Callable[_P, _X]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _V], _f3: _coconut_then[_V, _W], _f4: _coconut_then[_W, _X], _f5: _coconut_then[_X, _Y]) -> _t.Callable[_P, _Y]: ...
+    @_t.overload
+    def _coconut_base_compose(_f0: _t.Callable[_P, _T], _f1: _coconut_then[_T, _U], _f2: _coconut_then[_U, _V], _f3: _coconut_then[_V, _W], _f4: _coconut_then[_W, _X], _f5: _coconut_then[_X, _t.Any], *_fs: _coconut_any_then) -> _t.Callable[_P, _t.Any]: ...
 
 def and_then(
     first_async_func: _t.Callable[_P, _t.Awaitable[_U]],
@@ -2246,82 +2381,85 @@ def and_then_await(
 
 
 # all forward/backward/none composition functions MUST be kept in sync:
+# (see _coconut_base_compose above for what (..>) and (<..) have overloads for; the others also accept functions that don't go
+#  together, giving Any, since anything iterable can be starred, and only operator functions such as (..?>) use the rest)
 
-# @_t.overload
-# def _coconut_forward_compose(
-#     _g: _t.Callable[[_T], _U],
-#     _f: _t.Callable[[_U], _V],
-#     ) -> _t.Callable[[_T], _V]: ...
-# @_t.overload
-# def _coconut_forward_compose(
-#     _g: _t.Callable[[_T, _U], _V],
-#     _f: _t.Callable[[_V], _W],
-#     ) -> _t.Callable[[_T, _U], _W]: ...
-# @_t.overload
-# def _coconut_forward_compose(
-#     _h: _t.Callable[[_T], _U],
-#     _g: _t.Callable[[_U], _V],
-#     _f: _t.Callable[[_V], _W],
-#     ) -> _t.Callable[[_T], _W]: ...
-# @_t.overload
-# def _coconut_forward_compose(
-#     _h: _t.Callable[_P, _T],
-#     _g: _t.Callable[[_T], _U],
-#     _f: _t.Callable[[_U], _V],
-#     ) -> _t.Callable[_P, _V]: ...
-# @_t.overload
-# def _coconut_forward_compose(
-#     _h: _t.Callable[_P, _T],
-#     _g: _t.Callable[[_T], _U],
-#     _f: _t.Callable[[_U], _V],
-#     _e: _t.Callable[[_V], _W],
-#     ) -> _t.Callable[_P, _W]: ...
-# @_t.overload
-# def _coconut_forward_compose(
-#     _h: _t.Callable[..., _T],
-#     _g: _t.Callable[[_T], _U],
-#     _f: _t.Callable[[_U], _V],
-#     ) -> _t.Callable[..., _V]: ...
-# @_t.overload
-# def _coconut_forward_compose(
-#     _h: _t.Callable[..., _T],
-#     _g: _t.Callable[[_T], _U],
-#     _f: _t.Callable[[_U], _V],
-#     _e: _t.Callable[[_V], _W],
-#     ) -> _t.Callable[..., _W]: ...
-@_t.overload
-def _coconut_forward_compose(
-    _g: _t.Callable[_P, _T],
-    _f: _t.Callable[[_T], _U],
-    ) -> _t.Callable[_P, _U]: ...
-@_t.overload
-def _coconut_forward_compose(
-    _g: _t.Callable[..., _T],
-    _f: _t.Callable[[_T], _U],
-    ) -> _t.Callable[..., _U]: ...
-@_t.overload
-def _coconut_forward_compose(*funcs: _Callable) -> _Callable:
-    """Forward composition operator (..>).
+if MYPY:
+    @_t.overload
+    def _coconut_forward_compose(_g: _t.Union[_coconut_overloaded1[object], _coconut_overloaded0[object]], _f: _t.Callable[[_t.Any], _U]) -> _t.Callable[..., _U]: ...
+    @_t.overload
+    def _coconut_forward_compose(_g: _t.Callable[_P, _T], _f: _t.Callable[[_T], _U]) -> _t.Callable[_P, _U]: ...
+    @_t.overload
+    def _coconut_forward_compose(_g: _coconut_generic_func, _f: _t.Callable[[_t.Any], _U]) -> _t.Callable[..., _U]: ...
+    @_t.overload
+    def _coconut_forward_compose(_h: _coconut_generic_or_overloaded, _g: _t.Union[_coconut_generic_func, _t.Callable[[_t.Any], _U]], _f: _t.Callable[[_U], _V]) -> _t.Callable[..., _V]: ...
+    @_t.overload
+    def _coconut_forward_compose(_h: _t.Callable[_P, _T], _g: _t.Callable[[_T], _U], _f: _t.Callable[[_U], _V]) -> _t.Callable[_P, _V]: ...
+    @_t.overload
+    def _coconut_forward_compose(_h: _t.Callable[_P, _T], _g: _t.Callable[[_T], _Ui], _f: _t.Callable[[_Ui], _V]) -> _t.Callable[_P, _V]: ...
+    @_t.overload
+    def _coconut_forward_compose(_h: _t.Callable[_P, _t.Any], _g: _coconut_generic_func, _f: _t.Callable[[_t.Any], _V]) -> _t.Callable[_P, _V]: ...
+    @_t.overload
+    def _coconut_forward_compose(_h: _coconut_generic_or_overloaded, _g: _coconut_generic_func, _f: _t.Callable[[_t.Any], _V]) -> _t.Callable[..., _V]: ...
+    # (so that (..>) can be given to reduce with an initial function whose parameters have names)
+    @_t.overload
+    def _coconut_forward_compose(_g: _t.Callable[[_T], _T], _f: _t.Callable[[_T], _T]) -> _t.Callable[..., _T]: ...
+    @_t.overload
+    def _coconut_forward_compose(_f: _Tfunc) -> _Tfunc: ...
+    @_t.overload
+    def _coconut_forward_compose(_i: _Callable, _h: _Callable, _g: _Callable, _f: _Callable, *funcs: _Callable) -> _Callable: ...
+else:
+    def _coconut_forward_compose() -> None: ...
+    @_t.overload
+    def _coconut_forward_compose(_g: _t.Callable[_P, _T], _f: _t.Callable[[_T], _U]) -> _t.Callable[_P, _U]: ...
+    @_t.overload
+    def _coconut_forward_compose(_g: _coconut_generic, _f: _t.Callable[[_t.Any], _U]) -> _t.Callable[..., _U]: ...
+    @_t.overload
+    def _coconut_forward_compose(_h: _t.Callable[_P, _T], _g: _t.Callable[[_T], _U], _f: _t.Callable[[_U], _V]) -> _t.Callable[_P, _V]: ...
+    @_t.overload
+    def _coconut_forward_compose(_h: _t.Callable[_P, _T], _g: _t.Union[_coconut_generic, _t.Callable[[_T], _U]], _f: _t.Callable[[_U], _V]) -> _t.Callable[_P, _V]: ...
+    @_t.overload
+    def _coconut_forward_compose(_h: _coconut_generic, _g: _t.Union[_coconut_generic, _t.Callable[[_t.Any], _U]], _f: _t.Callable[[_U], _V]) -> _t.Callable[..., _V]: ...
+    # (as above, for what Pyright says)
+    @_t.overload
+    def _coconut_forward_compose(_h: _t.Callable[_P, _T], _g: _t.Callable[[_T], _U], _f: _t.Callable[[_U], _V]) -> _t.Callable[_P, _V]: ...
+    @_t.overload
+    def _coconut_forward_compose(_f: _Tfunc) -> _Tfunc: ...
+    @_t.overload
+    def _coconut_forward_compose(_i: _Callable, _h: _Callable, _g: _Callable, _f: _Callable, *funcs: _Callable) -> _Callable:
+        """Forward composition operator (..>).
 
-    (..>)(f, g) is effectively equivalent to (*args, **kwargs) -> g(f(*args, **kwargs))."""
-    ...
+        (..>)(f, g) is effectively equivalent to (*args, **kwargs) -> g(f(*args, **kwargs))."""
+        ...
 
-@_t.overload
-def _coconut_back_compose(
-    _f: _t.Callable[[_T], _U],
-    _g: _t.Callable[_P, _T],
-    ) -> _t.Callable[_P, _U]: ...
-@_t.overload
-def _coconut_back_compose(
-    _f: _t.Callable[[_T], _U],
-    _g: _t.Callable[..., _T],
-    ) -> _t.Callable[..., _U]: ...
-@_t.overload
-def _coconut_back_compose(*funcs: _Callable) -> _Callable:
-    """Backward composition operator (<..).
+if MYPY:
+    @_t.overload
+    def _coconut_back_compose(_f: _t.Callable[[_t.Any], _U], _g: _t.Union[_coconut_overloaded1[object], _coconut_overloaded0[object]]) -> _t.Callable[..., _U]: ...
+    @_t.overload
+    def _coconut_back_compose(_f: _t.Callable[[_T], _U], _g: _t.Callable[_P, _T]) -> _t.Callable[_P, _U]: ...
+    @_t.overload
+    def _coconut_back_compose(_f: _t.Callable[[_t.Any], _U], _g: _coconut_generic_func) -> _t.Callable[..., _U]: ...
+    # (so that (<..) can be given to reduce with an initial function whose parameters have names)
+    @_t.overload
+    def _coconut_back_compose(_f: _t.Callable[[_T], _T], _g: _t.Callable[[_T], _T]) -> _t.Callable[..., _T]: ...
+    @_t.overload
+    def _coconut_back_compose(_f: _Tfunc) -> _Tfunc: ...
+    @_t.overload
+    def _coconut_back_compose(_f: _Callable, _g: _Callable, _h: _Callable, *funcs: _Callable) -> _Callable: ...
+else:
+    def _coconut_back_compose() -> None: ...
+    @_t.overload
+    def _coconut_back_compose(_f: _t.Callable[[_T], _U], _g: _t.Callable[_P, _T]) -> _t.Callable[_P, _U]: ...
+    @_t.overload
+    def _coconut_back_compose(_f: _t.Callable[[_t.Any], _U], _g: _coconut_generic) -> _t.Callable[..., _U]: ...
+    @_t.overload
+    def _coconut_back_compose(_f: _Tfunc) -> _Tfunc: ...
+    @_t.overload
+    def _coconut_back_compose(_f: _Callable, _g: _Callable, _h: _Callable, *funcs: _Callable) -> _Callable:
+        """Backward composition operator (<..).
 
-    (<..)(f, g) is effectively equivalent to (*args, **kwargs) -> f(g(*args, **kwargs))."""
-    ...
+        (<..)(f, g) is effectively equivalent to (*args, **kwargs) -> f(g(*args, **kwargs))."""
+        ...
 
 
 @_t.overload
@@ -3457,10 +3595,22 @@ class const(_t.Generic[_Tco]):
 
 
 if MYPY:
-    _coconut_mypy_section = _t.Union[__coconut.operator._coconut_right_section[_t.Any], __coconut.operator._coconut_left_section[_t.Any]]
+    _coconut_mypy_section = _t.Union[
+        __coconut.operator._coconut_right_section[_t.Any],
+        __coconut.operator._coconut_left_section[_t.Any],
+        __coconut.operator._coconut_itemgetter[_t.Any],
+        __coconut.operator._coconut_itemgetter_0,
+        __coconut.operator._coconut_itemgetter_1,
+        __coconut.operator._coconut_itemgetter_2,
+        __coconut.operator._coconut_itemgetter_3,
+        __coconut.operator._coconut_itemgetter_neg_1,
+    ]
+    _coconut_mypy_overloaded = _t.Union[_coconut_bool_and_or, _coconut_generic_or_overloaded]
 else:
     class _coconut_mypy_section:
-        """Any operator section, but only to MyPy."""
+        """Any operator or item section, but only to MyPy."""
+    class _coconut_mypy_overloaded:
+        """Any function that could be overloaded, but only to MyPy."""
 
 class lift(_t.Generic[_Tfunc_co]):
     """Lift a function up so that all of its arguments are functions that all take the same arguments.
@@ -3479,6 +3629,16 @@ class lift(_t.Generic[_Tfunc_co]):
     def func(self) -> _Tfunc_co: ...
     @_t.overload
     def __new__(cls, func: _Tfunc_co) -> lift[_Tfunc_co]: ...
+    # (MyPy can't work out what a function lifted over operator sections, whose __call__s are overloaded, takes, or what an
+    #  overloaded one returns)
+    @_t.overload
+    def __new__(cls, func: _coconut_mypy_overloaded, _g: _coconut_mypy_section, /, *func_args: _coconut_mypy_section) -> _t.Callable[[_t.Any], _t.Any]: ...  # type: ignore[misc]
+    @_t.overload
+    def __new__(cls, func: _t.Callable[..., _W], _g: _coconut_mypy_section, /, *func_args: _coconut_mypy_section) -> _t.Callable[[_t.Any], _W]: ...  # type: ignore[misc]
+    @_t.overload
+    def __new__(cls, func: _coconut_mypy_overloaded, _g: _coconut_mypy_overloaded, /, *func_args: _Callable, **func_kwargs: _Callable) -> _t.Callable[..., _t.Any]: ...  # type: ignore[misc]
+    @_t.overload
+    def __new__(cls, func: _t.Callable[..., _W], _g: _coconut_mypy_overloaded, /, *func_args: _Callable, **func_kwargs: _Callable) -> _t.Callable[..., _W]: ...  # type: ignore[misc]
     @_t.overload
     def __new__(cls, func: _t.Callable[[_T], _W], _g: _t.Callable[_P, _T], /) -> _t.Callable[_P, _W]: ...  # type: ignore[misc]
     @_t.overload
@@ -3490,12 +3650,18 @@ class lift(_t.Generic[_Tfunc_co]):
     @_t.overload
     def __new__(cls, func: _t.Callable[[_T, _U, _V, _X, _Y], _W], _g: _t.Callable[_P, _T], _h: _t.Callable[_P, _U], _i: _t.Callable[_P, _V], _j: _t.Callable[_P, _X], _k: _t.Callable[_P, _Y], /) -> _t.Callable[_P, _W]: ...  # type: ignore[misc]
     @_t.overload
+    def __new__(cls, func: _t.Callable[[_T, _U], _W], _g: _t.Callable[_P, _T], _h: _t.Callable[..., _U], /) -> _t.Callable[_P, _W]: ...  # type: ignore[misc]
+    @_t.overload
+    def __new__(cls, func: _coconut_mypy_overloaded, *func_args: _Callable, **func_kwargs: _Callable) -> _t.Callable[..., _t.Any]: ...  # type: ignore[misc]
+    @_t.overload
     def __new__(cls, func: _t.Callable[..., _W], *func_args: _Callable, **func_kwargs: _Callable) -> _t.Callable[..., _W]: ...  # type: ignore[misc]
-    # (MyPy can't work out what a function lifted over operator sections, whose __call__s are overloaded, takes)
+    # (as above)
     @_t.overload
     def __call__(self, _g: _coconut_mypy_section, _h: _coconut_mypy_section, /) -> _t.Callable[[_t.Any], _t.Any]: ...  # type: ignore[overload-overlap]
     @_t.overload
     def __call__(self, _g: _coconut_mypy_section, _h: _t.Callable[_P, _t.Any], /) -> _t.Callable[_P, _t.Any]: ...
+    @_t.overload
+    def __call__(self, _g: _coconut_mypy_overloaded, /, *func_args: _Callable, **func_kwargs: _Callable) -> _t.Callable[..., _t.Any]: ...
     @_t.overload
     def __call__(self, _g: _t.Callable[_P, _t.Any], _h: _coconut_mypy_section, /) -> _t.Callable[_P, _t.Any]: ...
     @_t.overload

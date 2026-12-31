@@ -2057,7 +2057,7 @@ class Command(object):
         if self.mypy_args is not None:
             set_mypy_path(ensure_stubs=False)
             from coconut.command.mypy import mypy_run
-            from coconut.typecheck_messages import CopiedErrors, is_internal_note, unused_ignore_comment_regex
+            from coconut.typecheck_messages import CopiedErrors, has_internal_notes, is_internal_note, unused_ignore_comment_regex
             args = list(paths) + self.mypy_args
             if code is not None:  # interpreter
                 args += ["-c", code]
@@ -2068,7 +2068,7 @@ class Command(object):
             #  Coconut line, so identical messages, but for where they are in the compiled code, are only shown once)
             shown_msgs = set()
             copied_errors = CopiedErrors()
-            copied_error_location = None
+            hidden_notes_location = None
             num_hidden = 0
             # (so MyPy's count of the errors has to wait until we know which of them are shown)
             error_count_match = None
@@ -2104,10 +2104,10 @@ class Command(object):
                             compiled_lines_cache.get(compiled_path, []),
                             int(compiled_ln) - 1,
                         )
-                        copied_error_location = location.group("path", "ln") if is_copy else None
+                        hidden_notes_location = location.group("path", "ln") if is_copy or has_internal_notes(shown_msg) else None
                     else:
                         # (the notes for an error come after it)
-                        is_copy = location.group("path", "ln") == copied_error_location and "Revealed type" not in line
+                        is_copy = location.group("path", "ln") == hidden_notes_location and "Revealed type" not in line
                     if is_copy:
                         logger.log("[MyPy:{std}] (repeated)".format(std="err" if is_err else "out"), line)
                         if is_error:
