@@ -2563,8 +2563,14 @@ class LineWrapper(object):
         header_end = self.header_end(tokens)
         if header_end is not None:
             return self.header_and_body_lines(tokens, header_end, indent)
-        # function and class definitions, which split their parameters, as do the cases of a case def, as in
-        #  case(x, xs if cond) = ..., rather than a short value after them
+        value = self.value_range(tokens)
+        # the values of cases, as in case(x, xs if cond) = ... and case [x] + xs if cond = ..., rather than their patterns, so that
+        #  the patterns of all the cases stay easy to compare
+        if first.text == "case" and value is not None and tokens[value[0] - 1].text == "=" and self.fits(indent, tokens[:value[0]], " ("):
+            new_lines = self.case_value_lines(tokens, value[0], indent)
+            if new_lines is not None:
+                return new_lines
+        # function and class definitions, which split their parameters, rather than a short value after them
         k = self.def_start(tokens)
         if k is not None:
             # (splitting the parameters, rather than the type parameters, if there are any)
@@ -2599,7 +2605,6 @@ class LineWrapper(object):
                     body = self.comma_item_lines(tokens[start:], indent + indent_unit, trailing_comma=True)
                     return [indent + render_tokens(tokens[:start]) + " ("] + body + [indent + ")"]
             return None
-        value = self.value_range(tokens)
         # patterns, unless there's a longer value or guard after them that can be split instead
         pattern = self.pattern_range(tokens)
         if pattern is not None:
@@ -2625,6 +2630,22 @@ class LineWrapper(object):
             if new_lines is not None:
                 return new_lines
         return self.right_hand_lines(tokens, indent)
+
+    def case_value_lines(self, tokens, start, indent):
+        """Get the lines to split a case of a match expression or case def into at its value, which starts at tokens[start], or None."""
+        value = tokens[start:]
+        pairs = self.bracket_pairs(value)
+        # (anything other than just a call of a name or something in brackets goes on a line of its own if it fits on one)
+        is_call = bool(pairs) and pairs[-1][1] == len(value) - 1 and all(
+            tok.kind == NAME or tok.text in (".", "$", "await") for tok in value[:pairs[-1][0]]
+        )
+        if not is_call and value[-1].kind != COLON and self.fits(indent + indent_unit, value):
+            return self.parenthesized_lines(tokens, start, len(tokens), indent)
+        new_lines = self.value_lines(tokens, start, len(tokens), indent)
+        if new_lines is None:
+            # (values that are already in brackets get split there)
+            new_lines = self.right_hand_lines(tokens, indent, require_fit=True, min_start=start)
+        return new_lines
 
     def pattern_lines(self, tokens, start, end, indent):
         """Get the lines to split a statement into at the pattern between tokens[start] and tokens[end] (at its operators, in
