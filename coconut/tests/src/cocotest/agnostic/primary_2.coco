@@ -4,6 +4,7 @@ lazy import \collections.abc
 lazy from collections import OrderedDict
 import array
 import platform
+import pickle
 import weakref
 import sys
 import time
@@ -417,6 +418,16 @@ def data_base_ops_test() -> bool:
         def __eq__(self, other) = super().__eq__(other)
         def __hash__(self) = super().__hash__() + 1
     assert hash(HashVariant(1)) == 7 and hash(SubHash(1)) == 8
+    # (with only __eq__ in the with: block, a class variant isn't hashable, as in Python, which Python 2 does differently)
+    union EqUnion:
+        data EqData(x)
+        class EqClass
+        with:
+            def __eq__(self, other) = True  # NOQA
+    eq_class: Any = EqClass()
+    assert hash(EqData(1)) == hash(EqData(1))
+    if sys.version_info >= (3,):
+        assert_raises(=> hash(eq_class), TypeError)
     return True
 
 
@@ -952,6 +963,29 @@ def nested_match_expr_test() -> bool:
     where:
         i = 2
     assert ks == [0, 0, 20] and i == [2]
+    # a pattern that doesn't match doesn't assign anything, but one that does stays assigned if only its guard fails, as in Python
+    def after_guards(val, guard=False) =
+        x: Any = 0
+        y: Any = 0
+        z: Any = 0
+        match [x, 3] in val:
+            pass
+        after_no_match = x
+        match [x, _] in val if guard:
+            pass
+        else:
+            pass
+        after_match = x
+        match val:
+            case [y, 3] if guard:
+                pass
+            case [_, y] if guard:
+                pass
+        in_expr = match val:
+            case [z] :: _ if guard = z
+            case _ = None
+        after_no_match, after_match, y, z, in_expr
+    assert after_guards([1, 2]) == (0, 1, 2, 1, None)
     # a name that a pattern binds is only that in the pattern's case, even where the case's guard fails
     def bound(x) = match x:
         case [n] if n > 5 = n
@@ -1971,6 +2005,14 @@ def consistent_iterators_test() -> bool:
     class OnlyReversible:
         def __reversed__(self) = iter([2, 1])
     assert list(reversed(OnlyReversible())) == [2, 1] and next(reversed(OnlyReversible())) == 2
+    # (a data type doesn't get its __reversed__ or its pickling from a class it inherits from, as for the other methods it has)
+    for from_wrong in (FromWrongMethods(1, 2), FromFromWrong(1, 2), WrongVariant(1, 2)):
+        assert list(reversed(from_wrong)) == [2, 1] == list(py_reversed(from_wrong)), from_wrong
+        for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+            assert pickle.loads(pickle.dumps(from_wrong, protocol)) == from_wrong, from_wrong
+        assert copy_module.copy(from_wrong) == from_wrong == copy_module.deepcopy(from_wrong)
+    assert list(reversed(NoFieldsFromWrong())) == [] and list(reversed(OwnReversed(1, 2))) == ["own"] == list(reversed(SharedReversed(1, 2)))
+    assert list(reversed(OwnItems(1, 2))) == [20, 10, 0] and pickle.loads(pickle.dumps(OwnItems(1, 2))) == "own"
 
     # nothing that looks at an object changes what it's equal to or its hash
     for made in (map(abs, (1, 2)), zip((1, 2), (3,)), flatten(((1,), (2,))), enumerate((1, 2)), thread_map(abs, (1, 2)), cycle((1, 2), 2)):
@@ -2939,6 +2981,56 @@ def primary_test_2() -> bool:
     assert not (weird_m != m{1, 2})
     assert m{} <= m{} < m{1, 2} < m{1, 1, 2} <= m{1, 1, 2}
     assert m{1, 1, 2} >= m{1, 1, 2} > m{1, 2} > m{} >= m{}
+    # the operations of the Set and MutableSet interfaces, which treat other sets as having each of their items once
+    for one_two in ({1, 2}, fs{1, 2}, {1: "a", 2: "b"}.keys()):
+        assert (m{1, 1, 3} & one_two, m{1, 1, 3} | one_two, m{1, 1, 3} - one_two, m{1, 1, 3} ^ one_two) == (m{1}, m{1, 1, 2, 3}, m{1, 3}, m{1, 2, 3})
+        for set_op in ((&), (|), (-), (^)):
+            assert set_op(m{1, 1, 3}, one_two) `typed_eq` set_op(m{1, 1, 3}, m{1, 2})
+        assert m{1, 2} <= one_two and m{1, 2} >= one_two and not m{1, 2} < one_two and not m{1, 2} > one_two
+        assert m{1} < one_two and m{1} <= one_two and m{1, 1, 2} > one_two and m{1, 1, 2} >= one_two
+        assert not m{1, 1} <= one_two and not m{1, 1} >= one_two and not m{1, 1} < one_two and not m{1, 1} > one_two
+        assert not m{2}.isdisjoint(one_two) and m{3}.isdisjoint(one_two)
+        changed_m = m{1, 1, 3}
+        same_m = changed_m
+        changed_m |= one_two
+        assert changed_m `typed_eq` m{1, 1, 2, 3}
+        changed_m -= one_two
+        assert changed_m `typed_eq` m{1, 3}
+        changed_m ^= one_two
+        assert changed_m `typed_eq` m{2, 3}
+        changed_m &= one_two
+        assert changed_m `typed_eq` m{2}
+        if sys.version_info >= (3,):  # (Python 2's Counter doesn't have any in-place operators, so there they make new multisets)
+            assert same_m is changed_m
+    for one_two in ({1, 2}, fs{1, 2}):
+        for set_op in ((&), (|), (-), (^)):
+            assert set_op(one_two, m{1, 1, 3}) `typed_eq` set_op(m{1, 2}, m{1, 1, 3})
+        assert one_two & m{1, 1} `typed_eq` m{1} and one_two - m{1, 1} `typed_eq` m{2} and one_two ^ m{1, 1} `typed_eq` m{1, 2}
+        if sys.version_info >= (3,):
+            assert one_two >= m{1} and one_two > m{1} and one_two <= m{1, 1, 2} and one_two < m{1, 1, 2}
+            assert not one_two >= m{1, 1} and not one_two < m{1, 2} and one_two <= m{1, 2}
+    assert set() | m{} `typed_eq` m{} and m{} & set() `typed_eq` m{}
+    assert m{1, 1} & collections.Counter((1, 2)) `typed_eq` m{1} and m{1, 1} <= collections.Counter((1, 1, 1))
+    ones: collections.Counter[int] = collections.Counter((1, 1))
+    assert type(ones & m{1}) is type(ones | m{1}) is type(ones - m{1}) is collections.Counter
+    not_a_set: Any = [1]
+    for set_op in ((&), (|), (-), (^), (<=), (<), (>=), (>)):
+        if sys.version_info >= (3,) or set_op in ((&), (|), (-), (^)):  # (everything can be ordered on Python 2)
+            assert_raises(=> set_op(m{1}, not_a_set), TypeError)
+    assert m{1, 2}.isdisjoint([]) and m{1, 2}.isdisjoint([3, 4]) and not m{1, 2}.isdisjoint([3, 2]) and not m{1, 2}.isdisjoint(x for x in (3, 1))
+    assert_raises(=> m{1}.isdisjoint([[]]), TypeError)
+    popped_m = m{1, 1, 2}
+    popped_items = []
+    while popped_m:
+        popped_items.append(popped_m.pop())
+    assert sorted(popped_items) == [1, 1, 2] and popped_m == m{}
+    assert_raises(popped_m.pop, KeyError)
+    popped_m = m{1, 1, 2}
+    popped_m[3] = 0
+    assert popped_m.pop(1) == 2 and popped_m.pop(1, None) is None and popped_m.pop(4, 5) == 5 and popped_m.pop() == 2
+    assert_raises(popped_m.pop, KeyError)
+    assert_raises(=> popped_m.pop(2), KeyError)
+    assert list(popped_m.items()) == [(3, 0)]
     assert m{1} != {1:1, 2:0}
     assert not (m{1} == {1:1, 2:0})
     assert s{1, 2, *(2, 3, 4), *(4, 5)} == s{1, 2, 3, 4, 5}
@@ -3288,6 +3380,7 @@ def primary_test_2_part_2() -> bool:
     assert ["abc" ;; "def"] == [['abc'], ['def']] == [;;] <*| ("abc", "def")
     assert ["ab", "cd" ;; "ef", "gh"] == [["ab", "cd"], ["ef", "gh"]] == ["ab" ; "cd" ;; "ef" ; "gh"]
     assert ["a", "b" ; "c"] == ["a", "b", "c"] and ["a", 1 ;; b"b", None] == [["a", 1], [b"b", None]]
+    assert [1, 2 ;; 3] == [[1, 2], [3]] == [;;]([1, 2], 3) and [[1, 2 ;; 3] ; [4 ;; 5]] == [[1, 2, 4], [3, 5]] and [1, 2 ;; 3 ;;; 4] == [[[1, 2], [3]], [[4]]]
     assert [["ab"], ["cd"] ;; "ef"] == [["ab"], ["cd"], ["ef"]] and [[] ;; [""]] == [[], [""]]
     assert {"a":0, "b":1}$[0] == "a"
     assert (|0, NotImplemented, 2|)$[1] is NotImplemented
@@ -5009,6 +5102,162 @@ def primary_test_2_part_4() -> bool:
     return primary_test_2_part_5()
 
 
+class WrongMethods:
+    """Has methods that a data type that inherits from it has its own versions of."""
+    def __reversed__(self) = iter(["wrong"])
+    def __len__(self) = 5
+    def __iter__(self) = iter(["wrong"])
+    def __getitem__(self, i) = "wrong"
+    def __reduce__(self) = (str, ("wrong",))
+    def __reduce_ex__(self, protocol) = (str, ("wrong",))
+
+
+wrong_methods: Any = WrongMethods  # (whose types don't match a tuple's)
+
+data FromWrongMethods(x, y) from wrong_methods
+
+from_wrong_methods: Any = FromWrongMethods
+
+data FromFromWrong(x, y) from from_wrong_methods
+
+data NoFieldsFromWrong from wrong_methods
+
+union WrongUnion from wrong_methods:
+    data WrongVariant(x, y)
+
+data OwnReversed(x, y) from wrong_methods:
+    def __reversed__(self) = iter(["own"])  # NOQA
+
+union SharedReversedUnion from wrong_methods:
+    data SharedReversed(x, y)
+    with:
+        def __reversed__(self) = iter(["own"])  # NOQA
+
+@derive_data_methods
+data OwnItems(x, y) from wrong_methods:
+    def __len__(self) = 3
+    def __getitem__(self, i) = i * 10
+    def __reduce__(self) = (str, ("own",))
+
+
+data OneField(field)
+
+
+class NotQuiteInt(int):
+    """Something that equals an int, but isn't one."""
+    __slots__ = ()
+
+
+class NeverCompared:
+    """Something that must never be compared with == or hashed."""
+    def __init__(self, x):
+        self.x = x
+    def __eq__(self, other):
+        raise AssertionError("compared a NeverCompared")
+    def __hash__(self):
+        raise AssertionError("hashed a NeverCompared")
+    def method(self, *args) = (self.x, args)
+
+
+def reveal(obj):
+    """Everything that a function can tell about obj."""
+    if type(obj) in (type(()), type([]), type(frozenset()), OneField):
+        return (type(obj), [reveal(x) for x in obj])
+    elif callable(obj) or type(obj) in (type(1), type(10 ** 30), type(1.0), type(1j), type(""), type(b""), type(slice(1)), type(range(1)), type(fd{})):
+        return (type(obj), repr(obj))
+    else:
+        return (type(obj), id(obj))
+
+
+def strict_func_eq_test() -> bool:
+    """Test that the functions Coconut makes are only equal if they always behave the same."""
+    def args_of(*args, **kwargs) = (args, tuple(kwargs.items()))
+    def as_any(obj) -> Any = obj
+    untyped_args_of: Any = args_of  # (since these aren't async, and nothing calls what and_then makes from them)
+    untyped_ident: Any = ident
+    some_set, some_obj, some_data = {1}, NeverCompared(1), OneField(1)
+    # (what to put in the functions, and whether making it again has to give something that's the same)
+    make_values: list[Any] = [
+        (=> 1, True), (=> True, True), (=> 1.0, True), (=> 1j ** 4, True), (=> 0, True), (=> False, True), (=> 0.0, True), (=> -0.0, True),
+        (=> complex(0.0, 0.0), True), (=> complex(-0.0, 0.0), True), (=> complex(0.0, -0.0), True), (=> 10 ** 30, True), (=> 1e30, True),
+        (=> "1", True), (=> b"1", True), (=> "", True), (=> b"", True), (=> None, True), (=> (...), True), (=> int, True), (=> len, True),
+        (=> (), True), (=> (1,), True), (=> (True,), True), (=> (1.0,), True), (=> ((1,),), True), (=> ((1, "a"), "b"), True), (=> (1, 2), True), (=> (2, 1), True),
+        (=> fs{}, True), (=> fs{1}, True), (=> fs{True}, True), (=> fs{(1, 2)}, True), (=> slice(1), True), (=> slice(True), True), (=> slice(None, 1, (2,)), True),
+        (=> range(0), True), (=> range(1, 1), True), (=> range(5), True), (=> fd{}, True), (=> fd{1: 1}, True), (=> fd{1: True}, True), (=> fd{1: "a", 2: "b"}, True),
+        (=> some_set, True), (=> (some_set, 1), True), (=> some_obj, True), (=> some_obj.method, True), (=> (some_obj, 1), True), (=> some_data, True), (=> some_set.add, True),
+        (=> {1}, False), (=> [1], False), (=> [], False), (=> ([1],), False), (=> {1: 1}, False), (=> bytearray(b"1"), False), (=> NotQuiteInt(1), False), (=> (NotQuiteInt(1),), False),
+        (=> float("nan"), False), (=> NeverCompared(1), False), (=> NeverCompared(1).method, False), (=> OneField(1), False), (=> OneField(True), False), (=> object(), False),
+        (=> iter([]), False), (=> map(ident, (1,)), False), (=> (def (x) => x), False),
+        (=> args_of$(1), True), (=> args_of$(True), True), (=> args_of$([1]), False), (=> args_of$(?, 1), True), (=> (1 + .), True), (=> (. + 1), True), (=> (. + 1.0), True),
+        (=> const(1), True), (=> const(True), True), (=> flip(args_of), True), (=> flip(args_of, 1), True), (=> lift(args_of), True), (=> lift_apart(args_of), True),
+        (=> args_of ..> args_of, True), (=> args_of ..*> args_of, True), (=> args_of ..?> args_of, True), (=> args_of ..> args_of ..> args_of, True), (=> (.field = 1), True), (=> (.field = True), True),
+        (=> (.field += 1), True), (=> (.[0] = 1), True), (=> .a$[0], True), (=> .a$[1], True), (=> .a[0], None), (=> as_any(args_of$(1)).__get__(some_obj), True),
+    ]
+    # (how to make a function with a value in it, and what to call it with)
+    make_funcs: list[Any] = [
+        (x => args_of$(x), 1), (x => args_of$(?, x), 1), (x => args_of$(k=x), 1), (x => args_of$(?, k=x), 1), (x => args_of$(x, k=1), 1), (x => args_of$(*(x, x)), 1),
+        (x => args_of$(args_of$(x)), 1), (x => args_of$((x,)), 1), (x => (. |> const(x)), 1), (x => (x `args_of` .), 1), (x => (. `args_of` x), 1),
+        (x => const(x), 1), (x => const((1, (x,))), 1), (x => const(slice(x)), 1), (x => (.field = x), OneField(0)), (x => (.[0] = x), OneField(0)), (x => (.field.field = x) ..> ident, OneField(OneField(0))),
+        (x => ident ..> args_of$(x), 1), (x => args_of$(x) ..> ident, 1), (x => const(x) ..?> args_of, 1), (x => flip(args_of$(x)), 1), (x => lift(args_of)(const(x)), 1), (x => lift(args_of)(k=const(x)), 1),
+        (x => lift_apart(args_of)(args_of$(x)), 1), (x => flip(args_of$(x), 1), 1), (x => and_then(untyped_args_of, const(x)), None),
+    ]
+    num_equal = 0
+    for make_func, arg in make_funcs:
+        funcs: list[Any] = []
+        for make_value, same in make_values:
+            value = make_value()
+            func, same_func, func_again = make_func(value), make_func(value), make_func(make_value())
+            assert func == same_func and not func != same_func and hash(func) == hash(same_func) == hash(func), (func, value)
+            if same is not None and (value is not make_value() or same):  # (PyPy has only one nan)
+                assert (func == func_again) is (func_again == func) is (not func != func_again) is same, (func, func_again)
+            if func == func_again:
+                num_equal += 1
+                assert hash(func) == hash(func_again) and func_again in {func}, (func, func_again)
+                if arg is not None:
+                    assert reveal(func(arg)) == reveal(func_again(arg)), (func, func_again)
+            funcs.append(func)
+        for i, func in enumerate(funcs):
+            for j, other_func in enumerate(funcs):
+                assert (func == other_func) is (i == j), (func, other_func)
+    assert num_equal > 1000, num_equal
+    # (functions with nothing in them that differ in what they do)
+    different_funcs: list[Any] = [
+        args_of$(1, 2), args_of$((1, 2)), args_of$(1)$(2, 3), args_of$(?, 1, ?), args_of$(?, 1), args_of$(1, ?), args_of$(1, a=?), args_of$(1, b=?), args_of$(1, a=1), args_of$(1, "a", 1),
+        args_of ..> ident, args_of ..*> ident, args_of ..?> ident, args_of ..**> ident, ident ..> args_of, args_of ..> ident ..> ident, and_then(untyped_args_of, ident), and_then_await(untyped_args_of, untyped_ident),
+        flip(args_of), flip(args_of, 0), flip(args_of, 1), lift(args_of), lift_apart(args_of), lift(args_of)(ident), lift_apart(args_of)(ident), lift(args_of)(a=ident), lift(args_of)(b=ident),
+        (.a = 1), (.a.b = 1), (.b = 1), (.[0] = 1), (.["a"] = 1), (.a += 1), (.a -= 1), (.a[0] = 1), (.a = 1) ..> (.b = 1), .a$[0], .$[0], .a[0]$[0], .a[0][0],
+    ]
+    for i, func in enumerate(different_funcs):
+        for j, other_func in enumerate(different_funcs):
+            assert (func == other_func) is (i == j), (func, other_func)
+    # (the same composition can be put together in different ways)
+    assert (args_of ..> ident) ..> args_of == args_of ..> (ident ..> args_of) and hash((args_of ..> ident) ..> args_of) == hash(args_of ..> (ident ..> args_of))
+    # (subclasses can do anything, and attributes don't change what calling a function does)
+    class ConstSubclass(const)
+    assert ConstSubclass(1) != ConstSubclass(1) and const(1) != ConstSubclass(1)
+    with_attr = args_of$(1) ..> ident
+    with_attr.attr = 1  # type: ignore
+    assert with_attr == args_of$(1) ..> ident
+    # (functions nested more deeply than Python can recurse, or that share what they have in them, can be compared and hashed too)
+    nested_1: Any = args_of$(1)
+    nested_2: Any = args_of$(1)
+    nested_3: Any = args_of$(2)
+    nested_tup_1: Any = ()
+    nested_tup_2: Any = ()
+    for _ in range(3000):
+        nested_1, nested_2, nested_3 = args_of$(nested_1, nested_1), args_of$(nested_2, nested_2), args_of$(nested_3, nested_3)
+        nested_tup_1, nested_tup_2 = (nested_tup_1,), (nested_tup_2,)
+    assert nested_1 == nested_2 != nested_3 and hash(nested_1) == hash(nested_2)
+    assert const(nested_tup_1) == const(nested_tup_2) != const((nested_tup_1,)) and hash(const(nested_tup_1)) == hash(const(nested_tup_2))
+    assert const((1,) * 5000 + (1,)) == const((1,) * 5001) != const((1,) * 5000 + (True,)) and hash(const((1,) * 5001)) == hash(const((1,) * 5000 + (1,)))
+    contains_itself = args_of$(k=1)
+    contains_itself.keywords["k"] = contains_itself
+    assert contains_itself == contains_itself and hash(contains_itself) == hash(contains_itself)
+    if contains_itself.keywords["k"] is contains_itself:
+        assert contains_itself != args_of$(k=1)
+    return True
+
+
 def primary_test_2_part_5() -> bool:
     """Basic no-dependency tests (2/2) (part 5 of 5)."""
     # (local imports from earlier in primary_test_2)
@@ -5721,20 +5970,23 @@ cd' == b"abcd"
     assert zip(some_list, some_list) == zip(some_list, some_list) != zip(some_list, [1, 2])
     assert len({(. + some_list) ..> (.x = some_list), (. + some_list) ..> (.x = some_list), (. + some_list) ..> (.x = [1, 2])}) == 2
     assert len({map(ident, some_list), map(ident, some_list), map(ident, [1, 2])}) == 2
-    # (anything that can be hashed is compared with ==)
+    # (the arguments of functions have to be the same, while iterators compare theirs that can be hashed with ==)
     assert (. in (1, 2)) == (. in (1, 2)) != (. in (1, 3))
     assert (.x = (1,)) == (.x = (1,)) != (.x = (2,))
     assert const(frozenset((1,))) == const(frozenset((1,))) != const({1})
     assert map(ident, (1, 2)) == map(ident, (1, 2)) != map(ident, (1, 3))
     assert zip(range(2), "ab") == zip(range(2), "ab") != zip(range(2), "ab", strict=True)
     assert max$(?, 1, key=ident) == max$(?, 1, key=ident) != max$(?, 1, default=ident)
-    assert max$(?, 1, key=ident, default=0) == max$(?, 1, default=0, key=ident) != max$(?, 1, key=ident, default=1)
-    assert lift(dict)(a=ident, b=const(1)) == lift(dict)(b=const(1), a=ident) != lift(dict)(a=const(1), b=ident)
+    assert max$(?, 1, key=ident, default=0) == max$(?, 1, key=ident, default=0) != max$(?, 1, key=ident, default=1)
+    assert lift(dict)(a=ident, b=const(1)) == lift(dict)(a=ident, b=const(1)) != lift(dict)(a=const(1), b=ident)
     # (which includes partials and left sections)
     assert ident$(1) == ident$(1) != ident$(2) != ident$(1, side_effect=ident) and hash(ident$(1)) == hash(ident$(1))
     assert ident$(1) != const$(1) and not (ident$(1) != ident$(1))
-    assert args_and_kwargs$(a=1, b=2) == args_and_kwargs$(b=2, a=1) != args_and_kwargs$(a=1) != args_and_kwargs$(b=1)
-    assert hash(args_and_kwargs$(a=1, b=2)) == hash(args_and_kwargs$(b=2, a=1))
+    assert args_and_kwargs$(a=1, b=2) == args_and_kwargs$(a=1, b=2) != args_and_kwargs$(a=1) != args_and_kwargs$(b=1)
+    assert hash(args_and_kwargs$(a=1, b=2)) == hash(args_and_kwargs$(a=1, b=2))
+    if sys.version_info >= (3, 6):  # (where functions can see the order of their keyword arguments)
+        assert args_and_kwargs$(a=1, b=2) != args_and_kwargs$(b=2, a=1) and max$(?, 1, key=ident, default=0) != max$(?, 1, default=0, key=ident)
+        assert lift(dict)(a=ident, b=const(1)) != lift(dict)(b=const(1), a=ident)
     assert args_and_kwargs$("a", 1) != args_and_kwargs$(a=1) != args_and_kwargs$(1, a=1)
     assert (1 + .) == (1 + .) != (2 + .) != (1 - .) and (1 + .) != (. + 1) and hash((1 + .)) == hash((1 + .))
     assert (.$[0]) == (.$[0]) != (.$[1]) and (.$[1:]) == (.$[1:]) and hash(.$[1:]) == hash(.$[1:])
@@ -5800,6 +6052,7 @@ cd' == b"abcd"
     assert len({(. + cant_1), (. + cant_2), (. + cant_1)}) == 2
     assert {(.x = cant_1): 1, (.x = cant_2): 2}[(.x = cant_2)] == 2
     assert call_on_1(const(cant_1)) is cant_1 and call_on_1(const(cant_2)) is cant_2
+    assert strict_func_eq_test()
     # (compositions starting with a class can be compared and pickled)
     assert (range ..> tuple) == (range ..> tuple)
     assert pickle.loads(pickle.dumps(range ..> tuple))(2) == (0, 1)

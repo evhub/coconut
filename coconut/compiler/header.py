@@ -1043,53 +1043,6 @@ def _coconut_unionable(obj):
             ''',
             newline=True,
         ),
-        def_total_and_comparisons=pycondition(
-            (3, 10),
-            if_lt='''
-def total(self):
-    """Compute the sum of the counts in a multiset.
-    Note that total_size is different from len(multiset), which only counts the unique elements."""
-    return _coconut.sum(self.values())
-def __eq__(self, other):
-    if not _coconut.isinstance(other, _coconut.dict):
-        return False
-    if not _coconut.isinstance(other, _coconut.collections.Counter):
-        return _coconut.NotImplemented
-    for k, v in self.items():
-        if other[k] != v:
-            return False
-    for k, v in other.items():
-        if self[k] != v:
-            return False
-    return True
-__ne__ = _coconut.object.__ne__
-def __le__(self, other):
-    if not _coconut.isinstance(other, _coconut.collections.Counter):
-        return _coconut.NotImplemented
-    for k, v in self.items():
-        if not (v <= other[k]):
-            return False
-    for k, v in other.items():
-        if not (self[k] <= v):
-            return False
-    return True
-def __lt__(self, other):
-    if not _coconut.isinstance(other, _coconut.collections.Counter):
-        return _coconut.NotImplemented
-    found_diff = False
-    for k, v in self.items():
-        if not (v <= other[k]):
-            return False
-        found_diff = found_diff or v != other[k]
-    for k, v in other.items():
-        if not (self[k] <= v):
-            return False
-        found_diff = found_diff or self[k] != v
-    return found_diff
-            ''',
-            indent=1,
-            newline=True,
-        ),
         def_py2_multiset_methods=pycondition(
             (3,),
             if_lt='''
@@ -1536,6 +1489,73 @@ return (exc,) if _coconut.any(_coconut_type.__subclasscheck__(exc_cls, exc_type)
             ''',
             indent=1,
         ),
+        def_total_and_comparisons=pycondition(
+            (3, 10),
+            if_lt='''
+def total(self):
+    """Compute the sum of the counts in a multiset.
+    Note that total_size is different from len(multiset), which only counts the unique elements."""
+    return _coconut.sum(self.values())
+def __eq__(self, other):
+    if not _coconut.isinstance(other, _coconut.dict):
+        return False
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        return _coconut.NotImplemented
+    for k, v in self.items():
+        if other[k] != v:
+            return False
+    for k, v in other.items():
+        if self[k] != v:
+            return False
+    return True
+__ne__ = _coconut.object.__ne__
+def __le__(self, other):
+    other = _coconut_multiset_operand(other)
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        return _coconut.NotImplemented
+    for k, v in self.items():
+        if not (v <= other[k]):
+            return False
+    for k, v in other.items():
+        if not (self[k] <= v):
+            return False
+    return True
+def __lt__(self, other):
+    other = _coconut_multiset_operand(other)
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        return _coconut.NotImplemented
+    found_diff = False
+    for k, v in self.items():
+        if not (v <= other[k]):
+            return False
+        found_diff = found_diff or v != other[k]
+    for k, v in other.items():
+        if not (self[k] <= v):
+            return False
+        found_diff = found_diff or self[k] != v
+    return found_diff
+def __ge__(self, other):
+    if not _coconut.isinstance(other, (_coconut.collections.Counter, _coconut.abc.Set)):
+        return _coconut.NotImplemented
+    return (other if _coconut.isinstance(other, {_coconut_}multiset) else {_coconut_}multiset(other)).__le__(self)
+def __gt__(self, other):
+    if not _coconut.isinstance(other, (_coconut.collections.Counter, _coconut.abc.Set)):
+        return _coconut.NotImplemented
+    return (other if _coconut.isinstance(other, {_coconut_}multiset) else {_coconut_}multiset(other)).__lt__(self)
+            '''.format(**format_dict),
+            if_ge='''
+def __le__(self, other):
+    return _coconut.super({_coconut_}multiset, self).__le__(other if _coconut.isinstance(other, _coconut.collections.Counter) else _coconut_multiset_operand(other))
+def __lt__(self, other):
+    return _coconut.super({_coconut_}multiset, self).__lt__(other if _coconut.isinstance(other, _coconut.collections.Counter) else _coconut_multiset_operand(other))
+def __ge__(self, other):
+    return _coconut.super({_coconut_}multiset, self).__ge__(other if _coconut.isinstance(other, _coconut.collections.Counter) else _coconut_multiset_operand(other))
+def __gt__(self, other):
+    return _coconut.super({_coconut_}multiset, self).__gt__(other if _coconut.isinstance(other, _coconut.collections.Counter) else _coconut_multiset_operand(other))
+            '''.format(**format_dict),
+            indent=1,
+            newline=True,
+        ),
         def_multiset_ops=pycondition(
             (3,),
             if_ge='''
@@ -1544,17 +1564,47 @@ def __add__(self, other):
     out += other
     return out
 def __and__(self, other):
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        other = _coconut_multiset_operand(other)
+        if other is _coconut.NotImplemented:
+            return other
     out = self.copy()
     out &= other
     return out
 def __or__(self, other):
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        other = _coconut_multiset_operand(other)
+        if other is _coconut.NotImplemented:
+            return other
     out = self.copy()
     out |= other
     return out
 def __sub__(self, other):
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        other = _coconut_multiset_operand(other)
+        if other is _coconut.NotImplemented:
+            return other
     out = self.copy()
     out -= other
     return out
+def __iand__(self, other):
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        other = _coconut_multiset_operand(other)
+        if other is _coconut.NotImplemented:
+            return other
+    return _coconut.super({_coconut_}multiset, self).__iand__(other)
+def __ior__(self, other):
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        other = _coconut_multiset_operand(other)
+        if other is _coconut.NotImplemented:
+            return other
+    return _coconut.super({_coconut_}multiset, self).__ior__(other)
+def __isub__(self, other):
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        other = _coconut_multiset_operand(other)
+        if other is _coconut.NotImplemented:
+            return other
+    return _coconut.super({_coconut_}multiset, self).__isub__(other)
 def __pos__(self):
     return self.__class__(_coconut.super({_coconut_}multiset, self).__pos__())
 def __neg__(self):
@@ -1564,11 +1614,14 @@ def __neg__(self):
 def __add__(self, other):
     return self.__class__(_coconut.super({_coconut_}multiset, self).__add__(other))
 def __and__(self, other):
-    return self.__class__(_coconut.super({_coconut_}multiset, self).__and__(other))
+    other = _coconut_multiset_operand(other)
+    return other if other is _coconut.NotImplemented else self.__class__(_coconut.super({_coconut_}multiset, self).__and__(other))
 def __or__(self, other):
-    return self.__class__(_coconut.super({_coconut_}multiset, self).__or__(other))
+    other = _coconut_multiset_operand(other)
+    return other if other is _coconut.NotImplemented else self.__class__(_coconut.super({_coconut_}multiset, self).__or__(other))
 def __sub__(self, other):
-    return self.__class__(_coconut.super({_coconut_}multiset, self).__sub__(other))
+    other = _coconut_multiset_operand(other)
+    return other if other is _coconut.NotImplemented else self.__class__(_coconut.super({_coconut_}multiset, self).__sub__(other))
 def __pos__(self):
     return self + {_coconut_}multiset()
 def __neg__(self):

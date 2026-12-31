@@ -362,6 +362,16 @@ def test_lint_diagnostics(client, project):
     })
     remove_future, = [a for a in actions if a["title"] == "Remove unnecessary from __future__ import"]
     assert apply_edits(future_text, remove_future["edit"]["changes"][future_uri]) == "x = 1\n"
+    #  (but keeping annotations, which does something)
+    annotations_text = "from __future__ import annotations, division  # old\nx = 1\n"
+    annotations_uri = client.open(os.path.join(project, "future_annotations_import.coco"), annotations_text)
+    annotations_diag, = [d for d in client.diagnostics(annotations_uri) if "__future__" in d["message"]]
+    assert "tags" not in annotations_diag, annotations_diag
+    actions = client.request("textDocument/codeAction", {
+        "textDocument": td(annotations_uri), "range": annotations_diag["range"], "context": {"diagnostics": [annotations_diag]},
+    })
+    fixed_texts = [apply_edits(annotations_text, a["edit"]["changes"][annotations_uri]) for a in actions if a["kind"] == "quickfix" and "NOQA" not in a["title"]]
+    assert fixed_texts == ["from __future__ import annotations  # old\nx = 1\n"], actions
     # (and an unused import of a custom operator, which is the whole 'operator <op>')
     for op_name, op_text, op_start, op_end, op_removed in (
         ("operator_import.coco", "from ops import operator $$  # dollars\nx = 1\n", 16, 27, "x = 1\n"),

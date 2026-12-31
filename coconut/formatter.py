@@ -3416,8 +3416,8 @@ def case_data_fixes(tokens):
 
 def future_import_fixes(tokens):
     """Find the from __future__ imports in tokens, which Coconut does automatically, and remove each one that's on lines of its
-    own, along with the blank lines after it if there are any before it (other than ones that import annotations, which
-    does something, since it keeps annotations as strings, and ones with a comment that could be about them)."""
+    own, along with the blank lines after it if there are any before it (other than ones with a comment that could be about
+    them), leaving only annotations in ones that import it, which does something, since it keeps annotations as strings."""
     fixes = []
     # (the index of the last token of the last import that's removed, whether there's a blank line before it)
     removed = (None, None)
@@ -3425,7 +3425,7 @@ def future_import_fixes(tokens):
         if not (tokens[first].text == "from" and first < last and tokens[first + 1].text == "__future__"):
             continue
         end = line_end(tokens, last)
-        if any(tok.kind == COMMENT or tok.text == "annotations" for tok in tokens[first:end]) or any(tok.kind == SEMI for tok in tokens[first:last]):
+        if any(tok.kind == COMMENT for tok in tokens[first:end]) or any(tok.kind == SEMI for tok in tokens[first:last]):
             continue
         # the line before it
         before = first - 1
@@ -3433,6 +3433,11 @@ def future_import_fixes(tokens):
             before -= 1
         before_tokens = tokens[max(before, 0):max(first - 1, 0)]
         if before_tokens and before_tokens[0].kind == COMMENT and not file_comment_regex.match(before_tokens[0].text):
+            continue
+        names = [i for i in range(first + 3, last + 1) if tokens[i].kind == NAME]
+        if any(tokens[i].text == "annotations" for i in names):
+            if any(tokens[i].text != "annotations" for i in names) and all(tokens[i].text != "as" for i in range(first, last)):
+                fixes.append([(first + 3, None, "annotations")] + [(i, "", "") for i in range(first + 4, last + 1)])
             continue
         blank_before = removed[1] if removed[0] == first - 1 else not before_tokens
         if blank_before:

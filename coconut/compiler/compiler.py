@@ -552,6 +552,7 @@ from coconut.compiler.scoping import (
     LazyListCapturer,
     SuperFinder,
     HandlerDeclarationMover,
+    NonlocalToGlobal,
     type_comment_regex,
     where_target_prefix,
     case_names_start,
@@ -2712,8 +2713,11 @@ class Compiler(Grammar, CompilerSettings):
         return wrapped
 
     def wrap_exec_str(self, code):
-        """Wrap a string of the given compiled statements (which have already been through deferred_code_proc)."""
-        wrapped = self.wrap_str_of(self.reformat_post_deferred_code_proc(code))
+        """Wrap a string of the given compiled statements (which have already been through deferred_code_proc), which are those of
+        a copyclosure function. (Its nonlocal statements are only changed in the string, since a where
+        statement that the function is in might still rename the variables around it.)"""
+        run_code = NonlocalToGlobal(self).change_declarations(code) if "nonlocal" in code else code
+        wrapped = self.wrap_str_of(self.reformat_post_deferred_code_proc(self.handler_declarations_proc(run_code)))
         self.exec_str_code[wrapped[len(strwrapper):-len(unwrapper)]] = code
         return wrapped
 
@@ -10817,15 +10821,15 @@ if TYPE_CHECKING:
             and not (match.group(1) and self.is_shadowed_builtin(match.group(1)))
         )
 
-    def warn_in_place_method_pipe(self, original, loc, method, what_gets_none):
+    def warn_in_place_method_pipe(self, original, loc, method, result, **kwargs):
         """Warn about piping into a method that changes its object in place and returns None, like '.sort()', where
-        what_gets_none (e.g. 'the rest of the pipeline') gets that None."""
+        result says what comes of that (e.g. 'the rest of the pipeline is None')."""
         method_match = re.compile(r"\.[ \t]*" + method + r"[ \t]*\(").search(original, loc)
-        self.strict_err_or_warn(
-            "'.{method}()' {what} in place and returns None, so {what_gets_none} is None (use '{alternative}' to get a {adjective} copy instead)".format(
+        return self.strict_err_or_warn(
+            "'.{method}()' {what} in place and returns None, so {result} (use '{alternative}' to get a {adjective} copy instead)".format(
                 method=method,
                 what="sorts a list" if method == "sort" else "reverses a list",
-                what_gets_none=what_gets_none,
+                result=result,
                 alternative=in_place_method_alternatives[method],
                 adjective="sorted" if method == "sort" else "reversed",
             ),
@@ -10833,6 +10837,29 @@ if TYPE_CHECKING:
             method_match.start() if method_match else loc,
             noqa_able=True,
             endpoint=method_match.end() - 1 if method_match else None,
+            **kwargs  # no comma for py2
+        )
+
+    in_place_method_pipe_regex = lazy_compile_regex(r"[^\n]*\|\??>[ \t]*\.[ \t]*(" + "|".join(sorted(in_place_method_alternatives)) + r")[ \t]*\(")
+    in_place_method_call_regex = lazy_compile_regex(r"\)\.(" + "|".join(sorted(in_place_method_alternatives)) + r")\(")
+
+    def check_in_place_method_pipe_stmt(self, original, loc, stmt):
+        """Check for a statement at loc, with the given compiled code, that's just a pipeline from a new list into .sort() or
+        .reverse(), as in '[2, 1] |> .sort()', after which nothing can use the list. Returns an error to return if there is
+        one, otherwise None."""
+        if not (stmt.startswith("(") and self.in_place_method_pipe_regex.match(original, loc)):
+            return None
+        list_end = closing_bracket(stmt, 1, len(stmt))
+        call_match = None if list_end is None else self.in_place_method_call_regex.match(stmt, list_end)
+        if call_match is None or closing_bracket(stmt, call_match.end(), len(stmt)) != len(stmt) - 1 or not self.is_clearly_list(stmt[1:list_end]):
+            return None
+        method = call_match.group(1)
+        return self.warn_in_place_method_pipe(
+            original,
+            loc,
+            method,
+            "the new list that it " + ("sorts" if method == "sort" else "reverses") + " is thrown away",
+            raise_err_func=self.deferred_error,
         )
 
     def warn_pipe_into_chain(self, original, loc):
@@ -11167,9 +11194,9 @@ if TYPE_CHECKING:
                     and self.is_clearly_list(subexpr)
                 ):
                     if not outer:
-                        self.warn_in_place_method_pipe(original, loc, split_item[0][1], "the rest of the pipeline")
+                        self.warn_in_place_method_pipe(original, loc, split_item[0][1], "the rest of the pipeline is None")
                     elif value_used or value_used is None and re.search(r"(?:(?<![=!<>:+\-*/%@&|^~])=|(?<![\w.])return|[(\[{,])[ \t]*\Z", original[:loc]):
-                        self.warn_in_place_method_pipe(original, loc, split_item[0][1], "the pipeline's value")
+                        self.warn_in_place_method_pipe(original, loc, split_item[0][1], "the pipeline's value is None")
 
                 if name == "expr":
                     func, = split_item
@@ -11777,11 +11804,14 @@ if TYPE_CHECKING:
 
     def basic_stmt_handle(self, original, loc, tokens):
         """Process basic statements, checking for ones that are just an expression that does nothing, for those that don't await
-        what was likely meant to be awaited, and for in-place mutating method calls in --pure mode."""
+        what was likely meant to be awaited, for those that sort or reverse a new list in place, and for in-place mutating
+        method calls in --pure mode."""
         stmt = self.assign_stmt(original, loc, tokens[:-1:2], tokens[-1])
         err = self.check_expr_stmt(original, loc, stmt)
         if err is None:
             err = self.check_await_infix(original, loc)
+        if err is None and len(tokens) == 1:
+            err = self.check_in_place_method_pipe_stmt(original, loc, stmt)
         if err is not None:
             return err
         if self.pure:
@@ -12820,6 +12850,8 @@ def __new__({new_cls}, {match_func_paramdef}):
             matching=matching,
             arg_tuple=tuple_str_of(matcher.name_list),
         ))
+        if self.match_func_params_annotated():
+            new_def += "if not TYPE_CHECKING: _coconut.unannotate_match(__new__)\n"
         replace_def = self.match_data_replace_def(loc, matches, matcher.name_list)
         field_types = self.match_data_field_types(loc, matches, matcher.name_list)
         namedtuple_call = self.make_namedtuple_call(name, matcher.name_list, types=field_types)
@@ -15761,6 +15793,11 @@ __slots__ = (){slots_type}
         # (pickling and copying use the fields rather than __new__, which may not take them, unless the body customizes them)
         if not any(self.data_body_overrides(body_code, shared_code, method_name) for method_name in ("__reduce__", "__reduce_ex__", "__getnewargs__", "__getnewargs_ex__")):
             own_methods.append("__reduce__ = _coconut_data_reduce")
+        # (tuple doesn't have these, so any that the data type's other base classes define would otherwise be used, where object's
+        #  __reduce_ex__ goes through __reduce__)
+        for method_name, method_val in (("__reduce_ex__", "_coconut.object.__reduce_ex__"), ("__reversed__", "_coconut.data_reversed")) if has_bases else ():
+            if not self.data_body_overrides(body_code, shared_code, method_name):
+                own_methods.append(method_name + " = " + method_val)
         # (type checkers already see the methods that these replace as having the types that they have)
         if own_methods:
             all_extra_stmts += "if not TYPE_CHECKING:\n" + openindent + "\n".join(own_methods) + "\n" + closeindent
@@ -16201,6 +16238,9 @@ else:
             header = enclosing_header(original, header_start)
         return True
 
+    # a from __future__ import that's all on one line
+    future_import_regex = lazy_compile_regex(r"(from[ \t]+__future__[ \t]+import[ \t]+)(?:\([\w \t,]*\)|\w[\w \t,]*\w)")
+
     def import_handle(self, original, loc, tokens):
         """Universalizes imports."""
         if len(tokens) == 2:
@@ -16226,10 +16266,22 @@ else:
                 raise self.make_err(CoconutSyntaxError, "cannot lazy import from __future__", original, loc)
             # from __future__ import annotations turns annotations into strings (rather than lazily evaluating them),
             #  which the header only does itself when it's backporting lazy annotations (on 3.7 through 3.13)
-            if "annotations" in get_imported_names(imports)[0]:
+            future_names = get_imported_names(imports)[0]
+            if "annotations" in future_names:
                 self.explicit_future_annotations = True
                 if (self.no_wrap or self.target_info >= (3, 14)) and self.target_info >= (3, 7):
                     self.future_annotations = True
+                unnecessary = [name for name in future_names if name != "annotations"]
+                if unnecessary:
+                    match = self.future_import_regex.match(original, loc)
+                    self.strict_err_or_warn(
+                        "from __future__ import of " + " and ".join("'" + name + "'" for name in unnecessary) + " is unnecessary (Coconut does all of these automatically other than 'annotations')",
+                        original,
+                        loc,
+                        noqa_able=True,
+                        suggestion=(match.group(), match.group(1) + "annotations") if match else None,
+                        endpoint=match.end() if match else None,
+                    )
             else:
                 self.strict_err_or_warn("unnecessary from __future__ import (Coconut does these automatically)", original, loc, noqa_able=True)
             return ""
