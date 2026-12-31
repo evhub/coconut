@@ -472,6 +472,11 @@ class CoconutLanguageServer(object):
                 new[key] = self.default_settings[key]
                 if key not in self.default_explicit_settings:
                     explicit.discard(key)
+        # (what error messages say to do about them)
+        new.pop("how_to_turn_off", None)
+        set_in_editor = [key for key in ("strict", "pure") if new[key] and not self.default_settings[key]]
+        if set_in_editor:
+            new["how_to_turn_off"] = {key: "turn off '" + key + "' in your editor's settings" for key in set_in_editor}
         if "compileTimeout" in flat:
             try:
                 self.compiler.timeout = float(flat["compileTimeout"])

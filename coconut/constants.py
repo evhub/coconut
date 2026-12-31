@@ -504,6 +504,28 @@ pipe_into_call_builtin_min_args = {
     "zip": 1,
     "range": 1,
 }
+# (the same for the methods of a string literal, as in xs |> ", ".join(), where a single argument is what's missing, and
+#  which never return functions)
+pipe_into_call_str_methods = (
+    "join",
+    "format",
+    "startswith",
+    "endswith",
+    "find",
+    "index",
+    "rfind",
+    "rindex",
+    "count",
+    "partition",
+    "rpartition",
+    "removeprefix",
+    "removesuffix",
+    "center",
+    "ljust",
+    "rjust",
+    "zfill",
+    "translate",
+)
 justify_len = 79  # ideal line length
 
 taberrfmt = 2  # spaces to indent exceptions

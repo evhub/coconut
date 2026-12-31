@@ -2638,6 +2638,18 @@ def early_super_test() -> bool:
     only: Any = Only
     assert only.first_label == "only base" == only.label()
 
+    # the defaults of functions in a method
+    class Defaults(HasLabel):
+        def label(self) = "defaults"
+        def labels(self):
+            def plain(x=super().label()) = x
+            copyclosure def copied(x=super().label()) = x
+            copyclosure match def matched(str(x)=super().label()) = x
+            copyclosure case def cased:
+                case(x=super().label()) = x
+            return plain(), copied(), matched(), cased()
+    assert Defaults().labels() == ("base",) * 4
+
     # both of these are called Same, but only the second one still is when the first one's method runs
     same_base: Any = HasLabel
     for which_same in ("first ", "second "):

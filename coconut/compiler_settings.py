@@ -95,12 +95,15 @@ class CompilerSettings(pickleable_obj):
         self.setup(*args, **kwargs)
 
     # changes here should be reflected in __reduce__, get_cli_args, and in the stub for coconut.api.setup
-    def setup(self, target=None, strict=False, minify=False, line_numbers=True, keep_lines=False, no_tco=False, no_wrap=False, pure=False, use_mypy_types=False, infer_variance=None):
+    def setup(self, target=None, strict=False, minify=False, line_numbers=True, keep_lines=False, no_tco=False, no_wrap=False, pure=False, use_mypy_types=False, infer_variance=None, how_to_turn_off=None):
         """Initializes parsing parameters.
 
         use_mypy_types (--use-mypy-types, implied by --mypy) compiles types in a form that MyPy can check
         (e.g. the TypeVars that type parameters compile to below Python 3.12 don't infer their variance,
-        since MyPy doesn't support infer_variance). infer_variance=False is its deprecated spelling."""
+        since MyPy doesn't support infer_variance). infer_variance=False is its deprecated spelling.
+
+        how_to_turn_off is only for Coconut's own use, and only for error messages: for each of "strict" and "pure"
+        that was turned on by something other than its flag, what to do to turn it off."""
         if target is None:
             target = ""
         else:
@@ -134,10 +137,15 @@ class CompilerSettings(pickleable_obj):
             logger.warn("coconut.api.setup(infer_variance=...) is deprecated; use use_mypy_types=... instead")
             use_mypy_types = use_mypy_types or not infer_variance
         self.use_mypy_types = use_mypy_types
+        self.how_to_turn_off = how_to_turn_off or {}
+
+    def turn_off(self, setting):
+        """What to do to turn off the given setting ("strict" or "pure"), for error messages."""
+        return self.how_to_turn_off.get(setting, "remove --" + setting)
 
     def __reduce__(self):
         """Get pickling information."""
-        return (self.__class__, (self.target, self.strict, self.minify, self.line_numbers, self.keep_lines, self.no_tco, self.no_wrap, self.pure, self.use_mypy_types))
+        return (self.__class__, (self.target, self.strict, self.minify, self.line_numbers, self.keep_lines, self.no_tco, self.no_wrap, self.pure, self.use_mypy_types, None, self.how_to_turn_off))
 
     def get_cli_args(self):
         """Get the Coconut CLI args that can be used to set up an equivalent compiler."""
@@ -162,7 +170,8 @@ class CompilerSettings(pickleable_obj):
 
     def genhash(self, code, package_level=-1):
         """Generate a hash from code."""
-        reduce_args = self.__reduce__()[1]
+        # (leaving out infer_variance and how_to_turn_off, which don't change what anything compiles to)
+        reduce_args = self.__reduce__()[1][:-2]
         logger.log(
             "Hash args:", {
                 "VERSION": VERSION,

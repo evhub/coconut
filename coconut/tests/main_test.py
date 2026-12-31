@@ -6621,6 +6621,13 @@ for i in range(20):
             ["coconut", "-c", "import inspect\n('__file__' in globals(), inspect.getmodule(compile('1', 'x', 'exec'))) |> print"],
             assert_output="(False, None)",
         )
+        # (what's used without being defined is reported, since, unlike in the interpreter, nothing after the code can define it)
+        undefined_code = "def f(x) = x + undefined_name\nprint(reload is not None)"
+        for args, stdin in ((["-c", undefined_code], None), ([], undefined_code.encode("utf-8"))):
+            stdout, stderr, _ = call_output(["coconut"] + args, stdin=stdin)
+            assert "found undefined name 'undefined_name'" in "".join(stderr), stderr
+            assert "'reload'" not in "".join(stderr), stderr
+            assert "True" in "".join(stdout), stdout
 
     def test_code_path_order(self):
         # as in Python, the current directory comes first when running code that isn't in a file, but not when running a script
@@ -7936,6 +7943,15 @@ print('{"generalDiagnostics": ["no threads"]}')
                         write(src_dir, "watch_test_pkg/middle.coco", "def g(x: int) = b''\nh = 1\n")
                         output = get_output(1)
                         assert output == ([], ["2 other files (3 errors, none new)."]), (output, watch.read_log())
+                        # when all of a saved file's errors are gone, that's shown, once
+                        write(src_dir, "watch_test_pkg/unrelated.coco", "z: str = ''\n")
+                        errors, checked = get_output(1)
+                        assert errors == [] and len(checked) == 1 and checked[0].endswith("unrelated.py (no errors)."), (checked, watch.read_log())
+                        write(src_dir, "watch_test_pkg/unrelated.coco", "z: str = 'a'\n")
+                        watch.wait_for("a saved file to compile", lambda: "Compiled to" in watch.read_log()[seen[0]:])
+                        write(src_dir, "watch_test_pkg/unrelated.coco", "z: str = 1\n")
+                        watch.wait_for("a saved file's errors", lambda: "unrelated.coco:1: error:" in watch.read_log()[seen[0]:])
+                        assert "Checked" not in watch.read_log()[seen[0]:], watch.read_log()
 
                         watch.stop(retcode=1)
             finally:
@@ -11065,13 +11081,17 @@ if __name__ == "__main__":
             impure_file = os.path.join(src_dir, "impure.coco")
             with univ_open(impure_file, "w") as impure:
                 impure.write("x = 1\nx = 2\n")
-            call_coconut(
-                [impure_file, "--no-write"],
-                assert_output="disallowed reassignment",
-                assert_output_only_at_end=False,
-                check_errors=False,
-                expect_retcode=1,
-            )
+            # (what an error says to do about it depends on what turned it on)
+            in_config = "remove '{key}' from [tool.coconut] in pyproject.toml to ".format
+            for flags, pure_msg in (([], in_config(key="pure")), (["--pure"], "remove --pure to ")):
+                for expected in ("disallowed reassignment", "(" + pure_msg + "dismiss; " + in_config(key="strict") + "downgrade to a warning)"):
+                    call_coconut(
+                        [impure_file, "--no-write"] + flags,
+                        assert_output=expected,
+                        assert_output_only_at_end=False,
+                        check_errors=False,
+                        expect_retcode=1,
+                    )
             # line-length has to be a positive integer
             line_length_config = os.path.join(proj_dir, "line_length.toml")
             with univ_open(line_length_config, "w") as config_file:

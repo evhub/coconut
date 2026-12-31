@@ -711,6 +711,9 @@ duplicate data field 'x' (line 1)
         ("x = {1, 2: 3}", "a '{...}' literal can't mix 'key: value' items and plain items"),
         ("x = {**a,\n    3}", "a '{...}' literal can't mix 'key: value' items and plain items"),
         ("x = {*a, 3: 4}", "a '{...}' literal can't mix 'key: value' items and plain items"),
+        ("x = {\"a\": 1, *y}", "a dict can't have a '*' in it (to include all the items of another dict, use '**y')"),
+        ("f({**a, *g(y), \"b\": 2})", "a dict can't have a '*' in it (to include all the items of another dict, use '**...')"),
+        ("match {\"a\": 1, *y} = x", "use '**y' instead of '*y' for the rest of the items in a dict pattern"),
         ("for i in range(10) print(i)", "expected ':'"),
         ("class A(object) pass", "expected ':'"),
         ("with open(f) as g print(g)", "expected ':'"),
@@ -2982,6 +2985,9 @@ def test_other_language_errors() -> bool:
         ("match [x] in xs as ys:\n    pass", "the value after the 'in' of a 'match <pattern> in <value>' can't be given a name with 'as' (put the 'as' in the pattern, as in 'match (<pattern> as <name>) in <value>:') (line 1)", None),
         ("if x matches [a, b] in xs:\n    pass", "expected just a pattern after 'matches', without an 'in' (use '<value> matches <pattern>', or a 'match <pattern> in <value>:' block) (line 1)", None),
         ("x matches a in xs", "expected just a pattern after 'matches', without an 'in' (use '<value> matches <pattern>', or a 'match <pattern> in <value>:' block) (line 1)", None),
+        ("z = (x matches [a] in y)", "expected just a pattern after 'matches', without an 'in' (use '<value> matches <pattern>', or a 'match <pattern> in <value>:' block) (line 1)", None),
+        ("if (x matches a in y):\n    pass", "expected just a pattern after 'matches', without an 'in' (use '<value> matches <pattern>', or a 'match <pattern> in <value>:' block) (line 1)", None),
+        ("f(1, x matches [a] in y, 2)", "expected just a pattern after 'matches', without an 'in' (use '<value> matches <pattern>', or a 'match <pattern> in <value>:' block) (line 1)", None),
         ("a.b$ = 1", "can't assign to 'a.b$' (a '$' after a name is for partial application, as in 'a.b$(x)', or indexing an iterator, as in 'a.b$[0]') (line 1)", None),
         ("match (-> x) in y:\n    pass", "expected a function before the '->' of a view pattern (as in '(f) -> x') (line 1)", None),
         ("match y:\n    case -> x: pass", "expected a function before the '->' of a view pattern (as in '(f) -> x') (line 2)", None),
@@ -2989,11 +2995,25 @@ def test_other_language_errors() -> bool:
         ("match x:\n    case (|):\n        pass", "an operator function can't be a pattern (to check for equality with it, use '==(|)') (line 2)", None),
         ("match x:\n    case [a, (+)]:\n        pass", "an operator function can't be a pattern (to check for equality with it, use '==(+)') (line 2)", None),
         ("match x:\n    case A(_) as B(y):\n        pass", "expected just a name after the 'as' in a pattern (to match two patterns against the same value, use 'and', as in '<pattern> and <pattern>') (line 2)", None),
+        #  (including on the left-hand side of an assignment, where it's not another language's cast)
+        ("data A(1) as B(2) = 1", "expected just a name after the 'as' in a pattern (to match two patterns against the same value, use 'and', as in '<pattern> and <pattern>') (line 1)", None),
+        ("match A(_) as B(v) = x", "expected just a name after the 'as' in a pattern (to match two patterns against the same value, use 'and', as in '<pattern> and <pattern>') (line 1)", None),
+        ("A(_) as B(v) = x", "expected just a name after the 'as' in a pattern (to match two patterns against the same value, use 'and', as in '<pattern> and <pattern>') (line 1)", None),
+        ("match [A(_) as B(v), _] = x", "expected just a name after the 'as' in a pattern (to match two patterns against the same value, use 'and', as in '<pattern> and <pattern>') (line 1)", None),
+        ("match A(_) as B(v) in x:\n    pass", "expected just a name after the 'as' in a pattern (to match two patterns against the same value, use 'and', as in '<pattern> and <pattern>') (line 1)", None),
+        ("data A(1) = x as Foo", "'as' can't say what type something is (use 'typing.cast(Foo, x)' instead) (line 1)", None),
         ("case def f:\n    case(A(_) as [x, y]) = x", "expected just a name after the 'as' in a pattern (to match two patterns against the same value, use 'and', as in '<pattern> and <pattern>') (line 2)", None),
         ("match x:\n    case A(_) as y.z:\n        pass", "expected just a name after the 'as' in a pattern, without a '.' (line 2)", None),
         ("match x:\n    case ==table ?? '':\n        pass", "the value of a '==' pattern needs parentheses around it if it has a '??' in it (as in '==(table ?? ...)') (line 2)", None),
+        ("match x:\n    case ==a.b[1] ?? c:\n        pass", "the value of a '==' pattern needs parentheses around it if it has a '??' in it (as in '==(a.b[1] ?? ...)') (line 2)", None),
+        ("match ==a.b(1) ?? c in x:\n    pass", "the value of a '==' pattern needs parentheses around it if it has a '??' in it (as in '==(a.b(1) ?? ...)') (line 1)", None),
+        ("match ==a % 2 = x", "the value of a '==' pattern needs parentheses around it if it has a '%' in it (as in '==(a % ...)') (line 1)", None),
         ("case def f:\n    type(t: int, (a, b): (str; str)) -> int\n    case(t, (a, b)) = t", "the parameters of a type signature in a 'case def' have to be names, not patterns (as in 'type(pair: (int; str)) -> int', which can go with a 'case((a, b)) = ...') (line 2)", None),
         ("case def f:\n    type(P(a): P) -> int\n    case(P(a)) = a", "the parameters of a type signature in a 'case def' have to be names, not patterns (as in 'type(pair: (int; str)) -> int', which can go with a 'case((a, b)) = ...') (line 2)", None),
+        # (a 'case def' signature outside of one)
+        ("type(x: int) -> str\ndef f(x) = str(x)", "a 'type(...) -> <type>' signature can only be in a 'case def' (any other function's types go in its definition, as in 'def f(x: int) -> str') (line 1)", None),
+        ("class A:\n    type[T](self, x: T) -> T\n    def f(self, x) = x", "a 'type(...) -> <type>' signature can only be in a 'case def' (any other function's types go in its definition, as in 'def f(x: int) -> str') (line 2)", None),
+        ("type (*args: int) -> str", "a 'type(...) -> <type>' signature can only be in a 'case def' (any other function's types go in its definition, as in 'def f(x: int) -> str') (line 1)", None),
         ("def f(x) =\n    match with x as P(y):\n        y", "an assignment function has to end with an expression for it to return, not a 'match with' block (use 'def f(...):' with 'return') (line 2)", None),
         ("def f(x) =\n    async match with x as P(y):\n        y", "an assignment function has to end with an expression for it to return, not a 'match with' block (use 'def f(...):' with 'return') (line 2)", None),
         ("def f(x) =\n    match for P(y) in x:\n        y", "an assignment function has to end with an expression for it to return, not a 'match for' block (use 'def f(...):' with 'return') (line 2)", None),
@@ -3834,6 +3854,13 @@ line 6''')
         assert parse("operator = data = 1\n" + op_code, "block") == "operator = data = 1\n" + op_result, op_code
     assert parse("from os import operator \\\n    , path\nprint(operator, path)\n", "block").startswith("from os import operator\nfrom os import path\n")
     assert parse("from os import path, \\\n    operator\noperator <\\>\ndef x <\\> y = x\n", "block").startswith("from os import path\nfrom os import operator\ndef _coconut_op_")
+    # (as in Python, a blank line or comment after a backslash ends the statement)
+    assert parse("from os import operator \\\n\n", "block") == "from os import operator\n"
+    assert parse("def f(x):\n    x += 1 \\\n\n    return x \\\n    # done\n\ny = f(1) \\\n\n\nprint(y)\n", "block") == (
+        "def f(x):\n    x += 1\n    return x  # done\n\n\ny = f(1)\n\nprint(y)\n"
+    )
+    assert parse("x = (1, \\\n\n    2)\n", "block") == "x = (1, 2)\n"
+    assert_raises(=> parse("x = 1 \\\n", "block"), CoconutSyntaxError, err_has="illegal final backslash continuation")
     assert "Deprecated Coconut built-in 'prepattern' disabled by --strict compilation" not in parse_with_state("\n", mode="file")
     assert "Deprecated Coconut built-in 'datamaker' disabled by --strict compilation" not in parse_with_state("\n", mode="file")
     assert "Deprecated Coconut built-in 'of' disabled by --strict compilation" not in parse_with_state("\n", mode="file")
@@ -6017,6 +6044,34 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "a[(*b,)]" in parse("a[*b]")
     assert "@" not in parse("async def f(x): yield x")
 
+    # Python 2's super() works in lambdas that are methods, whatever kinds of parameters they have
+    setup(line_numbers=False)
+    lambda_supers = parse("""class A:
+    def f(self, *args, **kwargs) = (args, kwargs)
+    @classmethod
+    def g(cls, *args) = (cls, args)
+class B(A):
+    plain = lambda self: super().f()
+    params = lambda self, x, /, *xs, y=1, z: super().f(x, *xs, y, z=z)
+    prop = property(lambda self, *xs, y=3: super().f(y))
+    clsm = classmethod((cls, *xs, y=3) => super().g(*xs, y))
+class C(B):
+    params = lambda self, *xs, y=5: super().params(*xs, y=y, z=0)
+""", "exec")
+    for old_code, new_code in (
+        ("py_super if _coconut_sys.version_info >= (3,) else _coconut_super", "_coconut_super"),
+        ("get_cell() if _coconut_sys.version_info >= (3,) else _coconut_super", "_coconut_super"),
+        ("if _coconut_has_param_kinds:", "if False:"),
+    ):
+        assert old_code in lambda_supers, old_code
+        lambda_supers = lambda_supers.replace(old_code, new_code)
+    lambda_super_vars: dict = {"__name__": "lambda_supers"}
+    exec(lambda_supers, lambda_super_vars)
+    lambda_super = lambda_super_vars["C"]()
+    assert lambda_super.plain() == ((), {})
+    assert lambda_super.params(1, 2) == ((1, 2, 5), {"z": 0})
+    assert lambda_super.prop == ((3,), {})
+    assert lambda_super.clsm(1) == (lambda_super_vars["C"], (1, 3))
     # super() in list, set, and dict comprehensions gets the arguments that it has there from Python 3.12 on, except where it doesn't
     #  work on any version of Python (see also early_super_test)
     for super_target in ("", "2.7", "3", "3.8", "3.11"):
@@ -11047,7 +11102,25 @@ def f[T](x):
         "x = 1\nprint() <| x",
     ):
         assert len(pipe_into_call_warnings(piping)) == 1, piping
+    # (and methods of string literals without the argument that they need)
+    assert pipe_into_call_warnings("xs = ['a']\ns = xs |> ', '.join()") == [
+        "piping into '', '.join()' calls what '', '.join()' returns with what's piped in, not '', '.join' itself, which raises a TypeError; to pipe into '', '.join', leave off the parentheses ('', '.join') (add '# NOQA' to suppress)",
+    ]
+    with collect_warnings() as collected:
+        parse("xs = ['a']\ns = xs |> map$(str) |> '('.join() |> '('.join()\nf = str ..> 'x'.join()\nt = ', '.join() <| xs\nb = xs |> b'(,'.join() |> print")
+    assert [(warn.suggestion, str(warn).split("\n")[-1].count(" ")) for warn in collected] == [
+        (("'('.join()", "'('.join"), 25),
+        (("'('.join()", "'('.join"), 39),
+        (("'x'.join()", "'x'.join"), 14),
+        (("', '.join()", "', '.join"), 6),
+        (("b'(,'.join()", "b'(,'.join"), 12),
+    ], [(warn.suggestion, str(warn)) for warn in collected]
     for not_piping in (
+        "xs = ['a']\ns = xs |> ', '.join",
+        "xs = ['a']\ns = xs |> ', '.join(xs).join",
+        "xs = ['a']\ns = xs |> ', '.join()  # NOQA",
+        "s = ', '.upper() |> str",
+        "s = '{}'.format() |> str",
         "xs = [1]\nys = xs |> map$(str)",
         "xs = [1]\nys = xs |> list",
         "xs = [1]\nys = xs |> zip(xs)",
@@ -11091,6 +11164,7 @@ def f[T](x):
     for not_composing in (
         "f = map$(str) ..> list",
         "f = list .. map$(str)",
+        "f = ''.join .. map$(str)",
         "f = list ..> map(str, [1]) |> len",
         "map = lambda f: f\nf = map(str) ..> list",
         "f = map(str) ..> list  # NOQA",
@@ -12951,7 +13025,12 @@ def test_wrong_super_warnings() -> bool:
     lambda_msg = "'super()' in a lambda uses the lambda's own first argument (here 'x') rather than 'self' (give it its arguments, as in 'super(B, self)') (add '# NOQA' to suppress)"
     no_params_msg = "'super()' always fails in a {kind} without any positional parameters, since it uses the {kind}'s own first argument rather than 'self' (give it its arguments, as in 'super(B, self)')"
     generator_msg = "'super()' always fails in a generator expression, since it only knows what the object is directly in a method (use a list comprehension, or give it its arguments, as in 'super(B, self)')"
+    in_class_msg = "'super()' always fails outside of a method, such as directly in the body of a class or in the default of a field (give it its arguments, as in 'super(B, self)')"
     for method, expected in (
+        ("def g(self):\n        data C(y=super().f(1))\n        return C()", in_class_msg),
+        ("def g(self):\n        data C(x, y: int = super().f(1), *z) from A\n        return C(1)", in_class_msg),
+        ("def g(self):\n        class C:\n            y = super().f(1)\n        return C()", in_class_msg),
+        ("def g(self):\n        class C:\n            def h(self, y=super().f(1)) = y\n        return C()", in_class_msg),
         ("def g(self, xs) = xs |> map$(x => super().f(x)) |> list", lambda_msg),
         ("def g(self, xs) = [(x => super().f(y=[x])) for _ in xs]", lambda_msg),
         ("def g(self, xs) = (| (x => [super().f(x)]) |)", lambda_msg),
@@ -12988,8 +13067,37 @@ def test_wrong_super_warnings() -> bool:
                     parse(code.replace(old, new) + "\n", "file")
                     parse("\n".join(line + "  # NOQA" for line in code.split("\n")) + "\n", "file")
                 assert not fixed_collected, (code, target, strict, fixed_collected)
+    # with several in the same statement, each warning points at its own
+    for target in ("2.7", "3.14"):
+        setup(target=target)
+        for method, lines in (
+            ("def g(self, xs) = [\n        super().f(1),\n        *(xs |> map$(x => super().f(x))),\n        *(xs |> map$(y => super().f(y))),\n    ]", (5, 6)),
+            ("def g(self, xs) = [\n        super().f(1),\n        *(xs |> map$(x => super().f(x))),\n        *(xs |> map$(def (y) => super().f(y))),\n    ]", (5, 6)),
+            ("def g(self, xs):\n        return list((\n            super().f(1),\n            sum(super().f(x) for x in xs),\n            f'{(x => super().f(x + 1))(2)}',\n            super().f(2)))", (6, 7)),
+            ("def g(self, xs):\n        data C(\n            x,\n            y=super().f(1),\n            z=super().f(2),\n        )\n        return C(1)", (6, 7)),
+        ):
+            with collect_warnings() as collected:
+                parse("from a import A\nclass B(A):\n    " + method + "\n", "file")
+            assert sorted(warning.kwargs["ln"] for warning in collected) == list(lines), (method, target, collected)
+            for warning in collected:
+                assert "^~~~~~~/" in str(warning), (method, target, str(warning))
+    # it's never right outside of any methods either, but then there's nothing to suggest
+    for code in (
+        "class B(A):\n    x = super().f(1)",
+        "data B(x=super().f(1)) from A",
+    ):
+        with collect_warnings() as collected:
+            parse("from a import A\n" + code + "\n", "file")
+        assert len(collected) == 1, (code, collected)
+        assert "outside of a method" in collected[0].bare_message and collected[0].suggestion is None, (code, collected[0].bare_message)
     setup(target="sys", strict=True)
     for method in (
+        # the defaults of functions in a method are run in the method
+        "def g(self):\n        def h(x=super().f(1)) = x\n        return h",
+        "def g(self):\n        copyclosure def h(x=super().f(1)) = x\n        return h",
+        "def g(self) = (x=super().f(1)) => x",
+        "def g(self):\n        match data C(int(y)=super().f(1))\n        return C",
+        "def g(self):\n        data C(y):\n            def h(self) = super().f(1)\n        return C",
         # where the first parameter is, or could be, the object
         "g = property(def (self) => super().f(1))",
         "g = property(obj => super().f(1))",

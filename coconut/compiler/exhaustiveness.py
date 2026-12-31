@@ -592,13 +592,19 @@ class TreeBuilder(object):
         rows = expand_ors(rows, col)
         expr = exprs[col]
 
-        # the constructors used in that column, in order
-        keys = []
-        for row in rows:
-            if not is_any(row[col]):
-                for key in excluded_keys(row[col]) if row[col][0] == "not" else [constructor_key(row[col])]:
-                    if key not in keys:
-                        keys.append(key)
+        # the constructors used in that column, in order, with the indices of the rows for each of them and of those that could be
+        #  for any of them (so that not every row has to be gone through for every constructor)
+        keys = OrderedDict()
+        other_row_inds = []
+        for i, row in enumerate(rows):
+            if is_any(row[col]):
+                other_row_inds.append(i)
+            elif row[col][0] == "not":
+                other_row_inds.append(i)
+                for key in excluded_keys(row[col]):
+                    keys.setdefault(key, [])
+            else:
+                keys.setdefault(constructor_key(row[col]), []).append(i)
 
         # a tuple can be an instance of a class (data types are tuples), which each branch would then have to consider
         if len(set(key[0] for key in keys if key[0] != "literal")) > 1:
@@ -609,8 +615,8 @@ class TreeBuilder(object):
         partial_keys = []
         partial_bodies = []
         excluded_only_keys = []
-        for key in keys:
-            new_exprs, new_rows, field_defs = self.specialize(exprs, rows, col, key)
+        for key, row_inds in keys.items():
+            new_exprs, new_rows, field_defs = self.specialize(exprs, [rows[i] for i in sorted(row_inds + other_row_inds)], col, key)
             if any(all(is_any(cov) for cov in row) for row in new_rows):
                 handled_keys.append(key)
             elif not new_rows:

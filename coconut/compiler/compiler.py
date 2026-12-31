@@ -82,6 +82,7 @@ from coconut.constants import (
     closeindent,
     strwrapper,
     pipe_into_call_builtin_min_args,
+    pipe_into_call_str_methods,
     errwrapper,
     lnwrapper,
     unwrapper,
@@ -1204,22 +1205,24 @@ class Compiler(Grammar, CompilerSettings):
     #  turns off for comparing what different ways of writing the same calls compile to
     leave_out_calls = True
 
-    # while compiling input for the interpreter, the names that its earlier input defined, and whether it shows the value of
-    #  every statement, rather than just that of the last one (see interactive)
+    # while compiling input for the interpreter, the names that its earlier input defined, whether it shows the value of every
+    #  statement, rather than just that of the last one, and whether there might be more input after it (see interactive)
     interpreter_names = None
     interpreter_shows_all_values = False
+    interpreter_has_more_input = True
     # what the interpreter's earlier input defined (see remember_module_names)
     earlier_names = None
 
     @contextmanager
-    def interactive(self, names, shows_all_values=False):
+    def interactive(self, names, shows_all_values=False, has_more_input=True):
         """While in this, code is compiled as input for an interpreter that runs it with the given variables, so that it can get
-        the same warnings as a file, other than those about names being undefined or unused that aren't in one input alone."""
-        self.interpreter_names, self.interpreter_shows_all_values = names, shows_all_values
+        the same warnings as a file, other than those about names being unused, and (if has_more_input, since later input could
+        define them) undefined, that aren't in one input alone."""
+        self.interpreter_names, self.interpreter_shows_all_values, self.interpreter_has_more_input = names, shows_all_values, has_more_input
         try:
             yield
         finally:
-            self.interpreter_names, self.interpreter_shows_all_values = None, False
+            self.interpreter_names, self.interpreter_shows_all_values, self.interpreter_has_more_input = None, False, True
 
     def get_empty_scope(self, inner=False):
         """Get an empty scope for the parsing_context."""
@@ -2367,6 +2370,7 @@ class Compiler(Grammar, CompilerSettings):
     def style_err(self, message, original, loc, raise_err_func=None, first_in=None, **kwargs):
         """In strict mode, raise a CoconutStyleError (or, if given raise_err_func, get what to return from it), or, if they're
         being collected, collect it and return None, which means to carry on, as after a warning."""
+        kwargs.setdefault("extra", self.turn_off("strict") + " to dismiss")
         if not self.raises_style_errs:
             self.syntax_warning(message, original, loc, errtype=CoconutStyleError, first_in=first_in, **kwargs)
         elif raise_err_func is None:
@@ -2383,7 +2387,7 @@ class Compiler(Grammar, CompilerSettings):
     def strict_warn(self, *args, **kwargs):
         internal_assert("extra" not in kwargs, "cannot pass extra=... to strict_warn")
         if self.strict:
-            self.syntax_warning(*args, extra="remove --strict to dismiss", **kwargs)
+            self.syntax_warning(*args, extra=self.turn_off("strict") + " to dismiss", **kwargs)
 
     def syntax_warning(self, message, original, loc, errtype=CoconutSyntaxWarning, more_message=None, first_in=None, **kwargs):
         """Show a CoconutSyntaxWarning (or collect the CoconutStyleError; see style_err). Usage:
@@ -2465,8 +2469,8 @@ class Compiler(Grammar, CompilerSettings):
             msg += " (add '# NOQA' to suppress)"
         if self.strict:
             kwargs["extra"] = (
-                ("remove --pure to dismiss; " if pure_err else "")
-                + "remove --strict to downgrade to a warning"
+                (self.turn_off("pure") + " to dismiss; " if pure_err else "")
+                + self.turn_off("strict") + " to downgrade to a warning"
             )
             return self.style_err(msg, original, loc, raise_err_func=raise_err_func, **kwargs)
         else:
@@ -2492,7 +2496,7 @@ class Compiler(Grammar, CompilerSettings):
                 if self.has_noqa_comment(original, loc):
                     return
                 msg += " (add '# NOQA' to suppress)"
-            self.syntax_warning(msg, original, loc, extra="remove --pure to dismiss", **kwargs)
+            self.syntax_warning(msg, original, loc, extra=self.turn_off("pure") + " to dismiss", **kwargs)
 
     @contextmanager
     def complain_on_err(self):
@@ -4199,8 +4203,16 @@ class Compiler(Grammar, CompilerSettings):
                 suggestion=(old, new) if "\n" not in old and non_syntactic_newline not in original[loc:endpoint] else None,
             )
 
-    # a del statement with the given name in it
-    del_name_regex_template = r"(?:^|[\n;:" + openindent + closeindent + r"])[ \t]*del\b[^\n;]*(?<![\w.]){name}(?!\w)(?![ \t]*[.\[(])"
+    # what a del statement deletes
+    del_targets_regex = lazy_compile_regex(r"(?:^|[\n;:" + openindent + closeindent + r"])[ \t]*del\b([^\n;]*)")
+    del_name_regex = lazy_compile_regex(r"(?<![\w.])\w+\b(?![ \t]*[.\[(])", re.U)
+
+    def get_deleted_names(self, original):
+        """Get the names in the del statements in original."""
+        names = set()
+        for del_match in self.del_targets_regex.finditer(original) if "del" in original else ():
+            names.update(self.del_name_regex.findall(del_match.group(1)))
+        return names
 
     def run_final_checks(self, original, keep_state=False):
         """Run post-parsing checks to raise any necessary errors/warnings."""
@@ -4218,7 +4230,7 @@ class Compiler(Grammar, CompilerSettings):
             # (as with pyflakes, imports of names in __all__ are exports rather than unused, and so are imports
             #  of dunders like __version__ or __doc__, which are about the module itself)
             exported_names = self.get_all_names(original)
-            string_annotation_names = None
+            string_annotation_names = deleted_names = None
             in_init_file = self.is_init_file if self.filename is None else os.path.splitext(self.filename)[0] == "__init__"
             for name, info in self.name_info.items():
                 if info["imported"] and not info["referenced"] and name not in exported_names and not (name.startswith("__") and name.endswith("__")):
@@ -4231,7 +4243,9 @@ class Compiler(Grammar, CompilerSettings):
                     if name in string_annotation_names:
                         continue
                     # (and so are ones that are deleted, as in 'import zlib; del zlib' to check whether it can be imported)
-                    if "del" in original and compile_regex(self.del_name_regex_template.format(name=re.escape(name)), re.U).search(original):
+                    if deleted_names is None:
+                        deleted_names = self.get_deleted_names(original)
+                    if name in deleted_names:
                         continue
                     fallback_locs = info["stmt_assigned"] - self.get_import_name_locs(original, name)
                     # always pass an endpoint, since otherwise it'll be the end of the file, since we've finished parsing
@@ -4257,7 +4271,23 @@ class Compiler(Grammar, CompilerSettings):
         if not keep_state or self.interpreter_names is not None:
             found_calls = defaultdict(int)
             for name, call, loc, composed in self.pipe_into_calls:
-                if not self.is_shadowed_builtin(name):
+                if strwrapper in name:
+                    # (likewise for a method of a string literal)
+                    call_loc = loc - 1
+                    for _ in range(found_calls[name, loc] + 1):
+                        call_loc = original.find(call, call_loc + 1)
+                        if call_loc < 0:
+                            break
+                    found_calls[name, loc] += 1
+                    self.warn_pipe_into_call(
+                        original,
+                        call_loc if call_loc >= 0 else loc,
+                        self.reformat(name, ignore_errors=True),
+                        self.reformat(call, ignore_errors=True),
+                        composed,
+                        endpoint=call_loc + len(call) if call_loc >= 0 else False,
+                    )
+                elif not self.is_shadowed_builtin(name):
                     # (the pipes in a pipeline, and the functions in a composition, are checked in order,
                     #  so this is the found_calls[name, loc]-th one)
                     call_loc, call_endpoint, call_source = self.find_pipe_into_call(original, loc, name, found_calls[name, loc])
@@ -5730,7 +5760,9 @@ class Compiler(Grammar, CompilerSettings):
                 last_split = split_comment(new[-1])
             last_line, last_comment = last_split if new else (None, None)
 
-            if not line or line.lstrip().startswith("#"):  # blank line or comment
+            is_continued = last_line is not None and last_line.endswith("\\")
+            # (outside of parens, a blank line or comment after a backslash ends the statement that the backslash continues)
+            if (not line or line.lstrip().startswith("#")) and (opens or not is_continued):  # blank line or comment
                 if opens:  # inside parens
                     skips = addskip(skips, self.adjust(ln))
                     self.removed_comments[continued_lines[0][0] if continued_lines else self.adjust(ln)] += [
@@ -5740,7 +5772,9 @@ class Compiler(Grammar, CompilerSettings):
                     new.append(line)
                     last_split = None
                     continued_lines = []
-            elif last_line is not None and last_line.endswith("\\"):  # backslash line continuation
+            elif is_continued:  # backslash line continuation
+                if self.adjust(ln) > self.num_lines:
+                    raise self.make_err(CoconutSyntaxError, "illegal final backslash continuation", new[-1], len(last_line) - 1, self.adjust(ln - 1))
                 self.strict_err("found backslash continuation (use parenthetical continuation instead)", new[-1], len(last_line) - 1, self.adjust(ln - 1), endpoint=len(last_line))
                 skips = addskip(skips, self.adjust(ln))
                 line_base, line_comment = split_comment(line)
@@ -9030,15 +9064,18 @@ if TYPE_CHECKING:
             self.wrong_super_err_or_warn(*wrong_super)
         return inputstring
 
-    def wrong_super_err_or_warn(self, ln_marker, cls_name, method_param, kind, param):
+    def wrong_super_err_or_warn(self, ln, find_in_source, cls_name, method_param, kind, param):
         """Warn about a super() that can't work, given what SuperFinder.wrong_supers has for it."""
-        ln_match = None if ln_marker is None else self.ln_number_regex.match(ln_marker)
-        ln = None if ln_match is None else self.adjust(int(ln_match.group(1)))
+        if ln is not None:
+            ln = self.adjust(ln)
         # (interpreter input and the like might not have any lines)
         if ln is None or not 1 <= ln <= len(self.original_lines):
             return
-        fix = "'super(" + cls_name + ", " + (method_param or "<object>") + ")'"
-        if kind == "generator":
+        fix = "'super(" + (cls_name or "<class>") + ", " + (method_param or "<object>") + ")'"
+        if kind == "class":
+            msg = "'super()' always fails outside of a method, such as directly in the body of a class or in the default of a field"
+            msg += " (give it its arguments, as in " + fix + ")" if cls_name else " (use the name of the class that it's for instead)"
+        elif kind == "generator":
             msg = "'super()' always fails in a generator expression, since it only knows what the object is directly in a method (use a list comprehension, or give it its arguments, as in " + fix + ")"
         else:
             instead_of = " rather than " + ("'" + method_param + "'" if method_param else "the method's")
@@ -9047,7 +9084,7 @@ if TYPE_CHECKING:
             else:
                 msg = "'super()' in a " + kind + " uses the " + kind + "'s own first argument (here '" + param + "')" + instead_of
             msg += " (give it its arguments, as in " + fix + ")"
-        self.strict_err_or_warn_on_ln(msg, ln, "super()", "super(" + cls_name + ", " + method_param + ")" if method_param else None)
+        self.strict_err_or_warn_on_ln(msg, ln, "super()", "super(" + cls_name + ", " + method_param + ")" if method_param else None, find_text=find_in_source)
 
     declaration_stmt_regex = lazy_compile_regex(r"\b(?:global|nonlocal)[ \t]")
     except_regex = lazy_compile_regex(r"\bexcept\b")
@@ -9309,9 +9346,10 @@ if TYPE_CHECKING:
             return int(ln_match.group(1)) if ln_match else None
         return extract_line_num_from_comment(line)
 
-    def python_err_source_loc(self, ln, text="", code_lines=None):
-        """Get (original source, start, end, line number) of text in source line ln, if text is there just once,
-        or else of the whole line (also looking for text in the lines after ln that don't have compiled lines of their own,
+    def python_err_source_loc(self, ln, text="", code_lines=None, find_text=None):
+        """Get (original source, start, end, line number) of text in source line ln, if text is there just once (or if
+        find_text is given, and gets where the right one of them is in the code that it's called with), or else of the whole
+        line (also looking for text in the lines after ln that don't have compiled lines of their own,
         like the rest of a statement in brackets, if code_lines, the lines of the compiled code, are given (which are only ever
         left out while the source is being compiled), and then in the rest of the statement that ln is part of, if it spans
         several lines)."""
@@ -9329,8 +9367,12 @@ if TYPE_CHECKING:
             )
         for first_ln, last_ln in line_ranges:
             source_lines = "\n".join(self.original_lines[first_ln - 1:last_ln])
+            text_ind = None
             if text and source_lines.count(text) == 1:
                 text_ind = source_lines.index(text)
+            elif find_text is not None:
+                text_ind = find_text(source_lines)
+            if text_ind is not None:
                 loc = sum(len(line) + 1 for line in self.original_lines[:first_ln - 1]) + text_ind
                 endpoint = loc + len(text)
                 ln = first_ln + source_lines.count("\n", 0, text_ind)
@@ -9438,10 +9480,10 @@ if TYPE_CHECKING:
                 break
         self.strict_err_or_warn_on_ln(message, ln, text, fixed_text, code_lines)
 
-    def strict_err_or_warn_on_ln(self, message, ln, text="", fixed_text=None, code_lines=None):
+    def strict_err_or_warn_on_ln(self, message, ln, text="", fixed_text=None, code_lines=None, find_text=None):
         """Like strict_err_or_warn, but for once everything has been parsed, about the given text, which fixed_text would fix, in
         source line ln or in the rest of its statement (see python_err_source_loc)."""
-        original, loc, endpoint, text_ln = self.python_err_source_loc(ln, text, code_lines)
+        original, loc, endpoint, text_ln = self.python_err_source_loc(ln, text, code_lines, find_text)
         # (warnings with a NOQA comment on the line they're about, or on the first line of its statement, are left out too)
         if self.noqa_regex.search(self.original_lines[ln - 1]) or self.noqa_regex.search(self.original_lines[text_ln - 1]):
             return
@@ -9449,7 +9491,7 @@ if TYPE_CHECKING:
         suggestion = (text, fixed_text) if fixed_text is not None and original[loc:endpoint] == text else None
         kwargs = dict(ln=text_ln, reformat=False, endpoint=endpoint, suggestion=suggestion)
         if self.strict:
-            self.style_err(message, original, loc, extra="remove --strict to downgrade to a warning", **kwargs)
+            self.style_err(message, original, loc, extra=self.turn_off("strict") + " to downgrade to a warning", **kwargs)
         else:
             self.syntax_warning(message, original, loc, **kwargs)
 
@@ -9783,11 +9825,19 @@ if TYPE_CHECKING:
             keeps_meaning=True,
         )
 
+    # (strings are placeholders while parsing)
+    str_method_call_regex = lazy_compile_regex(r"([bBfFrRuU]{0,2}" + strwrapper + r"\d+" + unwrapper + r"\.(\w+))\(\)\Z")
+
     def check_pipe_into_call(self, loc, func, composed=False):
         """Note a pipe into a call of a built-in with too few arguments, like xs |> map(f) (where xs |> map$(f) is meant),
-        which calls what the built-in returns rather than the built-in, to warn about once the whole file has been parsed
-        (unless the built-in's name is assigned or imported somewhere in it); likewise for compositions of such calls,
-        like map(f) ..> list, if composed."""
+        or of a method of a string literal without its argument, like xs |> ", ".join(), which calls what the built-in returns
+        rather than the built-in, to warn about once the whole file has been parsed (unless the built-in's name is assigned or
+        imported somewhere in it); likewise for compositions of such calls, like map(f) ..> list, if composed."""
+        str_method_match = self.str_method_call_regex.match(func)
+        if str_method_match:
+            if str_method_match.group(2) in pipe_into_call_str_methods:
+                self.pipe_into_calls.append((str_method_match.group(1), func, loc, composed))
+            return
         name = func.split("(", 1)[0]
         min_args = pipe_into_call_builtin_min_args.get(name)
         if min_args is None or not func.endswith(")"):
@@ -9904,23 +9954,23 @@ if TYPE_CHECKING:
         return None, None, None
 
     def warn_pipe_into_call(self, original, loc, name, call, composed=False, endpoint=False):
-        """Warn about a pipe into a call of a built-in with too few arguments, like xs |> map(f),
+        """Warn about a pipe into a call of a built-in or string method with too few arguments, like xs |> map(f),
         or, if composed, a composition of one, like map(f) ..> list."""
+        # (the name can be a method of a string literal, which can have anything in it)
+        args = call[len(name):].split("(", 1)[1][:-1]
         # (fixed by replacing the call as it's written, or, if it spans several lines, by adding the '$')
-        if not call.split("(", 1)[1][:-1].strip():
-            suggestion = (call, name)
-        elif "\n" in call:
-            suggestion = (name + "(", name + "$(")
-        else:
-            suggestion = (call, name + "$" + call[len(name):])
-        # (on one line, for calls that span several)
-        # (a function rather than r"\1\2" as the replacement, since Python 2 can't fill in a group that didn't match)
-        call = re.sub(r"([(\[{]) | ([)\]}])", lambda match: match.group(1) or match.group(2), re.sub(r"\s*\n\s*", " ", call))
-        args = call.split("(", 1)[1][:-1]
         if not args.strip():
+            # (a call of a method of a string literal that isn't found isn't as it's written)
+            suggestion = (call, name) if endpoint is not False or plain_name_regex.match(name) else None
+            name = name.replace("\n", "\\n")
+            call = name + "()"
             fix = "leave off the parentheses ('" + name + "')"
         else:
-            fix = "use partial application ('" + name + "$(" + args + ")')"
+            suggestion = (name + "(", name + "$(") if "\n" in call else (call, name + "$" + call[len(name):])
+            # (on one line, for calls that span several)
+            # (a function rather than r"\1\2" as the replacement, since Python 2 can't fill in a group that didn't match)
+            call = re.sub(r"([(\[{]) | ([)\]}])", lambda match: match.group(1) or match.group(2), re.sub(r"\s*\n\s*", " ", call))
+            fix = "use partial application ('" + name + "$(" + call.split("(", 1)[1][:-1] + ")')"
         if composed:
             msg = "composing '{call}' composes what '{call}' returns, not '{name}' itself, which raises a TypeError; to compose '{name}', {fix}"
         else:
@@ -17779,19 +17829,26 @@ if TYPE_CHECKING:
             ])) for i, case_clauses in clauses.items()
         )
         code_names = dict((i, self.get_code_names(guard_code[i] + (case_code[i] or "")) | pattern_names[i] | used_names[i]) for i in clauses)
+        # {name: how many of the cases use it}
+        name_counts = defaultdict(int)
+        for names in code_names.values():
+            for name in names:
+                name_counts[name] += 1
         clause_code = {}
         outer_names = {}
         bound_names = set(all_sig_checks[0][0]) if all_sig_checks[0] is not None else set()
         first_lines = OrderedDict()
         for i, case_clauses in clauses.items():
-            other_names = set(all_params).union(*[names for other_i, names in code_names.items() if other_i != i])
-            renamer = CheckedCaseRenamer(self, other_names & code_names[i] | pattern_names[i])
+            # (names that a parameter or another case has)
+            other_names = set(name for name in code_names[i] if name in all_params or name_counts[name] > 1)
+            renamer = CheckedCaseRenamer(self, other_names | pattern_names[i])
             tok_lists = [renamer.add_code(guard_code[i], is_guard=True)]
             assigned_by_guard = set(renamer.root.bound)
             tok_lists.append(renamer.add_code(case_code[i] or ""))
             for name, kind in renamer.hoist_declarations():
                 first_lines[kind + " " + name] = None
             assigned = set(name for name in renamer.root.bound if name not in renamer.root.declared)
+            other_names.update(name for name in assigned if name not in code_names[i] and (name in all_params or name in name_counts))
             outer_names[i] = set(name for name in renamer.names_used() if name not in pattern_names[i] or name in renamer.root.declared)
             shared_names = set(name for _, clause in case_clauses for name in clause[2] if name not in clause[1])
             new_names = dict(
@@ -25351,6 +25408,8 @@ else:
         self.undefined_name_locs.add(outer_text(original, loc)[1])
         generic_message = message = "found undefined name '{name}' (use explicit '\\{name}' syntax to bypass)".format(name=name)
         suggestion = None
+        # (just what's before it on its line, since going through the whole file for every undefined name would take too long)
+        before = original[line_bounds(original, loc)[0]:loc]
         # (what the mistake that a warning explains is, if that also goes for other uses of undefined names)
         mistake = None
         # a custom operator that's declared but not defined
@@ -25360,10 +25419,10 @@ else:
                 op=self.unmangle_custom_ops(name),
             )
         # 'recursive' as a decorator, rather than the keyword that goes before 'def'
-        if name == "recursive" and original[:loc].rstrip(" \t").endswith("@"):
+        if name == "recursive" and before.rstrip(" \t").endswith("@"):
             message = "found undefined name 'recursive' ('recursive' isn't a decorator, but a keyword that goes before 'def', as in 'recursive def f(...)')"
         # a pattern-matching for loop, as in 'for match (a, b) in xs:', which looks like a pattern with a class named 'match'
-        if name == "match" and re.search(r"\bfor[ \t]*\Z", original[line_bounds(original, loc)[0]:loc]):
+        if name == "match" and re.search(r"\bfor[ \t]*\Z", before):
             message = "found undefined name 'match' (" + match_after_for_message + ")"
         # a list pattern in destructuring assignment, as in 'match [a, b] = xs', where ':match' always means the keyword
         match_pattern_end = self.match_list_pattern_end(original, loc, name)
@@ -25424,7 +25483,7 @@ else:
             ).format(name=name, header=re.sub(r"\s+", " ", lambda_header))
             suggestion = (lambda_header, "def " + lambda_header)
         # Python 2's long integer suffix, as in '10L', which multiplies '10' by 'L'
-        long_match = re.search(r"(?<![\w.])(?:[1-9](?:_?\d)*|0+)\Z", original[:loc]) if name in ("L", "l") and suggestion is None else None
+        long_match = re.search(r"(?<![\w.])(?:[1-9](?:_?\d)*|0+)\Z", before) if name in ("L", "l") and suggestion is None else None
         if long_match:
             message = "found undefined name '{name}' ('{num}{name}' multiplies '{num}' by '{name}', since integers can't have an '{name}' suffix; use '{num}')".format(
                 name=name,
@@ -25447,7 +25506,7 @@ else:
         # a range from other languages, as in Scala's '1 to 10' or Kotlin's '0 until n'
         if name in ("to", "until") and suggestion is None and original.startswith(name, loc):
             range_atom = r"-?[\w.]+(?:\([^()\n]*\))?"
-            start_match = re.search(r"(?<![\w.])(" + range_atom + r")[ \t]+\Z", original[:loc], re.U)
+            start_match = re.search(r"(?<![\w.])(" + range_atom + r")[ \t]+\Z", before, re.U)
             stop_match = re.match(r"[ \t]+(" + range_atom + r")", original[loc + len(name):], re.U)
             if start_match and stop_match and not re.match(r"(?:" + "|".join(reserved_vars + ("in", "for", "if", "else", "and", "or", "not")) + r")\Z", start_match.group(1)):
                 start, stop = start_match.group(1), stop_match.group(1)
@@ -25508,7 +25567,7 @@ else:
             message = "found undefined name '{name}' ({message})".format(name=name, message=misread_message)
         # (a call of one, as in 'fd(pairs)', or a pipe into one)
         elif name in ("fd", "fs") and not self.may_get_defined_later(scope, expr_setnames_context) and (
-            original.startswith("(", loc + len(name)) or re.search(r"(?:>|\.\.)[ \t]*\Z", original[:loc])
+            original.startswith("(", loc + len(name)) or re.search(r"(?:>|\.\.)[ \t]*\Z", before)
         ):
             message = "found undefined name '{name}' ('{name}' is only for literals, as in '{name}{{...}}', so use '{func}')".format(
                 name=name, func="frozendict" if name == "fd" else "frozenset",
@@ -25516,11 +25575,11 @@ else:
         # functions from other languages, as in 'typeof(x)' or 'xs |> length'
         if suggestion is None and misread is None and (name in other_language_functions or name in other_language_function_advice) and original.startswith(name, loc) and not self.may_get_defined_later(scope, expr_setnames_context) and (
             re.match(r"[ \t]*[$(]|[ \t]+(?!(?:in|is|if|and|or|not|else|for|then|as)\b)\w|[ \t]*`", original[loc + len(name):], re.U)
-            or re.search(r"(?:>|\.\.|`)[ \t]*\Z", original[:loc])
+            or re.search(r"(?:>|\.\.|`)[ \t]*\Z", before)
         ):
             func = other_language_functions.get(name)
             # (as in JavaScript's 'x instanceof C')
-            if name == "instanceof" and re.search(r"[\w)\]}][ \t]+\Z", original[:loc], re.U) and not original.startswith("(", loc + len(name)):
+            if name == "instanceof" and re.search(r"[\w)\]}][ \t]+\Z", before, re.U) and not original.startswith("(", loc + len(name)):
                 func = "`" + func + "`"
             if func is None:
                 message = "found undefined name '{name}' ({advice})".format(name=name, advice=other_language_function_advice[name])
@@ -25558,7 +25617,7 @@ else:
             ).format(name=name)
             suggestion = (except_match.group(1) + name, " as " + name)
         # a comment from another language, as in 'x = 1  // comment', which divides by 'comment'
-        if suggestion is None and re.search(r"[ \t]//[ \t]*\Z", original[:loc]):
+        if suggestion is None and re.search(r"[ \t]//[ \t]*\Z", before):
             message = "found undefined name '{name}' ('//' is floor division; to start a comment, use '#')".format(name=name)
             suggestion = ("//", "#")
         # a name that only the pattern of a matches test binds, as in 'a if x matches P(a) else b', which is more likely to be
@@ -25588,7 +25647,7 @@ else:
             where_scope = where_scope["parent"]
         # (the interpreter shows a NameError for an undefined name when it runs the code anyway, so it only warns when
         #  there's more to say about it, as in 'square(n) = n * n')
-        if self.interpreter_names is not None and message == generic_message and name not in self.interpreter_names:
+        if self.interpreter_names is not None and self.interpreter_has_more_input and message == generic_message and name not in self.interpreter_names:
             return
         # each mistake only needs one warning
         if mistake in self.explained_mistakes or message == generic_message and self.is_explained_name(name, scope):
@@ -25867,11 +25926,11 @@ else:
         if self.strict:
             if only_warn:
                 if not always_warn:
-                    kwargs["extra"] = "remove --strict to dismiss"
+                    kwargs["extra"] = self.turn_off("strict") + " to dismiss"
                 self.syntax_warning(message, original, loc, **kwargs)
             else:
                 if always_warn:
-                    kwargs["extra"] = "remove --strict to downgrade to a warning"
+                    kwargs["extra"] = self.turn_off("strict") + " to downgrade to a warning"
                 err = self.style_err(message, original, loc, raise_err_func=self.raise_or_wrap_error, **kwargs)
                 if err is not None:
                     return err
