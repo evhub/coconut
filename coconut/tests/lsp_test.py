@@ -4406,7 +4406,7 @@ def test_mcp_compile(mcp):
     text, err = tool(mcp, "coconut_compile", code="x = [1, 2] |> map$(.+1) |> list\n")
     assert not err
     assert "Coconut Header" not in text and "(line in Coconut source)" not in text
-    assert "map" in text and "list" in text
+    assert "x = [" in text and " + 1 for " in text and "|>" not in text, text
     text, err = tool(mcp, "coconut_compile", code="x = (\n")
     assert err and "doesn't compile" in text
 
