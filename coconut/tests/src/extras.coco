@@ -3786,6 +3786,18 @@ f"""{"""
 line 6''')
 
     setup(line_numbers=False)
+    # (what a from import imports can go on after a backslash, including custom operators)
+    for op_import in (
+        "operator \\/, \\\n    operator <\\>",
+        "\\\n    operator \\/, \\\noperator <\\>",
+        "\\\n    (operator \\/,\n    operator <\\>)",
+        "(operator \\/, \\\n    operator <\\>)",
+    ):
+        assert parse("from ops import " + op_import + "\nx = 1 \\/ (2 <\\> 3)\n", "block") == (
+            "from ops import _coconut_op_U5c_U2f\nfrom ops import _coconut_op_U3c_U5c_U3e\nx = (_coconut_op_U5c_U2f)(1, ((_coconut_op_U3c_U5c_U3e)(2, 3)))\n"
+        )
+    assert parse("from os import operator \\\n    , path\nprint(operator, path)\n", "block").startswith("from os import operator\nfrom os import path\n")
+    assert parse("from os import path, \\\n    operator\noperator <\\>\ndef x <\\> y = x\n", "block").startswith("from os import path\nfrom os import operator\ndef _coconut_op_")
     assert "Deprecated Coconut built-in 'prepattern' disabled by --strict compilation" not in parse_with_state("\n", mode="file")
     assert "Deprecated Coconut built-in 'datamaker' disabled by --strict compilation" not in parse_with_state("\n", mode="file")
     assert "Deprecated Coconut built-in 'of' disabled by --strict compilation" not in parse_with_state("\n", mode="file")
@@ -4379,8 +4391,8 @@ line 6''')
     assert_raises(=> parse("from ops import operator $$, operator $$\n", "block"), CoconutSyntaxError, err_has="custom operator already declared")
     assert_raises(=> parse("from ops import foo, operator $:$\n", "block"), CoconutSyntaxError, err_has="cannot contain ':'")
     #  (which can have a backslash in them, though not one that continues the line, or starts a code passthrough)
-    for backslash_import in ("operator <\\>, operator \\/", "(operator <\\>,\n    operator \\/)", "operator \\/, \\\n    operator <\\>"):
-        assert "x = _coconut_op_U5c_U2f(1, _coconut_op_U3c_U5c_U3e(2, 3))" in parse("from ops import " + backslash_import + "\nx = 1 \\/ (2 <\\> 3)\n", "block")
+    for backslash_import in ("operator <\\>, operator \\/", "(operator <\\>,\n    operator \\/)"):
+        assert "x = (_coconut_op_U5c_U2f)(1, ((_coconut_op_U3c_U5c_U3e)(2, 3)))" in parse("from ops import " + backslash_import + "\nx = 1 \\/ (2 <\\> 3)\n", "block")
     assert_raises(=> parse("from ops import operator \\\\\n", "block"), CoconutSyntaxError, err_has="invalid custom operator (cannot contain '\\\\', which starts a code passthrough)")
     # (but only at the start of a top-level line, and as themselves)
     for bad_op_import in (
@@ -4396,7 +4408,6 @@ line 6''')
         assert_raises(=> parse(bad_op_import + "\n", "block"), CoconutSyntaxError, err_has="custom operators can't be imported with 'as' (use 'from ops import operator $$')")
     # (while importing the name 'operator' is always just Python)
     assert parse("from os import operator ,path\n__all__ = ['operator', 'path']\n", "block").startswith("from os import operator\nfrom os import path\n")
-    assert parse("from os import operator \\\n    , path\n__all__ = ['operator', 'path']\n", "block").startswith("from os import operator\nfrom os import path\n")
     assert parse("from os import (\n    operator ,\n    path,\n)\n__all__ = ['operator', 'path']\n", "block").startswith("from os import operator\nfrom os import path\n")
     assert parse("from os import (\n    path,\n    operator as op)\n__all__ = ['op', 'path']\n", "block").startswith("from os import path\nfrom os import operator as op\n")
     # (imports used only in string annotations, of dunders, or in class bodies, are used too)
@@ -17610,6 +17621,7 @@ def f(first_arg, x):
             "from m import   operator <\\>,operator \\/\nx = a<\\>b\n",
             "from m import operator <\\>, operator \\/\nx = a <\\> b\n",
         ),
+        ("from m import f, \\\n    operator <$>\nx = a<$>b\n", "from m import f, \\\n    operator <$>\nx = a <$> b\n"),
         (
             "from m import   operator <$>,f as  g, :operator   -->   # ops\nlazy from . import (operator +++,\n  h,operator   !)\nx = a<$>b-->c+++d!\n",
             "from m import operator <$>, f as g, :operator -->  # ops\nlazy from . import (operator +++,\n  h, operator !)\nx = a <$> b --> c +++ d!\n",
