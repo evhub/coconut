@@ -501,13 +501,16 @@ def match_funcdef_setup_code(
     args=match_to_args_var,
     annotated=True,
     first_has_default=False,
+    in_function=False,
 ):
     """Get initial code to set up a match funcdef.
 
     If the function has a first_arg (see Compiler.match_func_first_arg), and its parameters aren't annotated as Any, type
     checkers are told that first_arg is, since they otherwise treat it as self in methods (see Compiler.get_match_func_paramdef),
     unless it's the class that a method like __new__ takes first, which they do treat it as. Instead, they aren't shown that
-    it's one of args then, since MyPy, with --allow-redefinition, would see every one of args as maybe being the class.
+    it's one of args then, since MyPy, with --allow-redefinition, would see every one of args as maybe being the class. They
+    aren't either if the function is in another one (in_function), as the methods of a class in a function are, since if MyPy has
+    to go through that one more than once, it forgets that first_arg is annotated as Any, and treats it as self after all.
 
     If the function's first argument has a default, then _coconut_sentinel can be explicitly passed for it along with other
     arguments, since that's what the function's signature gives as its default (see Compiler.match_param_default)."""
@@ -516,6 +519,7 @@ def match_funcdef_setup_code(
     if first_arg is None:
         return code
     has_first_arg = first_arg + " is not _coconut_sentinel" + (" or " + args if first_has_default else "")
+    hide_first_arg = first_arg == match_cls_arg_var or annotated and in_function
     # fix args to include first_arg, which we have to do to make super work
     return code + handle_indentation("""
 {first_arg_is_any}if {has_first_arg}:
@@ -527,7 +531,7 @@ if TYPE_CHECKING:
         """, add_newline=True).format(first_arg=first_arg),
         first_arg=first_arg,
         args=args,
-        has_first_arg="not TYPE_CHECKING and (" + has_first_arg + ")" if first_arg == match_cls_arg_var else has_first_arg,
+        has_first_arg="not TYPE_CHECKING and (" + has_first_arg + ")" if hide_first_arg else has_first_arg,
     )
 
 
@@ -2176,6 +2180,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 args,
                 annotated=self.comp.match_func_params_annotated(),
                 first_has_default=any(isinstance(arg, tuple) for arg in (list(pos_only_match_args) + list(match_args))[:1]),
+                in_function=self.comp.is_in_function(),
             )
             self.add_def(self.setup_code)
 

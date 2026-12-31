@@ -16902,6 +16902,7 @@ def {name}({match_func_paramdef}):
                     first_arg,
                     annotated=self.match_func_params_annotated(),
                     first_has_default=any(has_default(arg) for matches in all_matches for arg in get_pos_args(matches, loc)[:1]),
+                    in_function=self.is_in_function(),
                 ),
                 # (which goes before the cases, rather than in the first one, which type checkers don't see as always running)
                 args_orig_code="" if args_orig_var is None else handle_indentation("""
@@ -23338,6 +23339,11 @@ else:
         """Determine whether the parameters of pattern-matching functions are annotated as Any (see get_match_func_paramdef)."""
         # (_coconut.typing.Any is only available at runtime from 3.5 on)
         return self.target_info >= (3, 5)
+
+    def is_in_function(self):
+        """Determine whether the function that's being compiled is in another one."""
+        func_context = self.current_parsing_context("func")
+        return func_context is not None and func_context["in_function"]
 
     def get_match_func_paramdef(self, first_arg=match_first_arg_var):
         """Get the parameters of a pattern-matching function whose first parameter, if it has one, is called first_arg (see
