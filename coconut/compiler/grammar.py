@@ -1012,6 +1012,11 @@ def alt_ternary_handle(tokens):
     return "{if_true} if {cond} else {if_false}".format(cond=cond, if_true=if_true, if_false=if_false)
 
 
+def right_section_code(op, arg):
+    """Get the code for a right operator section, as in (. - 1), with the given compiled operator function and argument."""
+    return "_coconut_complex_partial(" + op + ", {1: " + arg + "}, 2, ())"
+
+
 def partial_op_item_handle(tokens):
     """Handle operator function implicit partials."""
     tok_grp, = tokens
@@ -1020,7 +1025,7 @@ def partial_op_item_handle(tokens):
         return left_section_func_for(op, arg) + "(" + op + ", " + arg + ")"
     elif "right partial" in tok_grp:
         _, op, _, arg, _ = tok_grp
-        return "_coconut_complex_partial(" + op + ", {1: " + arg + "}, 2, ())"
+        return right_section_code(op, arg)
     else:
         raise CoconutInternalException("invalid operator function implicit partial token group", tok_grp)
 
@@ -4605,9 +4610,9 @@ class Grammar(object):
         trailing_attr_regex = lazy_compile_regex(r"^(.+)\.\s*([^\W\d]\w*)$", options=re.S)
         simple_index_regex = lazy_compile_regex(r"^-?(?:\d[\w.]*|" + re.escape(strwrapper) + r"\d+" + re.escape(unwrapper) + r")$")
         await_yield_regex = lazy_compile_regex(r"(?<![\w.])(?:await|yield)\b")
-        # (a call, other than those that dicts and slices compile to, comprehension, await, yield, assignment expression, or unpacking)
+        # (a call, other than those that dicts, slices, and '|' between types compile to, comprehension, await, yield, assignment expression, or unpacking)
         runs_code_regex = lazy_compile_regex(
-            r"(?<!\w)(?!(?:and|or|not|in|is|if|else)\b|_coconut_mk_dict\()(?:(?<!_coconut\.)|(?!slice\())[^\W\d]\w*\s*\(|[)\]}]\s*\(|(?<![\w.])(?:for|await|yield)\b|:=|^\s*\*",
+            r"(?<!\w)(?!(?:and|or|not|in|is|if|else)\b|_coconut_(?:mk_dict|unionable)\()(?:(?<!_coconut\.)|(?!slice\())[^\W\d]\w*\s*\(|[)\]}]\s*\(|(?<![\w.])(?:for|await|yield)\b|:=|^\s*\*",
         )
 
         original_function_call_tokens = (

@@ -513,7 +513,6 @@ The issues which will cause `--strict` to throw an error are below. Coconut also
 - alternatives of an or pattern after one that matches anything, as in `case x | [1]:`, and data patterns that can never match, since they [leave out a field that has no default](#match), as in `Const()` for `data Const(x)`
 - a [`data`](#data) type that defines `__eq__` but not `__hash__`, or some, but not all, of the [ordering comparisons or sequence methods](#data), and a `functools.cached_property` in one, which [has nowhere to store its result](#data)
 - defaults in the `type(...)` signatures of a [`case def`](#case-functions), as in `type(x: int = 5) -> int`, which only type checkers see (use `= ...` there, and put the default in the `case`)
-- `A | B` as the type given to `cast`, `isinstance`, or `issubclass` when the target includes Pythons below 3.10, where that raises a `TypeError` (use `isinstance(x, (A, B))`, or `cast(type A | B, x)`)
 
 Note that [`coconut --format`](#formatting) fixes many of the above issues for you, wherever the fix is clear and can't change what the code does.
 
@@ -3155,7 +3154,7 @@ Additionally, many of Coconut's [operator functions](#operator-functions) will c
 
 _Note: The transformation to `Union` is not done on `--target 3.10` and above, as Python 3.10 has native [PEP 604](https://peps.python.org/pep-0604/) support._
 
-Outside of type annotations, `type` statements, [type expressions](#type-expressions), and type parameters, `|` is always Python's own operator, since Coconut can't tell whether it's between types or between, e.g., ints or sets. Using `A | B` as a type there, as in `cast(A | B, x)` or `isinstance(x, A | B)`, thus needs Python 3.10+ at runtime. On targets below 3.10, use a type expression instead, as in `cast(type A | B, x)`, or, for `isinstance` and `issubclass`, a tuple of the types, as in `isinstance(x, (A, B))`. Coconut warns about `A | B` as the type in a call of `cast`, `isinstance`, or `issubclass` when compiling for such targets.
+Outside of type annotations, `type` statements, [type expressions](#type-expressions), and type parameters, `|` is Python's own operator, since Coconut can't tell whether it's between types or between, e.g., ints or sets. The exception is the type in a call of `isinstance`, `issubclass`, or `typing.cast`, where `A | B` works on every target, as in `isinstance(x, A | B)`, ``x `isinstance` (A | B)``, `xs |> filter$(isinstance$(?, A | B))`, or `cast(A | B, x)`. Anywhere else, `A | B` needs Python 3.10+ at runtime. On targets below 3.10, use a [type alias or type expression](#type-expressions) instead, as in `class ABox(Box[type A | B])`, or, for types that will be given to `isinstance`, a tuple of them, as in `types = (A, B)`.
 
 Coconut also supports special syntax for annotating variadic arguments with [`typing.Unpack`](https://docs.python.org/3/library/typing.html#typing.Unpack):
 ```coconut
@@ -7371,6 +7370,8 @@ The above requires all of the code involved to have been compiled by Coconut 3.4
 Coconut supports newer Python syntax on older targets wherever it can, including Python 3.15's [unpacking in comprehensions](https://peps.python.org/pep-0798/): `[*xs for xs in xss]` flattens one level of nesting, `{*xs for xs in xss}` collects the items into a set, `(*xs for xs in xss)` lazily iterates over them, and `{**d for d in ds}` merges dictionaries (later keys winning). These compile to nested comprehensions on targets below `3.15` and to native syntax on `--target 3.15` and above (which Pyright doesn't support yet, so with [`--pyright`](#pyright-integration), use a lower target).
 
 Python 3's starred assignment also works on every target, as in `a, *b = xs`, `for x, *ys in xss:`, or `with ctx as (a, *b):` (on Python 2 targets, including the universal target, a function that does what Python 3 would do unpacks the value being assigned).
+
+`|` between types as the second argument of `isinstance` or `issubclass`, as in `isinstance(x, int | str | None)`, works on every target too, including in partials, pipes, and [infix calls](#infix-functions): below `--target 3.10`, a function that gives the first type a `|` operator where Python doesn't is called on it, which does the same thing as Python 3.10's operator does.
 
 So do keyword-only and positional-only parameters, as in `def f(a, /, b, *, c=1)`, including in methods and lambdas: on targets without them (keyword-only parameters below `3`, and positional-only ones below `3.8`), a decorator makes a function that just has normal parameters take its arguments as Python would, with the same errors for the wrong ones. In CPython 3.8 and above, that changes the function itself, so calling it is just as fast as if the target were higher; elsewhere, it wraps the function in another one that checks its arguments. Type checkers see a signature that's as close as the target's syntax allows, which means that, on Python 2 targets, they don't report a call that leaves out a required keyword-only argument, or any wrong keyword arguments for a function that also has `*args`.
 

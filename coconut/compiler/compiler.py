@@ -82,7 +82,6 @@ from coconut.constants import (
     closeindent,
     strwrapper,
     pipe_into_call_builtin_min_args,
-    type_union_call_arg_indices,
     errwrapper,
     lnwrapper,
     unwrapper,
@@ -275,6 +274,7 @@ from coconut.compiler.grammar import (
     implicit_partial_runtime,
     partial_func_for,
     partial_op_item_handle,
+    right_section_code,
     left_section_func_for,
     infix_ops_for_funcs,
     left_section_ops,
@@ -372,6 +372,7 @@ from coconut.compiler.util import (
     should_indent,
     is_lambda_expr,
     split_display,
+    split_ternary_once,
     is_tuple_display,
     split_tail_expr,
     find_at_top_level,
@@ -659,8 +660,12 @@ reserved_name_regex = lazy_regex(reserved_prefix + r"\w*", re.U)
 # whitespace and comments (which are markers in the source being parsed) at the start or end of an argument
 arg_padding_start_regex = lazy_regex(r"(?:\s|#\d+" + unwrapper + r")*")
 arg_padding_end_regex = lazy_regex(r"(?:\s|#\d+" + unwrapper + r")*\Z")
-# a '|' operator (rather than part of a pipe like '|>' or '<|', a composition pipe like '..|>', or '||')
-bitor_op_regex = lazy_regex(r"(?<![<|.])\|(?![|>?*])")
+# anything at the top level of a compiled expression that means that it isn't just the operands of its '|' operators
+looser_than_bitor_regex = lazy_regex(r"[()\[\]{},:!=]|(?<!<)<(?!<)|(?<!>)>(?!>)|\b(?:if|else|lambda|not|and|or|in|is|for|yield)\b", re.U)
+# (with the brackets that find_at_top_level needs)
+comprehension_for_regex = lazy_regex(r"[()\[\]{}]|\bfor\b", re.U)
+# the (possibly dotted) name at the start of an expression, if there's one
+subscripted_name_regex = lazy_regex(r"[\w.]*", re.U)
 # a call of a name (for finding calls that are piped into)
 pipe_into_call_start_regex = lazy_regex(r"([^\W\d]\w*)[ \t]*\(", re.U)
 # the end of a forward pipe (|>, |*>, |?>, ..., or a unicode one like ↦), or the start of a backward pipe (<|, ..., or ↤)
@@ -838,57 +843,68 @@ def has_top_level_char(code, chars):
     return False
 
 
-def count_bitor_operands(node):
-    """Count the operands of the '|' operators in the given AST, however they're grouped (as in A | (B | C))."""
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-        return count_bitor_operands(node.left) + count_bitor_operands(node.right)
-    return 1
+def split_bitor_operands(code):
+    """Split the given (compiled) expression into the operands of its top-level '|' operators."""
+    operands, _ = split_at_top_level(code, "|")
+    # (find_at_top_level gives None for something that isn't an expression by itself)
+    return operands if len(operands) == 1 or find_at_top_level(looser_than_bitor_regex, code) == [] else [code]
 
 
-def split_bitor_operands(snip):
-    """Split the given preprocessed code into the operands of its top-level '|' operators, as in 'A | B | None', including
-    those of parenthesized unions in it, ignoring parentheses around all of it and any whitespace or comments around each
-    operand."""
-    snip = arg_padding_end_regex.sub("", arg_padding_start_regex.sub("", snip, count=1))
-    # (remove parentheses around all of it, as in '(A | B)')
-    while snip.startswith("("):
-        depth = 0
-        close = None
-        for i, c in enumerate(snip):
-            if c in "([{":
-                depth += 1
-            elif c in ")]}":
-                depth -= 1
-                if depth == 0:
-                    close = i
-                    break
-        if close != len(snip) - 1:
-            break
-        snip = arg_padding_end_regex.sub("", arg_padding_start_regex.sub("", snip[1:-1], count=1))
-    # (strings and comments are placeholders, so the brackets can just be counted)
-    operands = []
-    depth = 0
-    start = 0
-    for i, c in enumerate(snip):
-        if c in "([{":
-            depth += 1
-        elif c in ")]}":
-            depth -= 1
-        elif depth == 0 and bitor_op_regex.match(snip, i):
-            operands.append(snip[start:i])
-            start = i + 1
-    operands.append(snip[start:])
-    # (including those of parenthesized unions in it, as in 'A | (B | C)', but not if it's all one operand, as in 'f(x)' or
-    #  '(f)(x)', since that has no parentheses left to remove)
-    all_operands = []
-    for operand in operands:
-        operand = arg_padding_end_regex.sub("", arg_padding_start_regex.sub("", operand, count=1))
-        inner_operands = split_bitor_operands(operand) if len(operands) > 1 and operand.startswith("(") else [operand]
-        if len(inner_operands) > 1:
-            all_operands.extend(inner_operands)
-        else:
-            all_operands.append(operand)
-    return all_operands
+def inside_brackets(code, start=0):
+    """Get what's inside the brackets that start at the given index of the given (compiled) expression, or None if there are
+    none there or they end before the expression does."""
+    if code[start:start + 1] not in open_chars or split_at_top_level(code, "", start=start + 1, stop_at=close_chars)[1] != len(code) - 1:
+        return None
+    return code[start + 1:-1]
+
+
+def make_unionable(code):
+    """Make '|' work between types on every Python in the given (compiled) second argument of isinstance or issubclass (which
+    can also be a tuple or a conditional expression), by having _coconut_unionable give the first operand of each '|' in it a
+    '|' operator."""
+    stripped = code.strip()
+    ternary = split_ternary_once(stripped)
+    operands = split_bitor_operands(stripped)
+    inside = inside_brackets(stripped) if stripped.startswith("(") else None
+    if isinstance(ternary, tuple):
+        if_true, cond, if_false = ternary
+        new_code = make_unionable(if_true) + " if " + cond + " else " + make_unionable(if_false)
+    elif len(operands) > 1:
+        first, rest = operands[0].strip(), [make_unionable(operand) for operand in operands[1:]]
+        # (a union in parentheses can already be the first operand of a '|')
+        unionable = make_unionable(first)
+        new_code = "|".join([("_coconut_unionable(" + first + ")" if unionable == first else unionable) + " "] + rest)
+    elif inside is not None and find_at_top_level(comprehension_for_regex, inside) == []:
+        new_code = "(" + ",".join(make_unionable(item) for item in split_display(inside)) + ")"
+    else:
+        return code
+    return code.replace(stripped, new_code, 1)
+
+
+def compile_type_unions(code):
+    """Compile the '|'s in the given (compiled) type to typing.Union, as in type annotations, including those in what the type is
+    subscripted with."""
+    stripped = code.strip()
+    operands = split_bitor_operands(stripped)
+    if len(operands) > 1:
+        return "_coconut.typing.Union[" + ", ".join(compile_type_unions(operand).strip() for operand in operands) + "]"
+    start = len(subscripted_name_regex.match(stripped).group(0))
+    inside = inside_brackets(stripped, start)
+    if inside is None or not start and stripped.startswith("{"):
+        return code
+    if stripped[start] == "(":
+        # (only a type in parentheses, rather than a call or a tuple)
+        if start or len(split_display(inside)) > 1:
+            return code
+        items = [inside]
+    else:
+        items = split_display(inside)
+    if find_at_top_level(comprehension_for_regex, inside) != []:
+        return code
+    # (what a Literal is subscripted with, and the metadata of an Annotated, aren't types)
+    form = stripped[:start].rpartition(".")[2]
+    num_types = {"Literal": 0, "Annotated": 1}.get(form, len(items))
+    return stripped[:start + 1] + ",".join([compile_type_unions(item) for item in items[:num_types]] + items[num_types:]) + stripped[-1]
 
 
 def assignable_namedexpr(item):
@@ -9441,7 +9457,8 @@ if TYPE_CHECKING:
             return "expr", tokens
         elif "partial" in tokens:
             func, args = tokens
-            return "partial", (func,) + self.split_function_call(original, loc, args, keep_order=True)
+            pos_args, star_args, kwd_args, dubstar_args = self.split_function_call(original, loc, args, keep_order=True)
+            return "partial", (func, self.compile_type_arg(original, func, pos_args), star_args, kwd_args, dubstar_args)
         elif "implicit partial" in tokens or "paren implicit partial" in tokens:
             return "implicit partial" if "implicit partial" in tokens else "paren implicit partial", implicit_partial_split(tokens)
         elif "op partial" in tokens:
@@ -9452,7 +9469,7 @@ if TYPE_CHECKING:
                 return "partial", (op, [arg], [], [], [])
             elif "right partial" in inner_toks:
                 _, op, _, arg, _ = inner_toks
-                return "right op partial", (op, arg)
+                return "right op partial", (op, self.compile_type_arg(original, op, ["?", arg])[1])
             else:
                 raise CoconutInternalException("invalid op partial tokens in pipe_item", inner_toks)
         elif "update" in tokens:
@@ -9552,138 +9569,55 @@ if TYPE_CHECKING:
         if len(call.args) < min_args:
             self.pipe_into_calls.append((name, func, loc, composed))
 
-    def check_type_union_call(self, original, loc, func, call_args, prev_trailers):
-        """Warn about a call of cast, isinstance, or issubclass (the compiled func, with its compiled call_args, in the
-        item at loc after prev_trailers) whose type is a top-level 'A | B', when targeting Pythons below 3.10: '|' only
-        works between types on Python 3.10+, and Coconut only compiles it to typing.Union where it knows it's between
-        types (in type annotations, type aliases and type parameters), since elsewhere it could just as well be between,
-        e.g., ints or sets."""
-        name = func.rsplit(".", 1)[-1]
-        # (isinstance and issubclass are only checked as the built-ins, not as methods)
-        if name != func and name != "cast":
-            return
-        arg_index = type_union_call_arg_indices[name]
-        # (strings are placeholders while parsing)
-        try:
-            call = compile(
-                "_coconut_f" + re.sub(strwrapper + r"\d+" + unwrapper, "''", call_args),
-                "<string>",
-                "eval",
-                ast.PyCF_ONLY_AST | __future__.print_function.compiler_flag,
-            ).body
-        except SyntaxError:
-            return
-        if not isinstance(call, ast.Call) or len(call.args) <= arg_index:
-            return
-        # (a star argument before it could be any number of arguments; Python 2 keeps those in starargs)
-        if getattr(call, "starargs", None) is not None or any(
-            isinstance(arg, getattr(ast, "Starred", ())) for arg in call.args[:arg_index + 1]
+    def is_only_imported_as(self, original, name, targets):
+        """Whether the given name is imported in what's been compiled so far, only as (some of) the given targets (see
+        import_targets), and isn't defined as anything else."""
+        info = self.name_info.get(name)
+        # (names are also recorded as assigned where the parser tried them as, e.g., lambda parameters)
+        if (
+            name in self.earlier_names["assigned"]
+            or info is not None and info["assigned"] - info["referenced"] - self.get_import_name_locs(original, name)
         ):
-            return
-        type_arg = call.args[arg_index]
-        if not (isinstance(type_arg, ast.BinOp) and isinstance(type_arg.op, ast.BitOr)):
-            return
-        num_types = count_bitor_operands(type_arg)
+            return False
+        found = self.import_targets.get(name, set()) | self.earlier_names["import_targets"].get(name, set())
+        if not found:
+            found = set(module + "." + name for module in self.known_star_imports if name in star_importable_modules[module])
+        return bool(found) and found <= targets
 
-        # (this call is the one after the other calls of name in prev_trailers, as in x.cast(1).cast(A | B, y))
-        skip = sum(
-            1 for i, trailer in enumerate(prev_trailers[:-1])
-            if trailer == "." + name and isinstance(prev_trailers[i + 1], str) and prev_trailers[i + 1].startswith("(")
-        )
-        arg_loc, arg_endpoint = self.find_call_arg(original, loc, name, skip, arg_index)
-        types = None
-        if arg_loc is None:
-            arg_loc, arg_endpoint, shown_arg = loc, False, "A | B"
-        else:
-            arg_snip = original[arg_loc:arg_endpoint]
-            shown_arg = self.reformat(arg_snip, ignore_errors=True, for_display=True)
-            # (only if all its operands can be found)
-            operands = split_bitor_operands(arg_snip)
-            if len(operands) == num_types:
-                types = [self.reformat(operand, ignore_errors=True, for_display=True) for operand in operands]
-        # (on one line, for arguments that span several)
-        one_line_arg = re.sub(r"\s*\n\s*", " ", shown_arg)
-        if name == "cast":
-            # (type (A) | B would be a call of type)
-            type_expr = (":type " if shown_arg.startswith("(") else "type ") + shown_arg
-            fix = "use a type expression instead ('cast({type_expr}, ...)')".format(type_expr=re.sub(r"\s*\n\s*", " ", type_expr))
-            suggestion = None if types is None or "\n" in shown_arg else (shown_arg, type_expr)
-        else:
-            fix = "use a tuple of the types instead ('{name}(..., ({items}))')".format(
-                name=name,
-                items=", ".join(types) if types is not None else "A, B",
+    def compile_type_arg(self, original, func, args):
+        """Make 'A | B' work as the type in a call of isinstance, issubclass, or typing.cast on targets below Python 3.10, which
+        don't have '|' between types, where func is the compiled function and args are its compiled positional arguments, any
+        of which could also be the '?' of a partial. Returns the new arguments.
+
+        Everywhere else, other than in type annotations, type aliases, type expressions, and type parameters, '|' could just as
+        well be between, e.g., ints or sets, so it's left alone."""
+        if self.target_info >= (3, 10) or not any("|" in arg for arg in args):
+            return args
+        func = strip_enclosing_parens(func)
+        module, _, name = func.rpartition(".")
+        if (
+            func in ("isinstance", "issubclass")
+            and (
+                not self.is_shadowed_builtin(func)
+                or self.is_only_imported_as(original, func, set(module + "." + func for module in modules_of_builtins))
             )
-            suggestion = None if types is None or "\n" in shown_arg else (shown_arg, "(" + ", ".join(types) + ")")
-        self.strict_err_or_warn(
-            "'{arg}' as a type outside of type annotations and type aliases needs Python 3.10+, so this call of '{name}' raises a TypeError on the older Pythons that the current target supports; {fix}, or compile with '--target 3.10'".format(
-                arg=one_line_arg,
-                name=name,
-                fix=fix,
-            ),
-            original,
-            arg_loc,
-            noqa_able=True,
-            endpoint=arg_endpoint,
-            suggestion=suggestion,
-        )
+        ):
+            type_ind, compile_type = 1, make_unionable
+        elif (
+            name == "cast" and self.is_only_imported_as(original, module, set(["typing", "typing_extensions"]))
+            or not module and self.is_only_imported_as(original, func, set(["typing.cast", "typing_extensions.cast"]))
+        ):
+            type_ind, compile_type = 0, compile_type_unions
+        else:
+            return args
+        # (a * argument could be any number of arguments)
+        if len(args) <= type_ind or any(arg.lstrip().startswith("*") for arg in args[:type_ind + 1]):
+            return args
+        return args[:type_ind] + [compile_type(args[type_ind])] + args[type_ind + 1:]
 
-    def find_call_arg(self, original, loc, name, skip, arg_index):
-        """Find the arg_index-th argument of the call of name in the item at loc (after skip other calls of name in it),
-        returning (where it starts, where it ends), without any whitespace or comments around it, or (None, None) if it
-        can't be found."""
-        # (strings and comments are placeholders, so the brackets can just be counted)
-        depth = 0
-        paren_loc = None
-        i = loc
-        while i < len(original):
-            c = original[i]
-            if c in "([{":
-                depth += 1
-            elif c in ")]}":
-                depth -= 1
-                if depth < 0:
-                    return None, None
-            elif (
-                depth == 0
-                and original.startswith(name, i)
-                and (i == 0 or not (original[i - 1].isalnum() or original[i - 1] == "_"))
-            ):
-                after = i + len(name)
-                while after < len(original) and original[after] in " \t":
-                    after += 1
-                if after < len(original) and original[after] == "(":
-                    if skip == 0:
-                        paren_loc = after
-                        break
-                    skip -= 1
-                    i = after
-                    continue
-            i += 1
-        if paren_loc is None:
-            return None, None
-        # (split the arguments at the commas between them)
-        depth = 0
-        arg_start = paren_loc + 1
-        args_found = 0
-        for i in range(paren_loc + 1, len(original)):
-            c = original[i]
-            if c in "([{":
-                depth += 1
-            elif c in ")]}" and depth > 0:
-                depth -= 1
-            elif depth == 0 and c in ",)":
-                if args_found == arg_index:
-                    arg = original[arg_start:i]
-                    start = arg_start + len(arg_padding_start_regex.match(arg).group(0))
-                    end = arg_start + len(arg_padding_end_regex.sub("", arg))
-                    if start >= end:
-                        return None, None
-                    return start, end
-                if c == ")":
-                    return None, None
-                args_found += 1
-                arg_start = i + 1
-        return None, None
+    def compile_call_type_arg(self, original, func, args):
+        """compile_type_arg for the compiled code of all of the arguments of a call."""
+        return ",".join(self.compile_type_arg(original, func, split_display(args))) if "|" in args else args
 
     def find_pipe_into_call(self, original, loc, name, skip):
         """Find the call of name that's piped into in the pipeline at loc, or composed in the composition at loc
@@ -10146,7 +10080,7 @@ if TYPE_CHECKING:
     def infix_handle(self, original, loc, tokens):
         """Process infix calls."""
         func, args = get_infix_items(tokens, callback=lambda tokens: self.infix_handle(original, loc, tokens))
-        return self.call_code(original, "(" + func + ")", ", ".join(args))
+        return self.call_code(original, "(" + func + ")", ", ".join(self.compile_type_arg(original, func, args)))
 
     def pipe_expr_handle(self, original, loc, tokens):
         """Process pipes, checking their operands for ?? expressions."""
@@ -11113,17 +11047,10 @@ if TYPE_CHECKING:
                 return err
         for i, trailer in enumerate(tokens):
             if isinstance(trailer, str):
-                # (calls of cast, isinstance and issubclass with 'A | B' as their type, below Python 3.10)
-                if (
-                    trailer.startswith("(")
-                    and (out in type_union_call_arg_indices or out.endswith(".cast"))
-                    and self.target_info < (3, 10)
-                ):
-                    self.check_type_union_call(original, loc, out, trailer, tokens[:i])
                 if trailer == ".exec":
                     out = self.get_attr_code(out, "exec")
                 elif trailer.startswith("("):
-                    out = self.call_code(original, out, trailer[1:-1])
+                    out = self.call_code(original, out, self.compile_call_type_arg(original, out, trailer[1:-1]))
                 else:
                     out += trailer
             elif len(trailer) == 1:
@@ -11194,6 +11121,7 @@ if TYPE_CHECKING:
                     args = trailer[1][1:-1]
                     if not args:
                         raise CoconutDeferredSyntaxError("a partial application argument is required", loc)
+                    args = self.compile_call_type_arg(original, out, args)
                     out = partial_func_for(args, out) + "(" + out + ", " + args + ")"
                 elif trailer[0] == "$[":
                     out = "_coconut_iter_getitem(" + out + ", " + trailer[1] + ")"
@@ -11211,6 +11139,7 @@ if TYPE_CHECKING:
                     pos_args, star_args, base_kwd_args, dubstar_args = self.split_function_call(original, loc, trailer[1])
 
                     func = out
+                    pos_args = self.compile_type_arg(original, func, pos_args)
                     has_question_mark = False
                     needs_complex_partial = False
 
@@ -25763,6 +25692,9 @@ else:
         tok_grp, = tokens
         self.check_partial_op_precedence(original, loc, tok_grp)
         self.check_partial_op_operand(original, loc, tok_grp)
+        if "right partial" in tok_grp:
+            _, op, _, arg, _ = tok_grp
+            return right_section_code(op, self.compile_type_arg(original, op, ["?", arg])[1])
         return partial_op_item_handle(tokens)
 
     def section_check_handle(self, original, loc, tokens):

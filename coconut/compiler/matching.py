@@ -3785,7 +3785,7 @@ else:
         )
 
         for instcheck in isinstance_checks:
-            self.add_check("_coconut.isinstance(" + item + ", " + self.get_code_to_run(instcheck) + ")")
+            self.add_check("_coconut.isinstance(" + item + ", " + self.comp.compile_type_arg(self.original, "isinstance", [item, self.get_code_to_run(instcheck)])[1] + ")")
         self.match(match, item)
 
     def match_and(self, tokens, item):
@@ -3978,7 +3978,7 @@ except _coconut.Exception as _coconut_view_func_exc:
 
             infix_check = "(" + self.get_code_to_run(op) + ")(" + item
             if arg is not None:
-                infix_check += ", " + self.get_code_to_run(arg)
+                infix_check += ", " + self.comp.compile_type_arg(self.original, op, [item, self.get_code_to_run(arg)])[1]
             infix_check += ")"
             self.add_check(infix_check)
 

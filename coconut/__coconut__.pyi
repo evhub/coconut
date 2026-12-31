@@ -15,6 +15,7 @@ from __coconut__ import (
     _coconut_handle_cls_stargs as _coconut_handle_cls_stargs,
     _coconut_unpack as _coconut_unpack,
     _coconut_def_params as _coconut_def_params,
+    _coconut_unionable as _coconut_unionable,
     _coconut_except_star as _coconut_except_star,
     _namedtuple_of as _namedtuple_of,
     _coconut as _coconut,
