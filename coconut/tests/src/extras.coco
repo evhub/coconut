@@ -1000,6 +1000,12 @@ duplicate data field 'x' (line 1)
         ("x = [\n    y matches 1 | 2\n    == True]", "a 'matches' test needs parentheses around it before '=='"),
         ("x = y matches int() + 1", "a 'matches' test needs parentheses around it before '+'"),
         ("xs = [x for x in xs if x matches (n if n > 1)]", "or, since the pattern of a 'matches' test can't have a guard, use 'and' (as in 'x matches int() and x > 0')"),
+        ("def f(x) = x matches n if n > 1", "use 'and' (as in 'x matches int() and x > 0'), or an infix check in the pattern (as in 'Point(`. > 0`, _)')"),
+        ("p |> (.x += 1; .y -= z)", "an update section only makes one update (to make several, chain update sections with '..>': '(.x += 1) ..> (.y -= z)')"),
+        ("p |> (.x += 1; 5)", "';' separates statements, so it can't go inside parentheses"),
+        ("match s:\n    case str(k) + ':' + v: pass", "what's joined with a string in a pattern has to be a name, which matches a string (as in 'k') (line 2)"),
+        ("def f(s) = match s:\n    case (k + ':' + int(v), 2) = v", "has to be a name, which matches a string (as in 'v') or, to convert it, a view pattern in parentheses (as in '(int -> v)', which raises any error that 'int' does)"),
+        ("s matches 'a' + int(_)", "what's joined with a string in a pattern has to be a name"),
         ("x = y matches n if n > 1", "or, since the pattern of a 'matches' test can't have a guard, use 'and' (as in 'x matches int() and x > 0')"),
         ("case def f:\n    case([*_, x if x > 0, *_]) = x", "or, for a guard, put the 'if' after the whole pattern (or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]')"),
         ("match xs:\n    case [a, b if b > a]:\n        pass", "or, for a guard, put the 'if' after the whole pattern (or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]')"),
@@ -1282,7 +1288,7 @@ duplicate data field 'x' (line 1)
         ("([_, x] | [x]) :: rest = xs", "one side of '::' in a pattern has to be a sequence in brackets, rather than several alternatives in parentheses (give each alternative its own '::', as in '[x] :: rest | [_, x] :: rest')"),
         ("match x:\n    case (('a' | 'b') as op) + rest:\n        pass", "one side of '+' in a pattern has to be a string or a sequence in brackets, without an 'as' (to give a name to the whole pattern, put the 'as' at the end, as in '\"a\" + rest as whole') (line 2)"),
         ("match x:\n    case [x] as h + rest:\n        pass", "an 'as' in a pattern can't have a '+' after it (to give a name to the whole pattern, put the 'as' at the end, as in '[x] + rest as whole') (line 2)"),
-        ("match x:\n    case 'a' + str(rest):\n        pass", "only names, strings, and sequences in brackets can be next to a '+' in a pattern without parentheses around them (use '+ (str(rest))') (line 2)"),
+        ("match x:\n    case 'a' + str(rest):\n        pass", "what's joined with a string in a pattern has to be a name, which matches a string (as in 'rest') (line 2)"),
         ("x :: rest = xs", "use '[x] :: rest')"),
         ("x = [a] + rest = xs", "only names, attributes, indexes, and tuples or lists of them can be chained in an assignment (to bind a name and destructure with a pattern at once, use an 'and' pattern, as in 'x and [a] + rest = ...') (line 1)"),
         ("y = x = {'a': a} = d", "use an 'and' pattern, as in 'x and [a] + rest = ...')"),
@@ -1546,7 +1552,7 @@ duplicate data field 'x' (line 1)
         assert_raises(
             => parse_with_state(bad_code),
             CoconutParseError,
-            err_has="(only '.[]' and '.$[]' by themselves, which are the functions that get an item, leave it out)",
+            err_has="(only '.[]' and '.$[]' by themselves, which are the functions that get an item, leave it out" + ("; for the function that gets an item of 'a', leave out the '.', as in 'a[]')" if bad_chain == ", as in '.a[]'" else ")"),
         )
     for good_code in (
         "f = .[]",
@@ -2142,7 +2148,7 @@ duplicate data field 'x' (line 1)
             => parse_with_state(f"match {repeated_pattern} in t: pass"),
             CoconutSyntaxError,
             err_has=[
-                "found repeated name 'x' in search pattern with multiple separators (to try every place that could match, search for one separator at a time, as in 'x + \",\" + (y + \",\" + x)')",
+                "found repeated name 'x' in search pattern with multiple separators (to try every place that could match, search for one separator at a time, as in '" + ("x + \",\" + (y + \",\" + x)" if "','" in repeated_pattern else "[*_, x, *([*_, ==x, *_])]") + "')",
                 "\n" + " " * (len("  match ") + repeated_pattern.rindex("x")) + "^~",
             ],
         )

@@ -1427,10 +1427,36 @@ def pattern_keyword_arg_message(original, endpoint):
     return None
 
 
+# a class pattern joined with a string in a pattern, as in 'int(n) + "px"' or 'str(key) + ":" + int(value)'
+string_split_re = lazy_regex(
+    strwrapper + r"\d+" + unwrapper + r"[ \t]*\+[ \t]*([^\W\d][\w.]*)\(([^\W\d]\w*)?\)(?![\w.(\[{])"
+    r"|(?<![\w.])([^\W\d][\w.]*)\(([^\W\d]\w*)?\)[ \t]*\+[ \t]*" + strwrapper,
+    re.U,
+)
+
+
+def string_split_message(text, start, end, loc):
+    """Get (message, loc) for a string pattern in text[start:end] with a class pattern that starts at or before loc in it, or None."""
+    for split_match in string_split_re.finditer(text[start:end]):
+        cls_group = 1 if split_match.group(1) else 3
+        cls_loc = start + split_match.start(cls_group)
+        cls, name = split_match.group(cls_group), split_match.group(cls_group + 1) or "_"
+        if cls_loc <= loc:
+            return (
+                "what's joined with a string in a pattern has to be a name, which matches a string (as in '" + name + "')"
+                + ("" if cls == "str" else " or, to convert it, a view pattern in parentheses (as in '(" + cls + " -> " + name + ")', which raises any error that '" + cls + "' does)"),
+                cls_loc,
+            )
+    return None
+
+
 def bare_split_message(text, start, end, loc):
     """Get (message, loc, suggestion) for a split pattern in text[start:end] with a name on both sides that ends at or
     before loc, as in 'case x :: rest:' or 'def f(h + t)', or with a class pattern that isn't in brackets that starts before
     loc, as in 'Comment(text) + rest = xs', or with a starred name in it, as in '[first, *_] + [last] = xs', or None."""
+    message_and_loc = string_split_message(text, start, end, loc)
+    if message_and_loc is not None:
+        return message_and_loc
     for split_match in bare_split_re.finditer(text[start:end]):
         if start + split_match.end() > loc or split_match.group(1) in reserved_vars or split_match.group(4) in reserved_vars:
             continue
@@ -2694,7 +2720,7 @@ def missing_else_message(original, endpoint):
     if guard_match and not after_matches_test_re.search(top_level_text(guard_match.group(2))):
         message += ", or, since the pattern of a 'matches' test can't have a guard, use " + (
             "a lambda and 'and' (as in 'x => x matches int() and x > 0')" if guard_match.group(1) else "'and' (as in 'x matches int() and x > 0')"
-        )
+        ) + ", or an infix check in the pattern (as in 'Point(`. > 0`, _)')"
     else:
         open_index = unclosed_bracket(original, endpoint)
         advice = None if open_index is None else annotated_guard_advice(original, open_index, endpoint)
@@ -4277,7 +4303,8 @@ def unsupported_implicit_partial_message(original, endpoint):
         if steps[supported][0] == "empty index":
             return (
                 "an index of an implicit partial can't be empty" + (", as in '" + chain + "'" if showable else "")
-                + " (only '.[]' and '.$[]' by themselves, which are the functions that get an item, leave it out)",
+                + " (only '.[]' and '.$[]' by themselves, which are the functions that get an item, leave it out"
+                + ("; for the function that gets an item of '" + chain[1:-2] + "', leave out the '.', as in '" + chain[1:] + "'" if re.match(r"\.\w+\[\]\Z", chain, re.U) else "") + ")",
                 line_start + unsupported_start,
             )
         # a '.' with no attribute after it, as in '.a.[0]' or '.m().(x)'
@@ -4671,10 +4698,12 @@ def unparenthesized_infix_in_section_message(original, endpoint):
 
 def multiple_updates_message(original, endpoint):
     """Explain a ',' after the value of an update section, as in '(.x = 1, .y = 2)' or '(.x = 1, 2)' (an update
-    section makes one update, and a tuple value needs its own parentheses), if that's where the parser stopped,
+    section makes one update, and a tuple value needs its own parentheses), or a ';', as in '(.x = 1; .y = 2)',
+    if that's where the parser stopped,
     as (message, where the ',' is) or (message, that, suggestion), or else None."""
     comma_loc = endpoint + len(original[endpoint:]) - len(original[endpoint:].lstrip(" \t\x0c"))
-    if not original.startswith(",", comma_loc):
+    sep = original[comma_loc:comma_loc + 1]
+    if sep not in (",", ";"):
         return None
     open_loc = unclosed_bracket(original, endpoint)
     if open_loc is None or original[open_loc] != "(" or not looks_like_update(original[open_loc + 1:endpoint]):
@@ -4683,7 +4712,7 @@ def multiple_updates_message(original, endpoint):
     if close_loc is None or original[close_loc] != ")":
         return None
     contents = original[open_loc + 1:close_loc]
-    updates = [part.strip(" \t\x0c") for part in split_top_level(contents, ",")]
+    updates = [part.strip(" \t\x0c") for part in split_top_level(contents, sep)]
     if updates and not updates[-1]:
         updates.pop()
     if len(updates) > 1 and all(looks_like_update(update) for update in updates):
@@ -4696,6 +4725,8 @@ def multiple_updates_message(original, endpoint):
         if strwrapper in contents or unwrapper in contents:
             return (message + ", as in '(.x = 1) ..> (.y = 2)')", comma_loc, (contents, chained))
         return (message + ": '" + chained + "')", comma_loc, (contents, chained))
+    if sep == ";":
+        return None
     return ("expected ')' after the update section's value (a tuple as the value needs its own parentheses, as in '(.x = (1, 2))')", comma_loc)
 
 
@@ -5892,6 +5923,8 @@ def foreign_block_message(original, endpoint):
         body = top_level_text(code[body_start:])
         # (that ends with an 'if' that has a condition)
         if_match = re.search(r"(?<![\w.])if\b(?!.*(?<![\w.])(?:if|else|then|for|lambda)\b)(?=.*[\w)\]}" + unwrapper + r"]\Z)", body, re.U)
+        if if_match and re.search(r"[^\w.]matches[ \t]", body[:if_match.start()]):
+            return missing_else_message(original, code_start + body_start + if_match.end())
         if if_match and not hard_keyword_at_end_re.search(body) and "=>" not in body:
             example = "def f(n if n > 0)" if not code.startswith("case") else "case(n if n > 0)" if value_def else "case n if n > 0"
             return (
@@ -7464,6 +7497,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             # (';' can go in square brackets, which it makes a multidimensional array literal, as in '[1, 2; 3, 4]',
             #  and a C-style 'for (...; ...; ...)' loop is explained below)
             if original[open_index] == "(" and not re.search(r"(?<![\w.])for[ \t]*\Z", before[:open_index]):
+                message = multiple_updates_message(original, endpoint)
+                if message is not None:
+                    return message
                 message = "';' separates statements, so it can't go inside parentheses"
                 # (a tuple type in an expression, as in 'cast((int; str), x)')
                 close_index = closing_bracket(original, open_index + 1, len(original))
@@ -8724,7 +8760,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         pattern_start = line_start + matches_match.end()
         if pattern_start <= endpoint:
             message_and_loc = bare_split_message(original, pattern_start, line_end, endpoint)
-            if message_and_loc is not None and message_and_loc[1] == pattern_start:
+            if message_and_loc is not None and (message_and_loc[1] == pattern_start or message_and_loc == string_split_message(original, pattern_start, line_end, endpoint)):
                 return message_and_loc
             pattern_text = top_level_text(original[pattern_start:expression_end(original, pattern_start)])
             pattern_end = pattern_start + len(matches_pattern_end_re.split(pattern_text, maxsplit=1)[0])
