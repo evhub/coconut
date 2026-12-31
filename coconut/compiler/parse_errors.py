@@ -4699,8 +4699,7 @@ def unparenthesized_infix_in_section_message(original, endpoint):
 def multiple_updates_message(original, endpoint):
     """Explain a ',' after the value of an update section, as in '(.x = 1, .y = 2)' or '(.x = 1, 2)' (an update
     section makes one update, and a tuple value needs its own parentheses), or a ';', as in '(.x = 1; .y = 2)',
-    if that's where the parser stopped,
-    as (message, where the ',' is) or (message, that, suggestion), or else None."""
+    if that's where the parser stopped, as (message, where the ',' is) or (message, that, suggestion), or else None."""
     comma_loc = endpoint + len(original[endpoint:]) - len(original[endpoint:].lstrip(" \t\x0c"))
     sep = original[comma_loc:comma_loc + 1]
     if sep not in (",", ";"):
@@ -4727,6 +4726,15 @@ def multiple_updates_message(original, endpoint):
         return (message + ": '" + chained + "')", comma_loc, (contents, chained))
     if sep == ";":
         return None
+    # (the first of several arguments of a call or partial)
+    before = original[:open_loc]
+    if before.endswith("$") or re.search(r"[\w)\]]\Z", before, re.U) and not hard_keyword_at_end_re.search(before):
+        section = updates[0]
+        can_quote = not any(c in section for c in unquotable_chars)
+        return (
+            "an update section needs its own parentheses next to other arguments, as in '" + ("(" + section + ")" if can_quote else "f((.x = 1), y)") + "'",
+            comma_loc,
+        ) + (((section, "(" + section + ")"),) if can_quote else ())
     return ("expected ')' after the update section's value (a tuple as the value needs its own parentheses, as in '(.x = (1, 2))')", comma_loc)
 
 

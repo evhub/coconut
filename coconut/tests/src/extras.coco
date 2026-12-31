@@ -1685,6 +1685,17 @@ duplicate data field 'x' (line 1)
             CoconutParseError,
             err_has="expected ')' after the update section's value (a tuple as the value needs its own parentheses, as in '(.x = (1, 2))')",
         )
+    # (or that the update section does, if it's next to other arguments)
+    for bad_code, example in (
+        ("ys = map(.x += 1, xs)", "(.x += 1)"),
+        ("ys = xs |> map$(.x = 1, zs)", "(.x = 1)"),
+        ('ys = map(.x = "a", xs)', "f((.x = 1), y)"),
+    ):
+        assert_raises(
+            => parse_with_state(bad_code),
+            CoconutParseError,
+            err_has="an update section needs its own parentheses next to other arguments, as in '" + example + "'",
+        )
     # (where other things with a comma after an '=' keep their own explanations)
     assert_raises(=> parse_with_state("y = (a = 1, b)"), CoconutParseError, err_has="an anonymous namedtuple needs a name for every item")
     assert_raises(=> parse_with_state("match def f(x, *, x as y, x, y) = x"), CoconutSyntaxError, err_has="duplicate keyword-only pattern-matching function argument 'x'")
@@ -12448,7 +12459,7 @@ def test_item_functions() -> bool:
         "z = xs.safe_call(1) ?? 0",
         "z = safe_call(int, xs[0] ?? '') or (xs ?? 0)",
         "z = {safe_call(int): None} ?? 0",
-        "def safe_call(x) = x\nz = safe_call(None) ?? 0",
+        "def \\safe_call(x) = x\nz = safe_call(None) ?? 0",
         "def \\map(f, xs) = f(1, xs)\nz = xs |> map$((a, b) => a)",
     ):
         with collect_warnings(strict_errors=True) as collected:
