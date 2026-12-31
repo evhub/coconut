@@ -320,8 +320,9 @@ class OperatorImportFinder(object):
     # the start of a from import statement, up to the names it imports (with the module as group 1)
     from_import_start_regex = lazy_regex(r"(?<![\w.\\])(?:lazy[ \t]+)?from[ \t]+([\w.\\][\w.\\ \t]*?)(?:(?<=\.)|[ \t])[ \t]*import\b(?=[ \t(])", re.U)
     # 'operator <op>' (with <op> as group 1) where it can't be the name 'operator' in a list of names to import,
-    #  which can only be followed by 'as', a delimiter, a comment, or a line continuation
-    imported_operator_regex = lazy_regex(r"(?<![\w.]):?operator[ \t]+(?!as\b)([^\s,;()\\#]+)", re.U)
+    #  which can only be followed by 'as', a delimiter, a comment, or a line continuation (so, as in a declaration, an
+    #  operator can have a '\' in it, as in '<\>', but not at its end)
+    imported_operator_regex = lazy_regex(r"(?<![\w.]):?operator[ \t]+(?!as\b)((?:[^\s,;()\\#]|\\(?=[^\s,;()#]))+)", re.U)
     # what can come after a variable named operator, as in 'operator (x)', 'operator .add(x, y)', 'operator :int', or 'operator =x',
     #  and can't be a custom operator, since those can't have any brackets or colons in them, or, for assignments, would be Python
     after_name_regex = lazy_regex(
