@@ -2364,11 +2364,11 @@ class Compiler(Grammar, CompilerSettings):
     #  formatter, which can't make that change, sets to False)
     hide_covered_warnings = True
 
-    def style_err(self, message, original, loc, raise_err_func=None, **kwargs):
+    def style_err(self, message, original, loc, raise_err_func=None, first_in=None, **kwargs):
         """In strict mode, raise a CoconutStyleError (or, if given raise_err_func, get what to return from it), or, if they're
         being collected, collect it and return None, which means to carry on, as after a warning."""
         if not self.raises_style_errs:
-            self.syntax_warning(message, original, loc, errtype=CoconutStyleError, **kwargs)
+            self.syntax_warning(message, original, loc, errtype=CoconutStyleError, first_in=first_in, **kwargs)
         elif raise_err_func is None:
             raise self.make_err(CoconutStyleError, message, original, loc, **kwargs)
         else:
@@ -2385,17 +2385,33 @@ class Compiler(Grammar, CompilerSettings):
         if self.strict:
             self.syntax_warning(*args, extra="remove --strict to dismiss", **kwargs)
 
-    def syntax_warning(self, message, original, loc, errtype=CoconutSyntaxWarning, more_message=None, **kwargs):
+    def syntax_warning(self, message, original, loc, errtype=CoconutSyntaxWarning, more_message=None, first_in=None, **kwargs):
         """Show a CoconutSyntaxWarning (or collect the CoconutStyleError; see style_err). Usage:
             self.syntax_warning(message, original, loc)
 
         If given a more_message, only the first few warnings with it are shown for each file, and then it
         (see CoconutWarning.more_message).
+
+        If given a first_in scope, only the first warning with this message in it is shown.
         """
         # (see name_handle)
         if self.collected_name_warnings is not None:
+            internal_assert(first_in is None, "cannot collect a warning that's only for the first one in a scope", message)
             self.collected_name_warnings.append((message, loc, dict(kwargs, errtype=errtype, more_message=more_message)))
             return
+        if first_in is not None:
+            first_warnings = first_in.get("first_warnings")
+            if first_warnings is None:
+                # (what's in a module is handled in order)
+                if ("module", message) in self.shown_warnings:
+                    return
+                self.shown_warnings.add(("module", message))
+            else:
+                # (while the parameters of a function are handled after what's in it; see func_manage)
+                outer_loc = outer_text(original, loc)[1]
+                if message not in first_warnings or outer_loc < first_warnings[message][0]:
+                    first_warnings[message] = outer_loc, partial(self.syntax_warning, message, original, loc, errtype=errtype, more_message=more_message, **kwargs)
+                return
         # (the locations in the expressions of f-strings are relative to their starts, and, in what's found before
         #  parsing, to the start of the line)
         key = (message, loc, outer_text(original, loc)[1], kwargs.get("ln"))
@@ -4838,6 +4854,10 @@ class Compiler(Grammar, CompilerSettings):
         finally:
             if kept_state is not None:
                 self.temp_var_counts, self.operators, self.operator_repl_table = kept_state
+
+        # (if there's another one of these before it, only that one is found; see syntax_warning)
+        if raised_err is style_err and all(err.location != style_err.location for err in found):
+            style_err = raised_err = next((err for err in found if err.bare_message == style_err.bare_message), style_err)
 
         # {(line, column): the first error there}, since fixing that one usually takes care of any others there (as with the
         #  value that's thrown away in a statement that's also unreachable)
@@ -23119,6 +23139,13 @@ else:
             scope = scope["parent"]
         return scope
 
+    def warning_scope(self, scope):
+        """Get the scope of the function (including for the cases of a 'case def'), class, or module that the given scope is in."""
+        scope = self.scope_assigned_to(scope)
+        while scope["parent"] is not None and ("case_submodules" in scope or scope.get("inner_pattern") in ("matches", "not")):
+            scope = self.scope_assigned_to(scope["parent"])
+        return scope
+
     def scope_assigned_to(self, scope):
         """Get the scope that what's assigned in the given scope is assigned in, which, for the scope of an expression in
         an f-string (see inner_environment), is the one that the f-string is in, and, for the scope of a class whose base
@@ -23306,7 +23333,11 @@ else:
                     },
                     "expr_scope": "function",
                 }):
+                    # ({message: (where it is, the function to call to show it)}; see syntax_warning)
+                    first_warnings = self.current_parsing_context("scope")["first_warnings"] = OrderedDict()
                     yield
+                for _, show_warning in first_warnings.values():
+                    show_warning()
         finally:
             if cls_context is not None:
                 cls_context["in_method"] = in_method
@@ -24041,6 +24072,9 @@ else:
                     loc,
                     raise_err_func=local_raise_or_wrap_error,
                     endpoint=loc + len(name) if original.startswith(name, loc) else None,
+                    # (each lambda and comprehension has its own variables, and what goes in a WarningsNode, which can get pickled, can't
+                    #  have a scope in it; see name_handle)
+                    first_in=None if is_expr_assigned or in_inner_pattern or is_greedy else self.warning_scope(var_scope),
                 )
                 if err is not None:
                     return err

@@ -12160,6 +12160,41 @@ def test_doctest() -> bool:
     return True
 
 
+def test_shadowed_builtins() -> bool:
+    def shadowing_lines(errs) = [err.line + 1 for err in errs if "shadows builtin" in err.bare_message] |> sorted
+    # each definition that shadows a built-in gets just one warning for it, at the first place that it does
+    for code, *lines in (
+        ("count = 1\nprint(count)\ncount = 2\nfor count in [1]: pass\ncount += 1", 1),
+        ("def f(xs, count):\n    count = count + 1\n    count += 2\n    return count, xs", 1),
+        ("def f(xs) =\n    for count in xs: pass\n    for count in xs: pass\n    count", 2),
+        ("case def f:\n    case([count], 1) = count\n    case([count, *_], 2) = count", 2),
+        ("def f(x) = match x:\n    case [count] = count\n    case (count, _) = count\n    case _ = 0", 2),
+        ("def a(count) = count\ndef b(count) =\n    def c(count) = count\n    c(count)", 1, 2, 3),
+        ("def count(count) = count", 1, 1),
+        ("class A:\n    count = 1\n    def f(self, count) = count\n    def g(self, count) = count", 3, 4),
+        # (each lambda and comprehension has its own variables)
+        ("def f(count) = [1] |> map$((count) => count) |> list\nx = [count for count in [1]]\nprint((def (count) => count)(1))", 1, 1, 2, 3),
+        ("def f(count, len) =\n    len = 1\n    count = 1\n    count + len", 1, 1),
+        (r"def f(\count) =" + "\n    count = 1\n    count = 2\n    count", 2),
+    ):
+        lines = list(lines)
+        setup(line_numbers=False, target="sys")
+        if USE_COMPUTATION_GRAPH:
+            with collect_warnings() as collected:
+                parse(code)
+            assert shadowing_lines(collected) == lines, (code, collected)
+        setup(line_numbers=False, target="sys", strict=True)
+        try:
+            parse(code)
+        except CoconutStyleError as err:
+            errs = (err,) + err.other_errors
+            assert shadowing_lines(errs) == lines, (code, errs)
+        else:
+            assert False, code
+    setup(line_numbers=False)
+    return True
+
+
 def test_one_warning_per_mistake() -> bool:
     for code, *expected in (
         ("xs = [1, 2]\nmatch [a, *b] = xs\nprint(a, f'{b}')\ndef f() = a", "use ':match [...] = ...'"),
@@ -17827,6 +17862,7 @@ def test_extras() -> bool:
     assert test_doctest() is True
     if not SKIP_API_TESTS:
         assert test_stdlib_asts() is True
+    assert test_shadowed_builtins() is True
     assert test_one_warning_per_mistake() is True
     assert test_warnings_in_long_statement() is True
     assert test_match_iterators() is True
