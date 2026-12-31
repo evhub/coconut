@@ -41,7 +41,7 @@ from coconut.constants import (
     custom_op_var,
 )
 from coconut.util import lazy_regex
-from coconut.compiler.util import lineno, split_at_top_level, close_char_for
+from coconut.compiler.util import lineno, split_at_top_level, close_char_for, find_top_level_assign
 
 # -----------------------------------------------------------------------------------------------------------------------
 # CONSTANTS:
@@ -524,6 +524,35 @@ def enclosing_header(original, loc):
     for start, line in previous_lines(original, loc):
         if indentation_of(line) < indent_width:
             return start, line
+    return None
+
+
+# the name of the function that a line starts to define
+def_header_name_re = lazy_regex(
+    r"(?:(?:async|match|addpattern|copyclosure|recursive|yield|case)[ \t]+)*def[ \t]+([^\W\d]\w*)[ \t]*[(\[:]",
+    re.U,
+)
+
+
+def block_starts(original, loc):
+    """Get (start index, line) for the line that loc is in, and then for each of the lines whose blocks it's in, innermost first."""
+    line_start, line_end = line_bounds(original, loc)
+    header = line_start, original[line_start:line_end]
+    while header is not None:
+        yield header
+        header = enclosing_header(original, header[0])
+
+
+def other_function_of(original, bind_loc, loc):
+    """Get the name of the function whose body binds what's at bind_loc, if loc isn't in it, otherwise None."""
+    # (not that of one that has it as a parameter, since unrelated functions often have parameters with the same names)
+    for start, line in block_starts(original, bind_loc):
+        stripped = strip_line(line)
+        if re.match(r"(?:match[ \t]+)?(?:class|data|union)\b", stripped):
+            return None
+        header_match = def_header_name_re.match(stripped)
+        if header_match:
+            return None if start + len(line) > bind_loc or any(start == other_start for other_start, _ in block_starts(original, loc)) else header_match.group(1)
     return None
 
 
@@ -9981,6 +10010,200 @@ def misindented_statement(stmts, err_ind, get_ln):
 
 
 definition_start_re = lazy_regex(r"@|(?:(?:async|match|addpattern|copyclosure|recursive|yield|case)[ \t]+)*(?:def|class|data|union)\b")
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# FORMAT STRINGS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+f_str_start_re = lazy_regex(r"[a-zA-Z]{1,3}[\"']")
+# the text of a format string outside of its replacement fields, up to the next character that could end it
+f_str_text_re = lazy_regex(r"""\\N\{[^{}"'\n]*\}|\\[^{}]|[^{}"'\n\\]+|.""", re.S)
+f_str_conversion_re = lazy_regex(r"""!([ \t]*[^\s:{}"'!]*[ \t]*)""")
+f_str_expr_token_re = lazy_regex(r"""(?P<space>[ \t\x0c\n]+)|(?P<comment>#[^\n]*)|(?P<name>\w+)|(?P<quote>["'])|(?P<op>!=|.)""", re.U | re.S)
+unclosed_f_str_field_message = "unclosed open '{' in format string (escape braces by doubling to '{{' and '}}')"
+
+
+def loc_to_line_col(source, loc):
+    """Get the 0-based (line, column) of a location in the source."""
+    return source.count("\n", 0, loc), loc - (source.rfind("\n", 0, loc) + 1)
+
+
+def line_col_to_loc(source, line, col):
+    """Get the location in the source of a 0-based line and column."""
+    loc = 0
+    for _ in range(line):
+        loc = source.index("\n", loc) + 1
+    return loc + col
+
+
+def not_f_str_expr_message(text):
+    """Say why the given code (without any strings or comments), which can be the value of an assignment, can't be a format string's
+    expression, or return None."""
+    if len(split_top_level(text, ";")) > 1:
+        return "';' separates statements, so it can't go in a format string's expression"
+    if find_top_level_assign(text) != -1:
+        return "'=' assigns in a statement, so it can't go in a format string's expression (use '==' to compare, or '(name := value)' to assign)"
+    if text.startswith("*"):
+        return "a starred expression has to be in a tuple, list, or call (for a tuple, add a comma, as in '{*x,}')"
+    return None
+
+
+class FStrScanner(object):
+    """Finds the expressions of the format string whose first quote is at start in source, which is code as it was written, and
+    what's wrong with its text or the brackets in it, if anything, as an error with a message, a loc, and an endpoint. If it has a
+    mistake in it, a quote like its own in an expression can either start a string there, as in f"{d["a"]}", or end the format string
+    because there's a '}' missing, as in f"{x". quoted_string_regex matches a whole string."""
+
+    def __init__(self, source, start, raw, quoted_string_regex, is_valid=False):
+        self.source = source
+        self.start = start
+        self.raw = raw
+        self.quoted_string_regex = quoted_string_regex
+        self.is_valid = is_valid  # whether everything in it is known to be closed
+        self.quote = source[start] * (3 if source.startswith(source[start] * 3, start) else 1)
+        self.exprs = []  # the (start, end) of each expression
+        self.fields = []  # where each replacement field that we're in starts
+        self.message = self.loc = self.endpoint = None
+        self.reached_end = False  # whether it's the end of the source that's the problem
+        self.scan_text(start + len(self.quote))
+
+    def found(self, message, loc, endpoint=None):
+        """Record what's wrong."""
+        self.message = message
+        self.loc = loc
+        self.endpoint = loc + 1 if endpoint is None else endpoint
+
+    def scan_text(self, i):
+        """Scan everything from i, which isn't in an expression, to the end of the format string."""
+        source, quote = self.source, self.quote
+        while i is not None and i < len(source):
+            if source.startswith(quote, i):
+                if self.fields:
+                    self.found(unclosed_f_str_field_message, self.fields[-1])
+                return
+            char = source[i]
+            if char == "\n" and len(quote) == 1:
+                if self.fields:
+                    self.found(unclosed_f_str_field_message, self.fields[-1])
+                return
+            # (as in Python, there aren't any escaped braces in format specs)
+            if char in "{}" and not self.fields and source[i + 1:i + 2] == char:
+                i += 2
+            elif char == "{":
+                self.fields.append(i)
+                if len(self.fields) > 3:
+                    self.found("format specifications can only be nested two deep, as in f'{x:{y:{z}}}'", i)
+                    return
+                i = self.scan_expr(i + 1)
+            elif char == "}":
+                if not self.fields:
+                    self.found("single '}' in format string (escape braces by doubling to '{{' and '}}')", i)
+                    return
+                self.fields.pop()
+                i += 1
+            else:
+                match = f_str_text_re.match(source, i)
+                # (a raw string can't have an escape with braces in it)
+                i = i + 1 if self.raw and match.group().startswith("\\N{") else match.end()
+        if i is not None:
+            self.reached_end = True
+            if self.fields:
+                self.found(unclosed_f_str_field_message, self.fields[-1])
+
+    def scan_expr(self, start):
+        """Scan the expression from start and what comes after it, up to the format spec or the end of the replacement field. Returns
+        where that is, or None if there's something wrong."""
+        source, quote = self.source, self.quote
+        field_start = self.fields[-1]
+        opens = []
+        # (whether something that could be a value was right before this)
+        after_operand = had_newline = False
+        comment = nested_str = None
+        i = start
+        while i < len(source):
+            match = f_str_expr_token_re.match(source, i)
+            kind, text = match.lastgroup, match.group()
+            if kind == "space":
+                had_newline = had_newline or "\n" in text
+            elif kind == "comment":
+                comment = i
+            elif kind == "quote":
+                str_match = self.quoted_string_regex.match(source, i)
+                if str_match is None or source.startswith(quote, i) and (
+                    after_operand and not self.is_valid
+                    # (as in the """ after '{x' that ends the format string and starts another)
+                    or not str_match.group().startswith(quote)
+                ):
+                    if source.startswith(quote, i):
+                        self.found_unclosed(opens)
+                    else:
+                        self.found(
+                            "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)"
+                            if not source.startswith(text * 3, i) else "unclosed string (nothing closes the " + text * 3 + " here)",
+                            i,
+                        )
+                    return None
+                if source.startswith(quote, i) and "}" in str_match.group():
+                    nested_str = i
+                i = str_match.end()
+                after_operand = had_newline = False
+                continue
+            # (as in a triple-quoted string with '{x' on one line of it)
+            elif kind == "name" and had_newline and after_operand and not opens and text not in hard_keywords + ("matches", "then"):
+                break
+            elif text in open_chars:
+                opens.append(i)
+            elif text == "}" and not opens or text in ("!", ":") and not opens:
+                return self.scan_field_end(start, i)
+            elif text in close_chars:
+                if not opens:
+                    self.found("unmatched close '" + text + "'", i)
+                    return None
+                open_loc = opens.pop()
+                if close_char_for(source[open_loc]) != text:
+                    self.found("mismatched open '" + source[open_loc] + "' and close '" + text + "'", open_loc, i + 1)
+                    return None
+            if kind not in ("space", "comment"):
+                # (a prefix is part of the string after it)
+                is_prefix = re.match(r"[a-zA-Z]{1,3}[\"']", source[i:i + 4]) is not None and all(char in "bdfrtuBDFRTU" for char in text)
+                after_operand = text in close_chars or kind == "name" and text not in hard_keywords + ("matches", "then") and not is_prefix
+                had_newline = False
+            i = match.end()
+        else:
+            self.reached_end = True
+        if nested_str is not None and len(quote) == 1:
+            self.found("unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", nested_str)
+        elif comment is not None and quote in source[comment:].split("\n", 1)[0]:
+            self.found("unclosed open '{' in format string (the '#' after it starts a comment, which goes on until the end of the line)", field_start)
+        else:
+            self.found_unclosed(opens)
+        return None
+
+    def found_unclosed(self, opens):
+        """Record that the last of the given brackets, or else the replacement field, isn't closed."""
+        if opens:
+            self.found("unclosed open '" + self.source[opens[-1]] + "'", opens[-1])
+        else:
+            self.found(unclosed_f_str_field_message, self.fields[-1])
+
+    def scan_field_end(self, start, end):
+        """Scan what comes after the expression from start to end. Returns where what's after that is, or None if there's something wrong."""
+        self.exprs.append((start, end))
+        if not self.source[start:end].strip():
+            self.found("empty expression in format string", self.fields[-1], end + 1)
+            return None
+        if self.source[end] == "!":
+            match = f_str_conversion_re.match(self.source, end)
+            if match.group(1).rstrip() not in ("r", "s", "a"):
+                self.found("invalid conversion '" + match.group().strip() + "' in format string (expected '!r', '!s', or '!a')", end, end + len(match.group().rstrip()))
+                return None
+            end = match.end()
+            if self.source[end:end + 1] not in (":", "}"):
+                self.found(unclosed_f_str_field_message, self.fields[-1])
+                return None
+        # (the end of the field is left for scan_text)
+        return end + 1 if self.source[end] == ":" else end
 
 
 # -----------------------------------------------------------------------------------------------------------------------

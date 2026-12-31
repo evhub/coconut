@@ -34,6 +34,9 @@ import re
 from coconut.constants import (
     all_builtins,
     python_builtins,
+    python_exceptions,
+    coconut_specific_builtins,
+    coconut_exceptions,
     max_reparsed_lines_factor,
     min_reparsed_lines,
     open_chars,
@@ -98,6 +101,8 @@ operator_name_regex = lazy_regex(r"\boperator[ \t]+([^\s,)]+)", re.U)
 unknown_operator_regex = lazy_regex(r"^unknown operator '([^']+)'", re.U)
 symbols_regex = lazy_regex(r"[^\s\w,()\[\]{}\"'#]+", re.U)
 
+loop_regex = lazy_regex(r"[ \t]*(?:async[ \t]+)?(?:match[ \t]+)?(?:for|while)\b")
+in_def_regex = lazy_regex(r"(?<![\w.])def\b", re.U)
 def_regex = lazy_regex(def_prefixes + r"def\b", re.U)
 case_def_regex = lazy_regex(r"(?:\w+[ \t]+)*?case[ \t]+(?:\w+[ \t]+)*?def\b", re.U)
 async_def_regex = lazy_regex(r"(?:\w+[ \t]+)*?async[ \t]+(?:\w+[ \t]+)*?def\b", re.U)
@@ -867,6 +872,7 @@ keyword_aliases = {
     "elif": "if",
     "when": "if",
     "in": "from",
+    "delete": "del",
 }
 # what each operator could have been meant to be
 meant_ops = {
@@ -907,6 +913,114 @@ def is_typo_of(word, kwd):
         or word_rest == kwd_rest[1:]
         or word_rest[:2] == kwd_rest[1::-1] and word_rest[2:] == kwd_rest[2:]
     )
+
+
+# the keys on a keyboard, each row starting about half a key to the right of the one above
+key_rows = ("1234567890", "qwertyuiop", "asdfghjkl;", "zxcvbnm,./")
+
+
+def are_near_keys(char, other):
+    """Whether the keys for the two given characters are next to each other."""
+    positions = [
+        (row_ind, row.index(c) + row_ind * 0.5)
+        for c in (char.lower(), other.lower())
+        for row_ind, row in enumerate(key_rows)
+        if c in row
+    ]
+    return len(positions) == 2 and all(abs(pos - other_pos) <= 1 for pos, other_pos in zip(*positions))
+
+
+def is_near_typo_of(word, kwd):
+    """Whether word is_typo_of kwd without being a different character that isn't next to the right one on the keyboard, for words that are
+    so short that they're likely to be something else, such as the 'xs' in 'f xs[0]', which isn't 'is'."""
+    diffs = [(char, other) for char, other in zip(word, kwd) if char != other]
+    return is_typo_of(word, kwd) and (len(word) != len(kwd) or len(diffs) != 1 or word.lower() == kwd.lower() or are_near_keys(*diffs[0]))
+
+
+def typo_rank(name, other):
+    """How unlikely it is that the given name was meant to be the other one (from 0 to 2), or None if there's no telling."""
+    simple_name, simple_other = (word.lower().replace("_", "") for word in (name, other))
+    if not simple_name or not simple_other or name == other:
+        return None
+    if simple_name == simple_other:
+        # (a class and an instance of it are often named the same other than in the case of the first letter)
+        return 0 if name[0] == other[0] else 1
+    if not is_typo_of(name, other):
+        return None
+    if len(name) < 2 or len(other) < 2:
+        # (as in 'x' for 'xs' or 'xx' for 'x')
+        return 1 if name[0] == other[0] and (len(name) < 2 or name[1] in (name[0], "s")) else None
+    changed = [(char, other_char) for char, other_char in zip(name, other) if char != other_char]
+    if len(name) == len(other) and len(changed) == 1:
+        # (different names are often that similar if they're short, and names with different numbers in them, like 'x1' and 'x2', always are)
+        if len(name) < 5 and not (len(name) > 2 and are_near_keys(*changed[0])) or all(char.isdigit() for char in changed[0]):
+            return None
+        return 2
+    return 1
+
+
+def has_doubled_letter(name, other):
+    """Whether name is the other one with one of its letters twice in a row."""
+    return any(name[i] == name[i - 1] and name[:i] + name[i + 1:] == other for i in range(1, len(name)))
+
+
+# (in a fixed order, since which one is suggested can depend on it)
+suggested_builtins = tuple(
+    name for name in coconut_specific_builtins + python_builtins + python_exceptions + coconut_exceptions if not name.startswith("_")
+)
+
+
+builtin_types = ("str", "int", "float", "bool", "bytes", "list", "dict", "set", "tuple", "object", "type", "complex", "frozenset")
+
+
+def closest_names(name, name_sets, is_called, is_type=False):
+    """Get the names that the given undefined name is the most likely to be a misspelling of, if any, from the given sets of the names that
+    are defined where it is, innermost first, and the built-ins. is_called is whether it's used as a function, and is_type whether it's used as a type."""
+    found = []  # [((how unlikely it is, how far out it's defined), name), ...]
+    seen = set()
+    for i, names in enumerate(name_sets):
+        for other in sorted(names - seen):
+            rank = None if abs(len(other) - len(name)) > 1 and "_" not in other + name or other.startswith("_coconut") else typo_rank(name, other)
+            # (a class that isn't defined usually hasn't been imported, rather than being meant to be a variable that's named after it, as
+            #  'Point' and 'point' often are)
+            if rank is not None and (name[1:] != other[1:] or name[0].lower() != other[0].lower() or is_called and other[0].isupper()):
+                found.append(((rank, i), other))
+        seen |= names
+    if len(name) > 2 or is_type:
+        for other in suggested_builtins if len(name) > 2 else builtin_types:
+            rank = None if other in seen or abs(len(other) - len(name)) > 1 and "_" not in other + name else typo_rank(name, other)
+            # (what's called is more likely to be one of these, while, for example, 'lst' and 'maps' are likely names for something else)
+            if rank == 2 and len(name) < 7:
+                continue
+            if rank == 1 and not is_called and not (is_type and other in builtin_types) and sorted(name) != sorted(other) and not has_doubled_letter(name, other):
+                if len(name) < 5 or name == other + "s":
+                    continue
+            if rank is not None:
+                found.append(((rank, len(name_sets)), other))
+                # (some built-ins are in more than one of the lists)
+                seen.add(other)
+    if not found:
+        return []
+    best = min(key for key, _ in found)
+    return [other for key, other in found if key == best]
+
+
+# the keywords that can be suggested for an undefined name (the rest can be names too, so they'd be valid anywhere that a name is)
+suggested_keywords = tuple(
+    kwd for kwd in typo_keywords if kwd not in ("match", "case", "data", "then", "where", "type", "union", "operator", "addpattern", "copyclosure", "final", "recursive", "lazy")
+)
+
+
+def closest_keywords(name):
+    """Get the keywords that the given undefined name could be a misspelling of, most likely first."""
+    ranked = []
+    for i, kwd in enumerate(suggested_keywords):
+        rank = typo_rank(name, kwd) if len(name) > 1 else None
+        # (nearly any short name is similar to these)
+        if rank is None or len(kwd) == 2 and rank and sorted(name) != sorted(kwd) and set(name) != set(kwd):
+            continue
+        ranked.append((rank, i, kwd))
+    return [kwd for _, _, kwd in sorted(ranked)]
 
 
 class Fix(object):
@@ -1026,6 +1140,16 @@ class FixFinder(object):
         """How many fixes to check."""
         return max(min(max_fix_chars_checked // len(self.get_code()), max_fixes_checked), min_fixes_checked)
 
+    @property
+    def in_function(self):
+        """Whether the statement is in a function."""
+        return any(in_def_regex.search(line) for line in self.before + [self.text[:self.stop_loc]])
+
+    @property
+    def in_loop(self):
+        """Whether the statement is in a loop."""
+        return any(loop_regex.match(line) for line in self.before + [self.text[:self.stop_loc]])
+
     def get_line_col(self, loc):
         """Get the line and column in the source code of a location in the statement."""
         before = self.text[:loc]
@@ -1043,7 +1167,7 @@ class FixFinder(object):
 
     def get_meant_kwds(self, name):
         """Get the keywords that the given name could be a misspelling of, most likely first."""
-        kwds = [kwd for kwd in typo_keywords if is_typo_of(name, kwd)]
+        kwds = [kwd for kwd in typo_keywords if (is_typo_of if len(kwd) > 2 else is_near_typo_of)(name, kwd)]
         # (not if it's used anywhere else, or is a builtin, as in 'int x = 5')
         if kwds and all(kwd.lower() != name.lower() for kwd in kwds) and (
             name in all_builtins or name in python_builtins or len(re.findall(r"\b" + re.escape(name) + r"\b", "\n".join(self.lines), re.U)) > 1

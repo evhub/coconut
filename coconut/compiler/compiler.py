@@ -124,6 +124,7 @@ from coconut.constants import (
     often_unimported_names,
     other_language_annotations,
     other_language_constants,
+    other_language_keywords,
     other_language_function_advice,
     other_language_functions,
     other_language_generic_types,
@@ -233,7 +234,7 @@ from coconut.terminal import (
 from coconut.compiler.match_iterators import (
     share_iterators,
 )
-from coconut.compiler.error_recovery import SourceRepairer, get_fix_finders
+from coconut.compiler.error_recovery import SourceRepairer, Fix, FixFinder, get_fix_finders, closest_names, closest_keywords
 from coconut.compiler.nested_calls import (
     Loop,
     split_nested_calls,
@@ -300,6 +301,11 @@ from coconut.compiler.parse_errors import (
     char_message,
     diagnose_parse_error,
     find_unclosed_string,
+    FStrScanner,
+    f_str_start_re,
+    not_f_str_expr_message,
+    line_col_to_loc,
+    loc_to_line_col,
     misindented_statement,
     misplaced_bracket,
     unexpected_token,
@@ -323,7 +329,10 @@ from coconut.compiler.parse_errors import (
     previous_lines,
     why_no_colon_in_op,
     line_bounds,
+    operand_keywords,
+    indent_chars,
     enclosing_header,
+    other_function_of,
     enclosing_where,
     indentation_of,
     strip_line,
@@ -1389,6 +1398,8 @@ class Compiler(Grammar, CompilerSettings):
         self.missing_defs = defaultdict(list)
         self.explained_mistakes = set()
         self.undefined_name_locs = set()
+        # the names that undefined ones look like misspellings of, which are then used, so it doesn't matter if nothing else does
+        self.meant_names_found = set()
         # the names that where blocks bind (see other_where_with)
         self.where_names = set()
         # the names of the imports that got a warning about being shadowed
@@ -3079,12 +3090,13 @@ class Compiler(Grammar, CompilerSettings):
             self.err_lines_cache = (original, lines, starts)
         return self.err_lines_cache[1:]
 
-    def make_err(self, errtype, message, original, loc=0, ln=None, extra=None, reformat=True, endpoint=None, include_causes=False, use_startpoint=False, suggestion=None, keeps_meaning=False, **kwargs):
+    def make_err(self, errtype, message, original, loc=0, ln=None, extra=None, reformat=True, endpoint=None, include_causes=False, use_startpoint=False, suggestion=None, keeps_meaning=False, is_guess=False, **kwargs):
         """Generate an error of the specified type.
 
         suggestion, if given, is (old, new), a replacement of the text old at or near the error with new that fixes it
         (offered by editors as a quick fix), or a function that gets that (or None) for the source that the error is about.
-        keeps_meaning is for when making it can't change what the code does, so that the formatter makes it."""
+        keeps_meaning is for when making it can't change what the code does, so that the formatter makes it, and is_guess
+        for when it's only what was probably meant, so that editors don't make it along with all the others at once."""
         logger.log_loc("raw_loc", original, loc)
         logger.log_loc("raw_endpoint", original, endpoint)
         raw_loc = loc
@@ -3272,6 +3284,7 @@ class Compiler(Grammar, CompilerSettings):
         if suggestion is not None and suggestion[0] and suggestion[0] != suggestion[1]:
             err.suggestion = tuple(suggestion)
             err.keeps_meaning = keeps_meaning
+            err.is_guess = is_guess
         err.is_unexplained = is_unexplained
         if is_parse_err and highest_parse_loc is not None:
             err.at_end = "\n" not in original[max(raw_loc, highest_parse_loc):].rstrip()
@@ -3601,16 +3614,20 @@ class Compiler(Grammar, CompilerSettings):
                 raise self.make_syntax_err(err, inner_original)
             except ParseBaseException as err:
                 if not co_expr.strip():
-                    raise CoconutDeferredSyntaxError("empty expression in format string", loc)
+                    raise self.make_f_str_text_err(original, loc, "empty expression in format string")
                 # (the ':' of a lambda that isn't in parentheses starts the format specification)
                 if self.f_str_lambda_params_regex.search(co_expr):
-                    raise CoconutDeferredSyntaxError("a 'lambda' in a format string has to be in parentheses, since the first ':' starts the format specification (or use '=>', as in f'{x => x + 1}')", loc)
+                    raise self.make_f_str_expr_err(
+                        original, loc, expr_ind,
+                        "a 'lambda' in a format string has to be in parentheses, since the first ':' starts the format specification (or use '=>', as in f'{x => x + 1}')",
+                        is_explained=True,
+                    )
                 diagnosis = self.diagnose_parse_err(inner_original, err.loc)
                 # (err.loc can be before an operator that's missing an operand, as in f"{x +}" or f"{f(x +)}")
                 message = missing_operand_message(pre_procd.rstrip()) or missing_operand_in_brackets_message(pre_procd) if diagnosis is None else diagnosis[0]
-                raise CoconutDeferredSyntaxError(
+                raise self.make_f_str_expr_err(
+                    original, loc, expr_ind,
                     "parsing failed for format string expression: " + co_expr + ("" if message is None else " (" + message + ")"),
-                    loc,
                 )
             uses_code_before = self.uses_code_added_before(parsed)
             if not uses_code_before:
@@ -4255,7 +4272,7 @@ class Compiler(Grammar, CompilerSettings):
             string_annotation_names = deleted_names = None
             in_init_file = self.is_init_file if self.filename is None else os.path.splitext(self.filename)[0] == "__init__"
             for name, info in self.name_info.items():
-                if info["imported"] and not info["referenced"] and name not in exported_names and not (name.startswith("__") and name.endswith("__")):
+                if info["imported"] and not info["referenced"] and name not in exported_names and name not in self.meant_names_found and not (name.startswith("__") and name.endswith("__")):
                     # (that something else was defined with the same name before the import got used was already warned about)
                     if name in self.shadowed_import_names:
                         continue
@@ -4883,25 +4900,117 @@ class Compiler(Grammar, CompilerSettings):
             raised_err = err
         if isinstance(raised_err, CoconutStyleError):
             raised_err = self.add_other_style_errs(raised_err, inputstring, parser, preargs, postargs, **parse_kwargs)
-        if raised_err.is_unexplained or not (
-            isinstance(raised_err, (CoconutStyleError, CoconutTargetError, CoconutInternalException))
-            # (what's wrong is already clear)
-            or self.clear_err_msg_regex.search(raised_err.bare_message)
-        ):
-            raised_err = self.explain_with_fix(raised_err, parser, preargs, postargs, parse_kwargs)
+        raised_err = self.explain_err(raised_err, parser, preargs, postargs, parse_kwargs)
         if self.finds_other_errs:
             raised_err = self.add_other_syntax_errs(raised_err, inputstring, parser, preargs, postargs, **parse_kwargs)
         raise raised_err
 
     clear_err_msg_regex = lazy_compile_regex(r"' instead of '|own lines?\b|go in an indented block")
 
+    def explain_err(self, err, parser, preargs, postargs, parse_kwargs):
+        """Get an error that says what's wrong more clearly than the given one, if there's anything more to say."""
+        if err.f_str_expr is not None:
+            return self.explain_f_str_expr_err(err, parse_kwargs)
+        if err.is_unexplained or not (
+            isinstance(err, (CoconutStyleError, CoconutTargetError, CoconutInternalException))
+            # (what's wrong is already clear)
+            or self.clear_err_msg_regex.search(err.bare_message)
+        ):
+            return self.explain_with_fix(err, parser, preargs, postargs, parse_kwargs)
+        return err
+
+    @contextmanager
+    def reparsing(self, parse_kwargs):
+        """Run the block, which parses something else to say more about an error, then put back what's needed for the error itself."""
+        kept_attrs = dict((attr, getattr(self, attr)) for attr in ("original_lines", "num_lines", "done_parsing", "done_preprocessing"))
+        kept_state = (self.temp_var_counts.copy(), list(self.operators), list(self.operator_repl_table)) if parse_kwargs["keep_state"] else None
+        try:
+            yield
+        except CoconutException:
+            # (such as for code that's nested too deeply)
+            logger.log_exc()
+        except Exception:
+            # (a bug here shouldn't hide the actual error)
+            if DEVELOP:
+                raise
+            logger.log_exc()
+        finally:
+            for attr, value in kept_attrs.items():
+                setattr(self, attr, value)
+            if kept_state is not None:
+                self.temp_var_counts, self.operators, self.operator_repl_table = kept_state
+
+    def explain_f_str_expr_err(self, err, parse_kwargs):
+        """Get the same error for the format string expression that the given error is about as there would be outside of a format string."""
+        source_lines = self.original_lines
+        start, text = err.f_str_expr
+        before = "_ = "
+        # (which needs the custom operators that were declared before it)
+        parse_kwargs = dict(parse_kwargs, use_cache=False, codepath=None, keep_state=True)
+        with self.reparsing(parse_kwargs):
+            try:
+                self.parse_once(before + text + "\n", self.file_parser, {}, {}, style_errs=[], only_parse=True, **parse_kwargs)
+            except CoconutSyntaxError as new_err:
+                new_err = self.explain_err(new_err, self.file_parser, {}, {}, parse_kwargs)
+                if new_err.location is None or new_err.line or new_err.end_line or new_err.end_col < len(before):
+                    return err
+                source = "\n".join(source_lines)
+                locs = [start + min(max(col - len(before), 0), len(text)) for col in (new_err.col, new_err.end_col)]
+                # (a statement could go on there, but an expression can't)
+                if "a new line" not in new_err.bare_message:
+                    return self.with_fix(err, source_lines, new_err.bare_message, sum((loc_to_line_col(source, loc) for loc in locs), ()), new_err.suggestion)
+            # (then it's fine as part of a statement, but not here)
+            message = not_f_str_expr_message(self.string_or_comment_regex.sub(lambda match: "_" * len(match.group()), text))
+            if message is not None:
+                return self.with_fix(err, source_lines, message, err.location, None)
+        return err
+
+    def scan_f_str(self, original, loc):
+        """Find the format string at loc in the source. Returns (the source, the FStrScanner for it), or None if it can't be found."""
+        location = self.make_err(CoconutSyntaxError, None, original, loc).location
+        if location is None:
+            return None
+        source = "\n".join(self.original_lines)
+        start_match = f_str_start_re.match(source, line_col_to_loc(source, *location[:2]))
+        if start_match is None:
+            return None
+        return source, FStrScanner(source, start_match.end() - 1, "r" in start_match.group().lower(), self.python_quoted_string_regex, is_valid=True)
+
+    def make_f_str_text_err(self, original, loc, message):
+        """Make the error for the format string at loc in the processed source, which there's something wrong with outside of its expressions."""
+        err = self.make_err(CoconutSyntaxError, message, original, loc)
+        found = self.scan_f_str(original, loc)
+        if found is None or found[1].message is None:
+            return err
+        source, scanner = found
+        location = loc_to_line_col(source, scanner.loc) + loc_to_line_col(source, scanner.endpoint)
+        return self.with_fix(err, self.original_lines, scanner.message, location, None, errtype=CoconutSyntaxError)
+
+    def make_f_str_expr_err(self, original, loc, expr_ind, message, is_explained=False):
+        """Make the error for the given expression of the format string at loc in the processed source."""
+        err = self.make_err(CoconutParseError, message, original, loc)
+        found = self.scan_f_str(original, loc)
+        if found is None or expr_ind >= len(found[1].exprs):
+            return err
+        source, scanner = found
+        start, end = scanner.exprs[expr_ind]
+        text = source[start:end]
+        start += len(text) - len(text.lstrip())
+        text = text.strip()
+        err = self.with_fix(err, self.original_lines, message, loc_to_line_col(source, start) + loc_to_line_col(source, start + len(text)), None)
+        if not is_explained:
+            # (with line breaks and comments, which can only be there because of the braces, blanked out)
+            err.f_str_expr = start, self.string_or_comment_regex.sub(
+                lambda match: match.group() if match.group("string") else " " * len(match.group()), text,
+            ).replace("\n", " ")
+        return err
+
     def explain_with_fix(self, err, parser, preargs, postargs, parse_kwargs):
         """Get an error that says which token is wrong in the statement that the given parse error is about, if changing just one of them
         gives something that can be parsed. If the error already has an explanation, only look for what's clearly wrong."""
         if err.location is None or self.done_parsing or not self.done_preprocessing:
             return err
-        kept_attrs = dict((attr, getattr(self, attr)) for attr in ("original_lines", "num_lines", "done_parsing", "done_preprocessing"))
-        kept_state = (self.temp_var_counts.copy(), list(self.operators), list(self.operator_repl_table)) if parse_kwargs["keep_state"] else None
+        source_lines = self.original_lines
         parse_kwargs = dict(parse_kwargs, use_cache=False, codepath=None)
 
         def get_err(code):
@@ -4910,8 +5019,8 @@ class Compiler(Grammar, CompilerSettings):
             except CoconutSyntaxError as new_err:
                 return new_err
             return None
-        try:
-            for finder in get_fix_finders(self.original_lines, err.line, err.col, clear_only=not err.is_unexplained):
+        with self.reparsing(parse_kwargs):
+            for finder in get_fix_finders(source_lines, err.line, err.col, clear_only=not err.is_unexplained):
                 fixes = finder.get_fixes() if err.is_unexplained else finder.get_clear_fixes()
                 if not fixes:
                     continue
@@ -4927,28 +5036,15 @@ class Compiler(Grammar, CompilerSettings):
                         if message.startswith("unexpected ") and cause_ind != -1:
                             message += err.bare_message[cause_ind:]
                         return self.with_fix(
-                            err, kept_attrs["original_lines"], message, finder.get_line_col(fix.loc[0]) + finder.get_line_col(fix.loc[1]), fix.suggestion,
+                            err, source_lines, message, finder.get_line_col(fix.loc[0]) + finder.get_line_col(fix.loc[1]), fix.suggestion,
                         )
-        except CoconutException:
-            # (such as for code that's nested too deeply)
-            logger.log_exc()
-        except Exception:
-            # (a bug here shouldn't hide the actual error)
-            if DEVELOP:
-                raise
-            logger.log_exc()
-        finally:
-            for attr, value in kept_attrs.items():
-                setattr(self, attr, value)
-            if kept_state is not None:
-                self.temp_var_counts, self.operators, self.operator_repl_table = kept_state
         return err
 
-    def with_fix(self, err, source_lines, message, location, suggestion):
-        """Get the given parse error with the given message, location in the source, and suggested fix instead of its own."""
+    def with_fix(self, err, source_lines, message, location, suggestion, errtype=CoconutParseError):
+        """Get the given error with the given message, location in the source, and suggested fix instead of its own."""
         line, col, end_line, end_col = location
         snippet = source_lines[line].expandtabs(tabideal)
-        new_err = CoconutParseError(
+        new_err = errtype(
             message,
             snippet,
             len(source_lines[line][:col].expandtabs(tabideal)),
@@ -5270,6 +5366,18 @@ class Compiler(Grammar, CompilerSettings):
             raise self.make_err(CoconutParseError, char_message(match.group()), original, loc + match.start(), reformat=False)
         return code
 
+    def make_f_str_err(self, message, inputstring, loc, hold):
+        """Make the error for a format string, given its hold from str_proc, that says what's wrong with it, if that can be found, or else
+        the given message at loc (or, if that's None, return None)."""
+        scanner = FStrScanner(inputstring, hold["loc"], hold["raw"], self.python_quoted_string_regex)
+        if scanner.message is not None:
+            message, loc = scanner.message, scanner.loc
+        elif message is None:
+            return None
+        err = self.make_err(CoconutSyntaxError, message, inputstring, loc, reformat=False, endpoint=scanner.endpoint)
+        err.at_end = scanner.reached_end
+        return err
+
     def str_proc(self, inputstring, check_markers=True, **kwargs):
         """Process strings and comments."""
         # (these are rare, so find out whether there are any at once)
@@ -5333,7 +5441,7 @@ class Compiler(Grammar, CompilerSettings):
                             hold["paren_level"] += paren_change(c)
                             hold["exprs"][-1] += c
                         elif hold["paren_level"] > 0:
-                            raise self.make_err(CoconutSyntaxError, "imbalanced parentheses in format string expression", inputstring, i, reformat=False)
+                            raise self.make_f_str_err("imbalanced parentheses in format string expression", inputstring, i, hold)
                         elif self.end_f_str_expr_regex.match(inputstring, i):
                             hold["in_expr"] = False
                             hold["str_parts"].append(c)
@@ -5361,7 +5469,7 @@ class Compiler(Grammar, CompilerSettings):
                         if c == "{" and field_depth == 1:
                             self.str_hold_contents(hold, append=c)
                         elif c == "}":
-                            raise self.make_err(CoconutSyntaxError, "empty expression in format string", inputstring, i, reformat=False)
+                            raise self.make_f_str_err("empty expression in format string", inputstring, i, hold)
                         else:
                             hold["in_expr"] = True
                             hold["field_depth"] = field_depth
@@ -5399,9 +5507,9 @@ class Compiler(Grammar, CompilerSettings):
                         if is_f:
                             # handle dangling detections
                             if hold["saw_brace"]:
-                                raise self.make_err(CoconutSyntaxError, "format string ends with unescaped brace (escape by doubling to '{{')", inputstring, i, reformat=False)
+                                raise self.make_f_str_err("format string ends with unescaped brace (escape by doubling to '{{')", inputstring, i, hold)
                             if hold["in_expr"]:
-                                raise self.make_err(CoconutSyntaxError, "imbalanced braces in format string (escape braces by doubling to '{{' and '}}')", inputstring, i, reformat=False)
+                                raise self.make_f_str_err("imbalanced braces in format string (escape braces by doubling to '{{' and '}}')", inputstring, i, hold)
                         out.append(self.wrap_str_hold(hold))
                         hold = None
                     # add a line skip if c is inside the string (not done) and we wont be seeing this c again (not rerun)
@@ -5410,6 +5518,10 @@ class Compiler(Grammar, CompilerSettings):
                             # (a backslash right before the linebreak continues the string onto the next line)
                             contents = self.str_hold_contents(hold)
                             if not contents.endswith("\n") or count_end(contents[:-1], "\\") % 2 != 1:
+                                if hold["type"] == "f string" and hold["exprs"]:
+                                    err = self.make_f_str_err(None, inputstring, i, hold)
+                                    if err is not None:
+                                        raise err
                                 # (pointing at where the string starts, unless that's on a line before this one)
                                 line_start = inputstring.rfind("\n", 0, i) + 1
                                 if hold["loc"] >= line_start:
@@ -5515,6 +5627,10 @@ class Compiler(Grammar, CompilerSettings):
                 out.append(c)
             i += 1
 
+        if hold is not None and hold["type"] == "f string" and hold["exprs"]:
+            err = self.make_f_str_err(None, inputstring, i, hold)
+            if err is not None:
+                raise err
         if hold is not None and "loc" in hold:
             # (pointing at where the string starts, since its end is the end of the input)
             err = self.make_err(
@@ -11254,6 +11370,8 @@ if TYPE_CHECKING:
     quotable_regex = lazy_compile_regex(r"[^" + strwrapper + unwrapper + r"\n\f]+\Z", re.U)
     computed_value_regex = lazy_compile_regex(r"[^\n]*?(?:[-+*/%<>]|[=!]=|\b(?:in|is|not)\b|[fF][rR]?" + strwrapper + r")", re.U)
 
+    first_word_then_value_regex = lazy_compile_regex(r"([^\W\d]\w*)[ \t]+(?:[\w(\[{" + strwrapper + r"]|-\w)", re.U)
+
     def check_unreturned_value(self, original, loc, end):
         """Check for a statement at loc, up to end, that just computes something, as in 'x + 1', at the end of a function that doesn't
         return it, as in 'def f(x): x + 1', where, in many other languages, the function would. Returns an error to return if there
@@ -11261,6 +11379,12 @@ if TYPE_CHECKING:
         if not self.computed_value_regex.match(original, loc):
             return None
         source = self.comment_ref_regex.sub("", original[loc:end if end != -1 else len(original)]).rstrip()
+        # (check_undefined_name says what's wrong with what's probably a misspelled keyword, as in 'retrun x + 1')
+        first_match = self.first_word_then_value_regex.match(source)
+        if first_match and closest_keywords(first_match.group(1)) and not (
+            first_match.group(1) in self.name_info and self.name_info[first_match.group(1)]["assigned"]
+        ):
+            return None
         names = computed_value_names(self.str_ref_regex.sub("''", source).replace("\n", " ").replace("\f", " "))
         if names is None:
             return None
@@ -21157,12 +21281,12 @@ if not TYPE_CHECKING:
             depth = next_f_str_field_depth(depth, part, raw)
             depths.append(depth)
         if depths.pop() != 1:
-            raise CoconutDeferredSyntaxError("imbalanced braces in format string (escape braces by doubling to '{{' and '}}')", loc)
+            raise self.make_f_str_text_err(original, loc, "imbalanced braces in format string (escape braces by doubling to '{{' and '}}')")
         if max(depths or [0]) > 3:
-            raise CoconutDeferredSyntaxError("format specifications can only be nested two deep, as in f'{x:{y:{z}}}'", loc)
+            raise self.make_f_str_text_err(original, loc, "format specifications can only be nested two deep, as in f'{x:{y:{z}}}'")
         text_error = f_str_text_error(string_parts, depths, raw)
         if text_error is not None:
-            raise CoconutDeferredSyntaxError(text_error, loc)
+            raise self.make_f_str_text_err(original, loc, text_error)
 
         # handle Python 3.8 f string = specifier
         for i, expr in enumerate(exprs):
@@ -25753,7 +25877,7 @@ else:
                 )
                 suggestion = (original[loc - len(start_match.group(0)):loc + len(name) + stop_match.end()], "range(" + start + ", " + stop + ")")
         # printing functions from other languages, as in 'console.log(...)'
-        print_match = re.match(other_language_prints[name] + r"(?=[ \t]*\()", original[loc:]) if name in other_language_prints and suggestion is None else None
+        print_match = re.match(other_language_prints[name] + r"(?=[ \t]*\(|[ \t]+[^\W\d])(?![ \t]+(?:in|is|if|and|or|not|else|for|then|as)\b)", original[loc:], re.U) if name in other_language_prints and suggestion is None else None
         if print_match:
             message = "found undefined name '{name}' (to print, use 'print(...)')".format(name=name)
             suggestion = (print_match.group(0), "print")
@@ -25833,7 +25957,7 @@ else:
             message = "found undefined name '{name}' (did you mean '{constant}'?)".format(name=name, constant=other_language_constants[name])
             suggestion = (name, other_language_constants[name])
         # names from the standard library that haven't been imported, as in 'math.pi' or 'class A(Protocol)'
-        if message == generic_message and not self.may_get_defined_later(scope, expr_setnames_context):
+        if message == generic_message and not self.may_get_defined_later(scope, expr_setnames_context) and not self.is_explained_name(name, scope):
             if name in often_unimported_names:
                 message = "found undefined name '{name}' (to use the one from '{module}', add 'from {module} import {name}')".format(
                     name=name,
@@ -25849,10 +25973,57 @@ else:
                 + " the name '{name}', use 'except E as {name}:')"
             ).format(name=name)
             suggestion = (except_match.group(1) + name, " as " + name)
+        is_guess = False
+        # what another language calls a keyword, as in 'delete x', or a misspelling, as in 'retrun x'
+        if (
+            message == generic_message
+            and not self.is_explained_name(name, scope)
+            and not self.has_noqa_comment(original, loc)
+            and not (self.interpreter_has_more_input and self.may_get_defined_later(scope, expr_setnames_context))
+        ):
+            meant_kwd = other_language_keywords.get(name) if original.startswith(name, loc) and re.search(r"(?:\A|[:;])[ \t]*\Z", before.lstrip(indent_chars)) else None
+            if meant_kwd is not None and re.match(r"[ \t]+[^\W\d][\w.]*[ \t]*(?:,|\n|#|" + closeindent + r"|\Z)", original[loc + len(name):], re.U):
+                meant = [meant_kwd]
+            else:
+                meant = self.meant_names(original, loc, name, scope, expr_setnames_context)
+                is_guess = True
+            if 0 < len(meant) <= 2:
+                message = "found undefined name '{name}' (did you mean {meant}?)".format(
+                    name=name,
+                    meant=" or ".join("'" + other + "'" for other in meant),
+                )
+                suggestion = (name, meant[0]) if len(meant) == 1 else None
+                self.meant_names_found.update(meant)
+                # (then what's after it isn't undefined, but what it's supposed to import)
+                if meant == ["import"]:
+                    self.explained_names.append((scope, set(re.findall(r"\w+", original[loc + len(name):line_bounds(original, loc)[1]], re.U))))
+            else:
+                # a ',' instead of the '.' after a module, as in 'os,path'
+                module_match = re.search(r"(?<![\w.])([^\W\d]\w*),\Z", before, re.U) if original.startswith(name, loc) else None
+                # a comparison instead of a keyword argument, as in 'f(key==1)'
+                keyword_match = re.match(r"==(?![= \t])", original[loc + len(name):]) if original.startswith(name, loc) and re.search(r"[(,][ \t]*\Z", before) else None
+                open_index = unclosed_bracket(original, loc) if keyword_match else None
+                # a variable of another function
+                other_local = self.other_local_name(original, loc, name)
+                if module_match and re.search(r"(?<![\w.])import[ \t]+(?:[^\n]*[ \t,])?" + module_match.group(1) + r"[ \t]*(?:[,\n;#]|\Z)", original) and not re.search(
+                    r"(?<![\w.])from[ \t][^\n]*[ \t]import[ \t][^\n]*\b" + module_match.group(1) + r"\b", original,
+                ):
+                    module = module_match.group(1)
+                    message = "found undefined name '{name}' (did you mean '{module}.{name}' instead of '{module},{name}'?)".format(name=name, module=module)
+                    suggestion = (module + "," + name, module + "." + name)
+                elif open_index is not None and original[open_index] == "(" and re.search(r"[\w)\]$]\Z", original[:open_index], re.U):
+                    message = "found undefined name '{name}' ('==' compares, so to pass a keyword argument named '{name}', use '{name}=...')".format(name=name)
+                    suggestion = (name + keyword_match.group(0), name + "=")
+                elif other_local is not None:
+                    ln, func_name = other_local
+                    message = "found undefined name '{name}' (the '{name}' on line {ln} is a variable of the function '{func}', so only what's in there can use it)".format(
+                        name=name, ln=ln, func=func_name,
+                    )
         # a comment from another language, as in 'x = 1  // comment', which divides by 'comment'
         if suggestion is None and re.search(r"[ \t]//[ \t]*\Z", before):
             message = "found undefined name '{name}' ('//' is floor division; to start a comment, use '#')".format(name=name)
             suggestion = ("//", "#")
+            is_guess = False
         # a name that only the pattern of a matches test binds, as in 'a if x matches P(a) else b', which is more likely to be
         #  what was meant than anything above
         if self.is_matches_var(name, scope):
@@ -25898,8 +26069,87 @@ else:
             noqa_able=True,
             endpoint=False if misread_loc is not None else loc + len(name) if original.startswith(name, loc) else False,
             suggestion=suggestion,
+            is_guess=is_guess,
             keeps_meaning=name in deprecated_builtin_aliases and suggestion == (name, deprecated_builtin_replacements[name]),
         )
+
+    # where an undefined name is right next to another value, so that it's called with that or that's called with it, which is what a
+    #  misspelled keyword usually ends up as
+    next_to_value_regex = lazy_compile_regex(r"[ \t]+(?!(?:" + "|".join(operand_keywords + ("then", "where")) + r")\b)(?:\w|" + re.escape(strwrapper) + r"|[(\[{]|[-+*]+\w)", re.U)
+    after_value_regex = lazy_compile_regex(r"(?<![\w.])(?!(?:" + "|".join(operand_keywords + ("return", "yield", "raise", "then", "where", "case")) + r")[ \t]+\Z)[\w.]*[\w)\]}" + re.escape(unwrapper) + r"][ \t]+\Z", re.U)
+
+    def meant_names(self, original, loc, name, scope, expr_setnames_context):
+        """Get the names, built-ins, and keywords that the given undefined name, at loc, could be a misspelling of, if any, or more than
+        one if there's no telling which."""
+        if not original.startswith(name, loc):
+            return []
+        line_start, line_end = line_bounds(original, loc)
+        before, after = original[line_start:loc].lstrip(indent_chars + " \t"), original[loc + len(name):line_end]
+        starts_stmt = not before or before.rstrip().endswith((":", ";", "="))
+        is_whole_stmt = starts_stmt and not strip_comment(after).strip(indent_chars + " \t;")
+        # (what's right next to another value is usually a keyword)
+        if starts_stmt:
+            is_next_to_value = self.next_to_value_regex.match(after) is not None
+        else:
+            is_next_to_value = self.next_to_value_regex.match(after) is not None and re.match(r"[ \t]+[-+*]", after) is None or self.after_value_regex.search(before) is not None
+        kwd, is_allowed = self.meant_keyword(original, loc, name)
+        if kwd is not None and is_allowed and (is_next_to_value or is_whole_stmt):
+            return [kwd]
+
+        name_sets = []
+        while expr_setnames_context is not None:
+            name_sets.append(expr_setnames_context["new_names"])
+            expr_setnames_context = expr_setnames_context["parent"]
+        var_scope = scope
+        while var_scope is not None:
+            # (a function can't see the names in the body of the class that it's in)
+            if var_scope["all_vars"] is not None and (var_scope is scope or not var_scope.get("is_class")):
+                name_sets.append(set(other for other in var_scope["all_vars"] if self.other_where_with(original, loc, other, var_scope) is None))
+            var_scope = var_scope["parent"]
+        if self.interpreter_names is not None:
+            name_sets.append(set(other for other in self.interpreter_names if self.is_interpreter_name(other)))
+        is_called = (
+            re.match(r"[$(]|[ \t]*`", after) is not None
+            or re.search(r"(?:>|\.\.|`)[ \t]*\Z", before) is not None
+            or is_next_to_value and self.after_value_regex.search(before) is None
+        )
+        return closest_names(name, name_sets, is_called, is_type=is_annotation(original, loc)) or ([] if kwd is None else [kwd])
+
+    def other_local_name(self, original, loc, name):
+        """If the given name, which is undefined at loc, is only ever a variable of one function, and loc isn't in it, get (the line that
+        first binds it, the name of that function), otherwise None."""
+        original, loc = outer_text(original, loc)
+        bind_locs = sorted(self.name_info[name]["stmt_assigned"])
+        func_names = set(other_function_of(original, bind_loc, loc) for bind_loc in bind_locs)
+        if len(func_names) != 1 or None in func_names:
+            return None
+        return self.adjust(lineno(bind_locs[0], original)), func_names.pop()
+
+    def meant_keyword(self, original, loc, name):
+        """Get (the keyword that the given undefined name, at loc, could be a misspelling of, whether that's allowed where it is), where
+        the keyword is None if putting any that's similar there wouldn't give something that can be parsed."""
+        kwds = closest_keywords(name)
+        # (which are values, so they can be wherever a name can)
+        if not kwds or kwds[0] in ("None", "True", "False"):
+            return (kwds[0] if kwds else None), True
+        location = None if isinstance(original, InnerText) else self.make_err(CoconutSyntaxError, None, original, loc).location
+        finder = None if location is None else FixFinder(SourceRepairer(self.original_lines), *location[:2])
+        if finder is None or finder.before is None or not finder.text.startswith(name, finder.stop_loc):
+            return None, False
+        kept_state = list(self.operators), list(self.operator_repl_table)
+        for kwd in kwds:
+            code = finder.get_code(Fix(None, finder.stop_loc, finder.stop_loc + len(name), kwd, None))
+            try:
+                with self.inner_environment(ln=1), self.disable_checks(), logger.collect_warnings(), isolated_packrat_cache():
+                    is_valid = does_parse(self.raw_file_parser, self.pre(code), inner=True)
+            except CoconutException:
+                is_valid = False
+            finally:
+                self.operators, self.operator_repl_table = kept_state
+            if is_valid:
+                is_allowed = not (kwd in ("return", "yield", "await", "nonlocal") and not finder.in_function or kwd in ("break", "continue") and not finder.in_loop)
+                return kwd, is_allowed
+        return None, False
 
     def previous_def_line(self, original, loc, name):
         """Get (start index, line) for the last line before loc that starts with a 'def' of name, or None."""

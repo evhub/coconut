@@ -278,10 +278,10 @@ mismatched open '[' on line 1 and close ')' (line 2)
     a = 1
     b = f"{1+}"
     c = 3
-    """), CoconutSyntaxError, err_has="""
-parsing failed for format string expression: 1+ (expected an expression after '+') (line 2)
+    """), CoconutParseError, err_has=r"""
+expected an expression after '+' (line 2)
   b = f"{1+}"
-      ^
+         ^~/
       """.strip())
 
     assert_raises(=> parse_with_state(d"""
@@ -309,7 +309,7 @@ case def f[T]:
     # (a name at the end of the line before a string isn't the string's prefix, and f-strings can be passed through to Python)
     assert parse("f = 1\ny = f\n'''{'''\n", "block").rstrip().endswith("\ny = f\n'''{'''")
     assert parse(r"""a = 1; y = \(f"{a!r}'b'")""", "block").rstrip().endswith("""y = f"{a!r}'b'\"""")
-    assert_raises(=> parse_with_state('f"Black holes {*all_black_holes} and revelations"'), CoconutSyntaxError, err_has="format string")
+    assert_raises(=> parse_with_state('f"Black holes {*all_black_holes} and revelations"'), CoconutParseError, err_has="a starred expression has to be in a tuple, list, or call")
     assert_raises(=> parse("operator ++\noperator ++"), CoconutSyntaxError, err_has="custom operator already declared")
     # (in terms of what was written, rather than the references that strings and code passthroughs are replaced with)
     for bad_op, cannot_contain in (
@@ -3589,10 +3589,6 @@ def test_mistake_errors() -> bool:
         ("match x > 5 in d:\n    pass", "a pattern can't have a comparison in it (use an 'if' in the block of the 'match' instead)", (0, 8), None),
         ("match x + y in d: pass", "the patterns on both sides of '+' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[x] + y', or, for a string, get its first character and the rest with [0] and [1:] instead)", (0, 6), ("x + y", "[x] + y")),
         ("f = async x => x", "an async lambda is written with 'async def' (as in 'async def (x) => ...')", (0, 4), ("async x", "async def (x)")),
-        ('x = f"{}"', "empty expression in format string", (0, 7), None),
-        ('x = f"{ }"', "empty expression in format string", None, None),
-        ('x = f"{y!z}"', "invalid conversion '!z' in format string (expected '!r', '!s', or '!a')", None, None),
-        ('x = f"a}"', "single '}' in format string (escape braces by doubling to '{{' and '}}')", None, None),
         ('x = f"{lambda x: 1}"', "a 'lambda' in a format string has to be in parentheses, since the first ':' starts the format specification (or use '=>', as in f'{x => x + 1}')", None, None),
     ):
         try:
@@ -3634,6 +3630,140 @@ def test_mistake_errors() -> bool:
     return True
 
 
+def test_f_string_errors() -> bool:
+    """Test that errors in format strings say what's wrong and point at just that."""
+    unclosed = "unclosed open '{' in format string (escape braces by doubling to '{{' and '}}')"
+    single = "single '}' in format string (escape braces by doubling to '{{' and '}}')"
+    invalid_conversion = "invalid conversion '!z' in format string (expected '!r', '!s', or '!a')"
+    empty = "empty expression in format string"
+    for target in ("universal", "3.8", "3.12", "sys"):
+        setup(line_numbers=False, target=target)
+        for bad_code, expected_msg, location, suggestion in (
+            ('print(f"{x")', unclosed, (0, 8, 0, 9), None),
+            ('print(f"{x}}")', single, (0, 11, 0, 12), None),
+            ('x = f"a}"', single, (0, 7, 0, 8), None),
+            ('x = f"{}"', empty, (0, 6, 0, 8), None),
+            ('x = f"{ }"', empty, (0, 6, 0, 9), None),
+            ('x = f"{y!z}"', invalid_conversion, (0, 8, 0, 10), None),
+            ('x = f"{x:{y}"', unclosed, (0, 6, 0, 7), None),
+            ('x = f"{x"y"}"', "strings can't have the prefix 'x'", (0, 7), None),
+            ('x = f"{x[1}"', "mismatched open '[' and close '}'", None, None),
+            ('x = f"{x)}"', "unmatched close ')'", None, None),
+            ('x = f"{x +}"', "expected an expression after '+'", None, None),
+            ('x = f"{y = 1}"', "'=' assigns in a statement, so it can't go in a format string's expression (use '==' to compare, or '(name := value)' to assign)", None, None),
+            # (including in the middle of a statement, after other format strings, and in ones over several lines)
+            ('x = f"{y}" + f"{z}}"', single, (0, 18, 0, 19), None),
+            ('x = [\n    1,\n    f"{[y for y im xs]}",\n]', "did you mean 'in'?", (2, 16, 2, 18), ("im", "in")),
+            ('x = f"""abc\n  {y}\n  {z\ndef\n"""', unclosed, (2, 2, 2, 3), None),
+            ('x = t"{y}}"', single, (0, 9, 0, 10), None),
+        ):
+            try:
+                parse(bad_code, "block")
+            except CoconutSyntaxError as err:
+                assert err.bare_message == expected_msg, (target, bad_code, err.bare_message)
+                assert location is None or err.location == (location if len(location) == 4 else location + location), (target, bad_code, err.location)
+                assert err.suggestion == suggestion, (target, bad_code, err.suggestion)
+            else:
+                assert False, (target, bad_code)
+    setup(line_numbers=False)
+    return True
+
+
+def test_misspelled_names() -> bool:
+    """Test that the warning for an undefined name suggests what it's a likely misspelling of."""
+    def undefined_warnings(code) =
+        """Get [(message, location, suggestion), ...] for each undefined name in code."""
+        with collect_warnings() as collected:
+            parse(code + "\n", "file")
+        [(warning.bare_message, warning.location, warning.suggestion) for warning in collected if "undefined name" in warning.bare_message]
+    setup(target="sys")
+    for code, name, *meant in (
+        # keywords
+        ("def f(x):\n    retrun x", "retrun", "return"),
+        ("def f(x):\n    retrun x + 1", "retrun", "return"),
+        ("def f(x):\n    retrun -x", "retrun", "return"),
+        ("def f(x):\n    retrun [x]", "retrun", "return"),
+        ("def f(x):\n    if x: retrun\n    return x", "retrun", "return"),
+        ("def f(x):\n    yeild x", "yeild", "yield"),
+        ("asert 1", "asert", "assert"),
+        ("asert(1 == 1)", "asert", "assert"),
+        ("rasie ValueError", "rasie", "raise"),
+        ("improt os", "improt", "import"),
+        ("improt os.path", "improt", "import"),
+        ("while True:\n    brek", "brek", "break"),
+        ("x = Flase", "Flase", "False"),
+        ("x = 1\ny = x adn x", "adn", "and"),
+        ("x = 1\ny = nto x", "nto", "not"),
+        ("x = 1\ny = x si None", "si", "is"),
+        # what other languages call them
+        ("x = 1\ndelete x", "delete", "del"),
+        ("x = 1\nif x: delete x", "delete", "del"),
+        ("throw ValueError", "throw", "raise"),
+        ("require os", "require", "import"),
+        # built-ins, including as types
+        ("pritn 1", "pritn", "print"),
+        ("x = [1] |> mpa$(abs)", "mpa", "map"),
+        ("raise ValuError('x')", "ValuError", "ValueError"),
+        ("def f(x: strr) = x", "strr", "str"),
+        ("def f(x) -> sr = x", "sr", "str"),
+        # names from the same file, the closest one first, and both of two that are as close
+        ("def f(first) = frist", "frist", "first"),
+        ("def f(user_name) = username", "username", "user_name"),
+        ("length = 1\ndef f(lengths) = lenghts", "lenghts", "lengths"),
+        ("x = [itme for item in [1]]", "itme", "item"),
+        ("data Point(x, y)\np = Piont(1, 2)", "Piont", "Point"),
+        ("data Point(x, y)\np = point(1, 2)", "point", "Point"),
+        ("from collections import defaultdict\nd = defualtdict(list)", "defualtdict", "defaultdict"),
+        ("def f(items, itemz) = item", "item", "items", "itemz"),
+    ):
+        [(message, location, suggestion)] = undefined_warnings(code)
+        described = meant |> map$(other => f"'{other}'") |> " or ".join
+        assert message == f"found undefined name '{name}' (did you mean {described}?) (add '# NOQA' to suppress)", (code, message)
+        assert suggestion == ((name, meant[0]) if len(meant) == 1 else None), (code, suggestion)
+        line, col, _, end_col = location
+        assert code.split("\n")[line][col:end_col] == name, (code, location)
+        # (an import of what was misspelled isn't unused either)
+        with collect_warnings() as collected:
+            parse(code + "\n", "file")
+        assert not any("unused" in warning.bare_message for warning in collected), code
+    # other mistakes with undefined names
+    for code, expected in (
+        ("import sys\nprint(sys,path)", "did you mean 'sys.path' instead of 'sys,path'?"),
+        ("def f(**kwargs) = kwargs\nprint(f(key==1))", "'==' compares, so to pass a keyword argument named 'key', use 'key=...'"),
+        ("def f():\n    total = 1\n    return total\ndef g() = total", "the 'total' on line 2 is a variable of the function 'f', so only what's in there can use it"),
+        ("x = 1\necho x", "to print, use 'print(...)'"),
+    ):
+        [(message, _, _)] = undefined_warnings(code)
+        assert f"({expected})" in message, (code, message)
+    # but nothing is suggested that's too different, isn't visible or valid there, or is just as likely to be something else
+    for code in (
+        "x1 = 1\nprint(x2)",
+        "print(row)",
+        "event = 1\nx = Event(event)",
+        # (including where a variable of a function isn't what's in the way)
+        "case def f:\n    case(x, y) = x\n    case(z) = y",
+        "def f(tokens) = tokens\ndef g() = tokens",
+        "def f():\n    out = 1\n    return out\ndef g():\n    out = 2\n    return out\nprint(out)",
+        "def f():\n    class A:\n        attr = 1\n    return A\nprint(attr)",
+        "def f(a, b) = ab",
+        "print(lst)",
+        "def f(x) = maps",
+        "class A:\n    attribute = 1\n    def f(self) = atribute",
+        "def f(a) = max(a,b)",
+        "def f(items, itemz, itema) = item",
+    ):
+        for message, _, suggestion in undefined_warnings(code):
+            assert "(use explicit" in message and suggestion is None, (code, message)
+    # and names that are defined never get any of these
+    for good_code in ("def retrun(x) = x\nretrun 1", "adn = delete = 1\ndef f(x) = x\nf adn\nf delete", "strr = str\ndef f(x: strr) = x"):
+        assert undefined_warnings(good_code) == [], good_code
+    # (other values aren't misspelled keywords)
+    assert_raises(=> parse("foo xs[0]", "lenient"), CoconutParseError, err_has="expected an operator between 'foo' and 'xs[...]'")
+    assert_raises(=> parse("delete xs[0]", "lenient"), CoconutParseError, err_has="expected 'del' instead of 'delete'")
+    setup(line_numbers=False)
+    return True
+
+
 def test_deferred_mistake_errors() -> bool:
     """Test the errors for mistakes that aren't what parsing stops at, and that those for mistakes don't affect valid code or
     hide or add other errors."""
@@ -3653,15 +3783,15 @@ def test_deferred_mistake_errors() -> bool:
     setup(line_numbers=False, target="sys")
     # an operator at the end of an f-string's expression
     for f_str_code, expected in (
-        ('f"{x +}"', "x + (expected an expression after '+')"),
-        ('f"{x |}"', "x | (expected an expression after '|')"),
-        ('f"{x and}"', "x and (expected an expression after 'and')"),
+        ('f"{x +}"', "expected an expression after '+'"),
+        ('f"{x |}"', "expected an expression after '|'"),
+        ('f"{x and}"', "expected an expression after 'and'"),
         #  (or in brackets)
-        ('f"{f(x +)}"', "f(x +) (expected an expression after '+')"),
-        ('f"{[x, y and]}"', "[x, y and] (expected an expression after 'and')"),
-        ('f"{f(1, *)}"', "f(1, *) ("),
+        ('f"{f(x +)}"', "expected an expression after '+'"),
+        ('f"{[x, y and]}"', "expected an expression after 'and'"),
+        ('f"{f(1, *)}"', "an operator function needs its own parentheses ('(*)')"),
     ):
-        assert_raises(=> parse(f_str_code, "lenient"), CoconutSyntaxError, err_has="parsing failed for format string expression: " + expected)
+        assert_raises(=> parse(f_str_code, "lenient"), CoconutParseError, err_has=expected)
     # the return type of a 'case def'
     assert_raises(
         => parse("case def f -> int:\n    case(1) = 2\n    case(_) = 3"),
@@ -13861,7 +13991,7 @@ def test_f_strings() -> bool:
         setup(line_numbers=False, target=f_str_target)
         for f_str_start in ("f", "t"):
             assert_raises(=> parse(f_str_start + "'{w:{x:{y:{z}}}}'"), CoconutSyntaxError, err_has="format specifications can only be nested two deep")
-            assert_raises(=> parse(f_str_start + "'{x:{y}'"), CoconutSyntaxError, err_has="imbalanced braces in format string")
+            assert_raises(=> parse(f_str_start + "'{x:{y}'"), CoconutSyntaxError, err_has="unclosed open '{' in format string")
 
     # what's in each f-string is only evaluated once, in order, and names are the same variables as outside of it
     source = r'''
@@ -14005,8 +14135,8 @@ x = f'{
 }'
 """, "block"), f_str_target
     setup(line_numbers=False, target="sys")
-    assert_raises(=> parse("x = (\n    1,\n    f'{(def (a) => (b = a; b))(1)}',\n)\n"), CoconutSyntaxError, err_has=[
-        "parsing failed for format string expression: (def (a) => (b = a; b))(1) (';' separates statements, so it can't go inside parentheses)",
+    assert_raises(=> parse("x = (\n    1,\n    f'{(def (a) => (b = a; b))(1)}',\n)\n"), CoconutParseError, err_has=[
+        "';' separates statements, so it can't go inside parentheses",
         "(line 3)",
     ])
     setup(line_numbers=False)
@@ -18194,6 +18324,8 @@ def test_extras() -> bool:
         assert test_other_language_errors() is True
         assert test_mistake_errors() is True
         assert test_one_token_errors() is True
+        assert test_f_string_errors() is True
+        assert test_misspelled_names() is True
         assert test_deferred_mistake_errors() is True
         assert test_data_pattern_fields() is True
         assert test_same_named_data_types() is True

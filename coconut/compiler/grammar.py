@@ -4905,6 +4905,7 @@ class Grammar(object):
             r"|'(?:[^'\n\r\\]|(?:\\')|(?:\\(?:[^x]|x[0-9a-fA-F]+)))*'"
         )
         python_quoted_string_regex = lazy_compile_regex(python_quoted_string_pattern)
+        string_or_comment_regex = lazy_compile_regex(r"(?P<string>" + python_quoted_string_pattern + r")|#[^\n]*")
         # (for finding the strings in the expression of an f-string)
         spaces_then_string_regex = lazy_compile_regex(r"[ \t\f]*(?:" + python_quoted_string_pattern + ")")
 
