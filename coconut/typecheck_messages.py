@@ -161,8 +161,8 @@ compose_arg_regexes = (
     re.compile(r'^Argument (?P<index>\d+) to "_coconut_(?P<kind>base|forward|back)_compose" has incompatible type (?:"(?P<func>[^"]*)"|overloaded function); expected "(?P<expected>[^"]*)"'),
 )
 # (what Pyright says the type of the function would have to be, on a later line, after which it can explain why it isn't; it indents
-#  with non-breaking spaces)
-compose_expected_regex = re.compile(r'^(?P<indent>\s*)(?:Type ".*" is not assignable to type|No overloaded function matches type) "(?:_coconut_generic_func \| .* \| \((?P<or_expected>\(.*)\)|(?P<expected>\(.*))"$', re.M)
+#  with non-breaking spaces, which \s only matches with re.U on Python 2)
+compose_expected_regex = re.compile(r'^(?P<indent>\s*)(?:Type ".*" is not assignable to type|No overloaded function matches type) "(?:_coconut_generic_func \| .* \| \((?P<or_expected>\(.*)\)|(?P<expected>\(.*))"$', re.M | re.U)
 # (MyPy can't always tell which function is the one that doesn't go with the others)
 compose_mismatch_regexes = (
     re.compile(r'^Cannot infer value of type parameter "\w+" of "_coconut_(?:base|forward|back)_compose"'),
@@ -304,7 +304,8 @@ union_method_copy_regex = re.compile(r'Definition of "\w+" in union "\w+" is inc
 #  passed to next), which is what's wrong with giving that type to what most of Coconut's lazy built-ins and syntax give
 iterable_type = r'"(?:Iterable|Sequence|[Ll]ist|[Tt]uple|reiterable|flatten|scan|count|cycle|range|reversed|groupsof|windowsof|cartesian_product|multi_enumerate|iterate|unfold|_coconut_\w+)(?:\[[^"]*\])?"'
 pyright_not_an_iterator_regex = re.compile(
-    r'\n\s+"[^"\n]*" is incompatible with protocol "(?:Iterator\[(?P<item>[^"\n]*)\]|SupportsNext\[[^"\n]*)"\n\s+"__next__" is not present(?![\s\S]*"__iter__" is )'
+    r'\n\s+"[^"\n]*" is incompatible with protocol "(?:Iterator\[(?P<item>[^"\n]*)\]|SupportsNext\[[^"\n]*)"\n\s+"__next__" is not present(?![\s\S]*"__iter__" is )',
+    re.U,
 )
 mypy_not_an_iterator_regexes = (
     re.compile(iterable_type + r'(?:,\s+variable\s+has\s+type|[,;]\s+expected)\s+"Iterator\[(?P<item>[^"]*)\](?:\s+\|\s+None)?"\)?'),
@@ -463,7 +464,8 @@ tuple_arg_regexes = (
     # Pyright (whose message can have lines about something else after the first)
     re.compile(
         r'^Argument of type "\((?P<params>\w+: [Tt]uple\[[^"]*)\) -> [^"]*" cannot be assigned to parameter "[^"]*" of type "\([^",()]*\) -> [^"]*" in function "[^"]*"'
-        r'(?=\n[^\n]*(?:\n[^\n]*)?\n\s+Extra parameter ")'
+        r'(?=\n[^\n]*(?:\n[^\n]*)?\n\s+Extra parameter ")',
+        re.U,
     ),
     # MyPy
     re.compile(

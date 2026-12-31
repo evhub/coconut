@@ -15921,6 +15921,9 @@ def test_typecheck_messages() -> bool:
         ('"is_coconut_file" is not defined', '"is_coconut_file" is not defined'),
     ):
         assert clean_message(message) == cleaned, (message, clean_message(message), cleaned)
+        # (Pyright really indents with non-breaking spaces, which re only takes to be spaces with re.U on Python 2)
+        nbsp_message, nbsp_cleaned = (message, cleaned) |> map$(re.sub$(r"(?<=\n) +", (m => "\xa0" * len(m.group(0))))) if "\n  " in message else (message, cleaned)
+        assert clean_message(nbsp_message) == nbsp_cleaned, (nbsp_message, clean_message(nbsp_message), nbsp_cleaned)
     # (MyPy reports a method of a union once for each class that each data variant gets that method from)
     copied_errors = CopiedErrors()
     variant_lines = ["class A(_coconut_union_U, _coconut.typing.NamedTuple('A', [])):  #2", "class B(_coconut_union_U, _coconut.typing.NamedTuple('B', [])):  #3"]
