@@ -195,6 +195,9 @@ class CoconutSyntaxError(CoconutException):
     # whether the error is at the end of the code, for a parse error (whose last line is as far as parsing got) or an unclosed
     #  string, such that more code after it could fix it (see Compiler.check_complete)
     at_end = False
+    # whether it's a parse error that just says what the parser didn't expect, since the compiler couldn't tell what's wrong (see
+    #  Compiler.explain_with_fix)
+    is_unexplained = False
 
     # the other errors to show along with this one: the rest of the syntax errors and --strict errors in the same code, since
     #  only the first one that's found gets raised (see Compiler.parse)

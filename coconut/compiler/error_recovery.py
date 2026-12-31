@@ -8,12 +8,17 @@
 """
 Authors: Claude
 License: Apache 2.0
-Description: Replaces the statements that have syntax errors in them, so that the compiler can look for errors after them.
+Description: Replaces the statements that have syntax errors in them, so that the compiler can look for errors after them, and finds
+    changes to them that could fix the errors.
 
 The compiler stops at the first syntax error, so to find the rest (see Compiler.add_other_syntax_errs), the statement that it's in gets
 replaced with something that's valid wherever that statement was, and the code gets parsed again. An error that's only there because of
 how another one was replaced is a lot worse than one that isn't found until the next time, so whenever what's left might not be
 what was meant, SourceRepairer replaces more of the code around the error, or gives up on finding any more.
+
+When it's not clear what an error is about, the compiler also tries changing one token of the statement at a time (see
+Compiler.explain_with_fix). Whichever change makes the statement parse is what the error is then about, so FixFinder comes up with the
+changes to try, starting with the ones that are the most likely to be what was meant.
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -27,6 +32,8 @@ from coconut.root import *  # NOQA
 import re
 
 from coconut.constants import (
+    all_builtins,
+    python_builtins,
     max_reparsed_lines_factor,
     min_reparsed_lines,
     open_chars,
@@ -92,7 +99,7 @@ unknown_operator_regex = lazy_regex(r"^unknown operator '([^']+)'", re.U)
 symbols_regex = lazy_regex(r"[^\s\w,()\[\]{}\"'#]+", re.U)
 
 def_regex = lazy_regex(def_prefixes + r"def\b", re.U)
-case_def_regex = lazy_regex(r"case[ \t]+def\b", re.U)
+case_def_regex = lazy_regex(r"(?:\w+[ \t]+)*?case[ \t]+(?:\w+[ \t]+)*?def\b", re.U)
 async_def_regex = lazy_regex(r"(?:\w+[ \t]+)*?async[ \t]+(?:\w+[ \t]+)*?def\b", re.U)
 def_name_regex = lazy_regex(r"def[ \t]+(\w+)[ \t]*(?:[(\[:=]|$)", re.U)
 header_regex = lazy_regex(r"(?:match[ \t]+)?(async[ \t]+)?(case[ \t]+def|class|data|union|if|elif|else|while|for|with|try|except|finally|match|case)\b(?:[ \t]*(\*|\w+))?", re.U)
@@ -825,3 +832,477 @@ class SourceRepairer(object):
             if stmt.indent or stmt.opens_block or stmt.text.startswith("@") or not self.has_operator(stmt):
                 self.lines[stmt.start:stmt.end + 1] = [""] * (stmt.end + 1 - stmt.start)
         return self.stmts[first].start
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# FIXES:
+# -----------------------------------------------------------------------------------------------------------------------
+
+# the most lines of code to parse to check whether a fix works, and how many fixes to check for each error (fewer the more there is to
+#  parse for each, since parsing all of it shouldn't take much longer than parsing a file does)
+max_fix_lines = 50
+max_fixes_checked = 40
+min_fixes_checked = 5
+max_fix_chars_checked = 20000
+
+fix_token_regex = lazy_regex(
+    r'''(?P<comment>\#[^\n]*)|(?P<string>[rbfutRBFUT]{0,2}(?:"""(?:\\.|[^\\])*?"""|\'\'\'(?:\\.|[^\\])*?\'\'\'|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'))'''
+    + r'''|(?P<name>[^\W\d]\w*)|(?P<number>\d[\w.]*)|(?P<bracket>[()\[\]{}])|(?P<op>[,;`]|[^\s\w()\[\]{},;`"'#]+|["'])''',
+    re.U | re.S,
+)
+
+# the keywords that a name could be a misspelling of (most common first)
+typo_keywords = (
+    "def", "for", "in", "if", "return", "import", "from", "not", "is", "and", "or", "as", "else", "elif", "class", "match", "case", "with", "while",
+    "try", "except", "finally", "raise", "assert", "data", "lambda", "yield", "then", "where", "matches", "async", "await", "union", "type", "operator",
+    "addpattern", "copyclosure", "del", "pass", "global", "nonlocal", "None", "True", "False", "final", "recursive", "break", "continue", "lazy",
+)
+# what other languages call them
+keyword_aliases = {
+    "fn": "def",
+    "fun": "def",
+    "func": "def",
+    "function": "def",
+    "of": "in",
+    "elif": "if",
+    "when": "if",
+    "in": "from",
+}
+# what each operator could have been meant to be
+meant_ops = {
+    ";": (":", ","),
+    ":": ("=", "::", ","),
+    "::": (":",),
+    ".": (",",),
+    ",": (".", ":"),
+    "=": ("==", ":"),
+    "==": ("=",),
+    "=>": ("=", "->"),
+    "->": ("=>",),
+    "<-": ("in",),
+    "-": ("->",),
+    ">": ("->", "|>"),
+    "|": ("|>",),
+    "..": ("...", "."),
+}
+# keywords that start statements and can't be in the middle of one
+only_stmt_start_keywords = (
+    "assert", "return", "import", "raise", "del", "pass", "def", "class", "with", "try", "while", "global", "nonlocal", "break", "continue",
+    "data", "union", "case", "match", "from", "for", "if", "async", "addpattern", "copyclosure", "type", "operator",
+)
+
+
+def is_typo_of(word, kwd):
+    """Whether word is kwd with one character added, left out, or changed, two swapped, or the wrong capitalization."""
+    if word.lower() == kwd.lower():
+        return word != kwd
+    if abs(len(word) - len(kwd)) > 1:
+        return False
+    i = 0
+    while word[i:i + 1] == kwd[i:i + 1]:
+        i += 1
+    word_rest, kwd_rest = word[i:], kwd[i:]
+    return (
+        word_rest[1:] in (kwd_rest, kwd_rest[1:])
+        or word_rest == kwd_rest[1:]
+        or word_rest[:2] == kwd_rest[1::-1] and word_rest[2:] == kwd_rest[2:]
+    )
+
+
+class Fix(object):
+    """A change to one token of a statement that could fix the error in it."""
+    __slots__ = ("message", "start", "end", "new", "loc", "suggestion", "has_block")
+
+    def __init__(self, message, start, end, new, loc, suggestion=None, has_block=True):
+        self.message = message  # what the error should say if this is what fixes it
+        # what to replace, and what with
+        self.start = start
+        self.end = end
+        self.new = new
+        self.loc = loc  # the (start, end) of what the error should point at
+        self.suggestion = suggestion
+        self.has_block = has_block  # whether what the statement's block is in is still there
+
+
+class FixFinder(object):
+    """Finds changes to one token that could fix the statement at the given line and column of the source code that the given SourceRepairer
+    is for, which is where the parser stopped, and the code around it that's needed to check whether they do."""
+
+    def __init__(self, repairer, line, col):
+        self.repairer = repairer
+        self.lines = repairer.original_lines
+        self.stmts = repairer.stmts
+        self.ind = repairer.find(line)
+        self.before = self.block = self.after = None
+        if self.ind < 0:
+            return
+        self.stmt = self.stmts[self.ind]
+        self.text = "\n".join(self.lines[self.stmt.start:self.stmt.end + 1])
+        if self.stmt.is_broken or self.stmt.has_bad_indent or not self.stmt.start <= line <= self.stmt.end:
+            return
+        self.stop_loc = sum(len(self.lines[i]) + 1 for i in range(self.stmt.start, line)) + col
+        self.find_context()
+
+    # ------------------------------------------------------------------------------------------------------------------ context
+
+    def source_of(self, first, last):
+        """Get the lines of the statements from index first up to index last."""
+        return [] if first >= last else list(self.lines[self.stmts[first].start:self.stmts[last - 1].end + 1])
+
+    def indent_of(self, i):
+        """Get the whitespace that statement i is indented with."""
+        line = self.lines[self.stmts[i].start]
+        return line[:len(line) - len(line.lstrip())]
+
+    def find_context(self):
+        """Find the lines that have to go before and after the statement for it to mean what it does in the whole code: just the headers of
+        the blocks that it's in, the clauses that it goes with, and its own block."""
+        repairer, i = self.repairer, self.ind
+        first = i
+        if repairer.is_clause(i) and not repairer.is_case(self.stmt):
+            first = repairer.whole_statement(i)[0]
+        while first > 0 and repairer.is_decorator(first - 1) and self.stmts[first - 1].indent == self.stmt.indent:
+            first -= 1
+        before = [self.source_of(first, i)]
+        block, after = [], []
+
+        # its block, or as much of the start of it as there's room for
+        room = max_fix_lines - (self.stmt.end - self.stmt.start) - len(before[0])
+        block_end = repairer.end_of_block(i)
+        last = i + 1
+        while last < block_end:
+            next_last = repairer.end_of_block(last)
+            if self.stmts[next_last - 1].end - self.stmt.end > room:
+                if last == i + 1:
+                    return
+                if self.stmt.opens_block != ":":
+                    block.append(self.indent_of(i + 1) + "None")
+                break
+            last = next_last
+        block = self.source_of(i + 1, last) + block
+        # (a 'case def' needs at least one case)
+        parent = repairer.parent(i)
+        if parent is not None and case_def_regex.match(self.stmts[parent].text) and not repairer.is_clause(i):
+            after.append(self.indent_of(i) + "case() = None")
+
+        # the headers of the blocks that it's in
+        inner, outer = i, repairer.parent(i)
+        while outer is not None:
+            stmt = self.stmts[outer]
+            if stmt.is_broken or stmt.has_bad_indent:
+                return
+            if stmt.text.startswith("try") or repairer.is_clause(outer) and not repairer.is_case(stmt):
+                before.insert(0, [self.indent_of(outer) + "if True:"])
+            else:
+                # (a union needs at least one variant)
+                if stmt.text.startswith("union"):
+                    before.insert(0, [self.indent_of(inner) + "data _()"])
+                before.insert(0, self.source_of(outer, outer + 1))
+                # (the last thing in an assignment function has to be an expression)
+                if stmt.opens_block == "=" and repairer.end_of_block(inner) < repairer.end_of_block(outer):
+                    after.append(self.indent_of(inner) + "None")
+            inner, outer = outer, repairer.parent(outer)
+        before = [
+            line for stmt in self.stmts[:inner]
+            if not stmt.indent and not stmt.opens_block and repairer.has_operator(stmt)
+            for line in self.lines[stmt.start:stmt.end + 1]
+        ] + [line for lines in before for line in lines]
+        if len(before) + len(block) + len(after) <= 2 * max_fix_lines:
+            self.before, self.block, self.after = before, block, after
+
+    def get_code(self, fix=None):
+        """Get the code to parse to check whether the given fix works, or to get the error that it's for."""
+        text = self.text if fix is None else self.text[:fix.start] + fix.new + self.text[fix.end:]
+        block = self.block if fix is None or fix.has_block else []
+        return "\n".join(self.before + [text] + block + self.after) + "\n"
+
+    @property
+    def line_diff(self):
+        """How many lines further into the source code the statement and its block are than they are in get_code()."""
+        return self.stmt.start - len(self.before)
+
+    @property
+    def max_fixes(self):
+        """How many fixes to check."""
+        return max(min(max_fix_chars_checked // len(self.get_code()), max_fixes_checked), min_fixes_checked)
+
+    def get_line_col(self, loc):
+        """Get the line and column in the source code of a location in the statement."""
+        before = self.text[:loc]
+        return self.stmt.start + before.count("\n"), loc - (before.rfind("\n") + 1)
+
+    # -------------------------------------------------------------------------------------------------------------------- fixes
+
+    def get_tokens(self):
+        """Get the (kind, text, start, end) of each token of the statement."""
+        return [
+            (match.lastgroup, match.group(), match.start(), match.end())
+            for match in fix_token_regex.finditer(self.text)
+            if match.lastgroup != "comment"
+        ]
+
+    def get_meant_kwds(self, name):
+        """Get the keywords that the given name could be a misspelling of, most likely first."""
+        kwds = [kwd for kwd in typo_keywords if is_typo_of(name, kwd)]
+        # (not if it's used anywhere else, or is a builtin, as in 'int x = 5')
+        if kwds and all(kwd.lower() != name.lower() for kwd in kwds) and (
+            name in all_builtins or name in python_builtins or len(re.findall(r"\b" + re.escape(name) + r"\b", "\n".join(self.lines), re.U)) > 1
+        ):
+            return []
+        same_kwds = [kwd for kwd in kwds if kwd.lower() == name.lower()]
+        return same_kwds or kwds
+
+    def get_clear_fixes(self):
+        """Get the fixes to check for mistakes that are clear enough that, if fixing one works, it's what's wrong, even if there's another
+        explanation for where the parser stopped."""
+        tokens = self.get_tokens()
+        if not tokens:
+            return []
+        fixes = []
+        first_text = tokens[0][1]
+        is_def = first_text in ("def", "match", "addpattern", "async", "case", "copyclosure", "recursive", "yield")
+        next_indent = self.indent_of(self.ind + 1) if self.ind + 1 < len(self.stmts) else ""
+        starts_block = self.stmt.opens_block or self.ind + 1 < len(self.stmts) and self.stmts[self.ind + 1].indent > self.stmt.indent
+        block_indent = next_indent if starts_block else self.indent_of(self.ind) + " " * tabideal
+
+        # a missing 'def' or 'class' after a decorator
+        if self.repairer.is_decorator(self.ind - 1) and tokens[0][0] == "name" and first_text not in typo_keywords:
+            start, end = tokens[0][2:]
+            for kwd in ("class", "data", "def") if first_text[:1].isupper() else ("def", "class"):
+                fixes.append(Fix("expected '" + kwd + "' before '" + first_text + "'", start, start, kwd + " ", (start, end), (first_text, kwd + " " + first_text)))
+
+        depth = 0
+        for i, (kind, text, start, end) in enumerate(tokens):
+            last_kind, last_text = tokens[i - 1][:2] if i else (None, None)
+            next_kind = tokens[i + 1][0] if i + 1 < len(tokens) else None
+            if kind == "bracket":
+                depth += 1 if text in open_chars else -1
+            # (as in 'x iif y', where the names next to each other can't mean anything)
+            elif kind == "name" and text not in typo_keywords and last_text != "." and (
+                not i or next_kind in ("name", "number", "string") or last_kind == "name" and last_text not in typo_keywords
+            ):
+                for kwd in self.get_meant_kwds(text):
+                    if len(text) > 1:
+                        fixes.append(Fix("did you mean '" + kwd + "'?", start, end, kwd, (start, end), (text, kwd)))
+                if text in keyword_aliases:
+                    kwd = keyword_aliases[text]
+                    fixes.append(Fix("expected '" + kwd + "' instead of '" + text + "'", start, end, kwd, (start, end), (text, kwd)))
+            # (as in 'def f(x) == x')
+            elif text == "==" and not depth and is_def:
+                fixes.append(Fix("expected '=' instead of '=='", start, end, "=", (start, end), (text, "=")))
+            # (as in 'def f(x=>0)')
+            elif text == "=>" and depth == 1 and (is_def or first_text == "data") and i > 1 and tokens[i - 2][1] in ("(", ","):
+                fixes.append(Fix("expected '=' instead of '=>'", start, end, "=", (start, end), (text, "=")))
+            # (as in 'def f(x) = match x: case 0 = 1', or 'if x: y()' followed by the rest of the block)
+            elif last_text == ":" and not depth and start > tokens[i - 1][3] and (
+                text == "case" or starts_block and (text not in only_stmt_start_keywords or tokens[-1][1] in (":", "="))
+            ):
+                shown = "a string" if kind == "string" else "'" + text + "'"
+                fixes.append(Fix("expected a new line before " + shown, start, start, "\n" + block_indent, (start, end)))
+            # (as in 'if x;')
+            elif text == ";" and i == len(tokens) - 1 and starts_block:
+                fixes.append(Fix("expected ':' instead of ';'", start, end, ":", (start, end), (text, ":")))
+
+        # (as in 'x = y + 1 with:' followed by an indented 'y = 2')
+        if starts_block and next_indent and len(tokens) > 3 and tokens[-1][1] == ":" and tokens[1][1] == "=" and re.match(r"def\b|\w+ *=(?!=)", self.stmts[self.ind + 1].text, re.U):
+            text, start, end = tokens[-2][1:]
+            if text in ("with", "when", "given", "let"):
+                fixes.append(Fix("expected 'where' instead of '" + text + "'", start, end, "where", (start, end), (text, "where")))
+            elif text != "where":
+                start, end = tokens[-1][2:]
+                fixes.append(Fix("expected 'where' before ':'", start, start, " where", (start, end), (":", " where:")))
+        return fixes[:self.max_fixes]
+
+    def get_fixes(self):
+        """Get the fixes to check, starting with the most likely ones."""
+        tokens = self.get_tokens()
+        stop = 0
+        while stop < len(tokens) and tokens[stop][3] <= self.stop_loc:
+            stop += 1
+        fixes = []  # [((how likely it is, how far it is from where the parser stopped), fix), ...]
+
+        def show(i):
+            kind, text = tokens[i][:2]
+            return "a string" if kind == "string" else "'" + text + "'"
+
+        def text_of(i):
+            return tokens[i][1] if 0 <= i < len(tokens) else None
+
+        def replace(rank, i, new, message=None):
+            text, start, end = tokens[i][1:]
+            message = "expected '" + new + "' instead of '" + text + "'" if message is None else message
+            fixes.append(((rank, abs(i - stop)), Fix(message, start, end, new, (start, end), (text, new))))
+
+        def insert(rank, i, new, message=None):
+            if i < len(tokens) and tokens[i][1] != new:
+                text, start, end = tokens[i][1:]
+                message = "expected '" + new + "' before " + show(i) if message is None else message
+                fixes.append(((rank, abs(i - stop)), Fix(message, start, start, new + " ", (start, end), None if "\n" in text else (text, new + " " + text))))
+
+        def delete(rank, i):
+            start, end = tokens[i][2:]
+            fixes.append(((rank, abs(i - stop)), Fix("unexpected " + show(i), start, end, "", (start, end), (tokens[i][1], ""))))
+
+        in_stmt = range(len(tokens))
+        texts = [token[1] for token in tokens]
+        near = [i for i in range(stop, max(stop - 8, -1), -1) if i in in_stmt]
+        near += [i for i in in_stmt[:4] if i not in near]
+
+        for i in near:
+            kind, text = tokens[i][:2]
+            if kind != "name" or text_of(i - 1) == ".":
+                continue
+            if text in keyword_aliases:
+                replace(1, i, keyword_aliases[text])
+            elif text not in typo_keywords:
+                for kwd in self.get_meant_kwds(text):
+                    replace((0 if text.lower() == kwd.lower() else 1) if len(text) > 1 else 9, i, kwd, "did you mean '" + kwd + "'?")
+
+        for i in near:
+            kind, text, start, end = tokens[i]
+            space_before, space_after = (not self.text[loc:loc + 1].strip() for loc in (start - 1, end))
+            is_in_brackets = self.text[:start].count("(") + self.text[:start].count("[") + self.text[:start].count("{") > (
+                self.text[:start].count(")") + self.text[:start].count("]") + self.text[:start].count("}")
+            )
+            # (as in '1. 2', where the '.' is part of the number)
+            if kind == "number" and text.endswith(".") and space_after and is_in_brackets:
+                fixes.append(((1, abs(i - stop)), Fix("expected ',' instead of '.'", end - 1, end, ",", (end - 1, end), (".", ","))))
+            if kind != "op" or i < stop - 3 and text != "::":
+                continue
+            # (one of two in a row is more likely to be what shouldn't be there)
+            if text_of(i + 1) in ("=", ":", ",") and text not in ("=", ":", ",", ".", "`", "?", "...", "*"):
+                delete(2, i)
+            if i and (tokens[i - 1][0] == "op" and text_of(i - 1) not in ("`", "?", "...") or tokens[i - 1][1] in open_chars) or text == ":" and not space_before and not space_after:
+                delete(2, i)
+            for new in meant_ops.get(text, ()):
+                if text == "." and not is_in_brackets or text == "," and new == "." and (space_before or space_after):
+                    continue
+                # (a '.' is hardly ever followed by a space)
+                rank = 1 if text == "." and space_after and not space_before else 3
+                # (a statement that assigns something is hardly ever meant to compare it)
+                if text == "=" and new == "==" and not is_in_brackets and texts[0] not in typo_keywords:
+                    rank = 6
+                if i < stop - 1 and rank > 1 and text not in (";", "::"):
+                    continue
+                replace(rank, i, new)
+            if len(text) > 1 and text not in meant_ops and len(set(text)) == 1:
+                replace(3, i, text[0])
+            elif text == ".=":
+                replace(3, i, ".==")
+            # (as in '? ?')
+            if text == text_of(i - 1):
+                start = tokens[i - 1][2]
+                fixes.append(((1, 0), Fix("'" + 2 * text + "' can't have a space in it", start, end, 2 * text, (start, end), (self.text[start:end], 2 * text))))
+
+        def new_line_before(rank, i, **kwargs):
+            start = tokens[i][2]
+            fixes.append(((rank, abs(i - stop)), Fix(
+                "expected ';' or a new line before " + show(i), start, start, "\n" + self.indent_of(self.ind), tokens[i][2:], **kwargs
+            )))
+
+        if 0 < stop < len(tokens):
+            is_new_stmt = tokens[stop][0] == "name" and tokens[stop][1] in only_stmt_start_keywords
+            new_line_before(4 if is_new_stmt else 9, stop)
+            # (or a statement could have gone on past where it was supposed to end, as in 'x = f() if y:')
+            for i in range(stop - 1, 0, -1):
+                if tokens[i][0] == "name" and tokens[i][1] in only_stmt_start_keywords and stop - i < 8:
+                    new_line_before(8, i)
+            # (as in 'x = 1 y = 2')
+            if text_of(stop) == "=" and stop > 1 and tokens[stop - 1][0] == "name" and tokens[stop - 2][0] != "op" and (
+                text_of(stop - 2) not in typo_keywords or text_of(stop - 2) in ("None", "True", "False")
+            ):
+                new_line_before(2, stop - 1)
+            # (since what comes after it could go with something else, all that needs to be fine is everything before it)
+            if is_new_stmt or tokens[stop][1] in ("elif", "else", "except", "finally"):
+                fixes.append(((7, 0), Fix(
+                    "expected a new line before " + show(stop), tokens[stop][2], len(self.text), "", tokens[stop][2:], has_block=False,
+                )))
+
+        # a missing keyword
+        if self.stmt.opens_block == ":" and len(self.stmts) > self.ind + 1 and self.repairer.has_cases(self.ind):
+            for i in in_stmt:
+                if i and texts[i - 1] in ("=", "return", "=>"):
+                    insert(5, i, "match")
+            insert(5, 0, "match")
+        colon = min(stop, len(tokens) - 1)
+        if text_of(colon) == ":" and (texts[0] not in typo_keywords or texts[0] in ("return", "case", "yield", "assert")):
+            insert(5, colon, "where")
+        if text_of(0) == "from" and "import" not in texts:
+            insert(5, stop, "import")
+        if "from" in texts:
+            insert(5, 0, "data")
+        if text_of(0) == ":":
+            insert(5, 0, "else")
+        parent = self.repairer.parent(self.ind)
+        if parent is not None and self.repairer.has_cases(parent):
+            insert(5, 0, "case")
+        for i in in_stmt:
+            if text_of(i - 2) == "for" and texts[i] != "in":
+                insert(5, i, "in")
+            if text_of(i + 1) == "in" and text_of(i - 1) != "for" and tokens[i][0] == "name":
+                insert(5, i, "for")
+            if text_of(stop) == "then" and text_of(i - 1) in ("=", "=>", "(", ",", "[", "else", "return"):
+                insert(5, i, "if")
+        if text_of(stop) == "else" and stop > 1:
+            insert(5, stop - 1, "if")
+        if "match" in texts[:stop] or "for" in texts[:stop]:
+            insert(5, stop, "in")
+        for i in (stop, stop - 1, stop - 2, 0):
+            if i in in_stmt and tokens[i][0] == "name" and (self.stmt.opens_block or "=" in texts[i:]):
+                insert(5, i, "def")
+        if not self.stmt.opens_block and tokens:
+            end = tokens[-1][3]
+            fixes.append(((5, 0), Fix("expected ':' at the end of the line", end, end, ":", (end, end))))
+        if 0 < stop < len(tokens):
+            if tokens[stop][1] not in typo_keywords:
+                insert(5, stop, "=")
+            # (as in '{1 2}' or '[1 2]')
+            if tokens[stop - 1][0] != "op" and tokens[stop][0] in ("name", "number", "string") and tokens[stop][1] not in typo_keywords:
+                insert(5, stop, ":")
+                insert(5, stop, ",", "expected ',' or an operator before " + show(stop))
+            else:
+                insert(9, stop, ",")
+            if texts[stop - 1] in close_chars and tokens[stop][0] == "name" and tokens[stop][2] == tokens[stop - 1][3]:
+                start = tokens[stop][2]
+                fixes.append(((5, 0), Fix("expected '.' before " + show(stop), start, start, ".", tokens[stop][2:], (texts[stop], "." + texts[stop]))))
+
+        # tokens in the wrong order, or that shouldn't be there
+        for i in (stop, stop - 1, stop + 1):
+            if i in in_stmt and i - 1 in in_stmt and texts[i] != texts[i - 1]:
+                start, end = tokens[i - 1][2], tokens[i][3]
+                swapped = texts[i] + self.text[tokens[i - 1][3]:tokens[i][2]] + texts[i - 1]
+                # (a statement that's just a name is more likely to be the start of the one after it)
+                rank = 3 if i == 1 and texts[1] in only_stmt_start_keywords else 6
+                fixes.append(((rank, abs(i - stop)), Fix(
+                    "expected " + show(i) + " before " + show(i - 1), start, end, (" " if i > 1 else "") + swapped + " ", (start, end), (self.text[start:end], swapped),
+                )))
+        for i in range(stop, stop - 4, -1):
+            if i in in_stmt and tokens[i][0] != "bracket":
+                delete(7, i)
+
+        # (sorting only by how likely each of them is, since that never changes the order of ones that are just as likely)
+        fixes.sort(key=lambda item: item[0])
+        return (self.get_clear_fixes() + [fix for _, fix in fixes])[:self.max_fixes]
+
+
+def get_fix_finders(lines, line, col, clear_only=False):
+    """Get a FixFinder for each of the statements in the source code (a list of lines) that could be what's wrong if the parser stopped at
+    the given line and column."""
+    repairer = SourceRepairer(lines)
+    finders = [FixFinder(repairer, line, col)]
+    # (the first thing in a block can be where the parser finds out that the header of the block isn't what it could have been)
+    parent = repairer.parent(finders[0].ind) if finders[0].ind >= 0 else None
+    if parent == finders[0].ind - 1 and line == repairer.stmts[parent + 1].start:
+        header = repairer.stmts[parent]
+        finders.append(FixFinder(repairer, header.end, len(lines[header.end])))
+    if clear_only and finders[0].ind >= 0:
+        # (and the parser can go on past the end of what's wrong, or not get past the decorators before it)
+        other_ind = finders[0].ind - 1
+        while repairer.is_decorator(other_ind + 1) and other_ind + 2 < len(repairer.stmts):
+            other_ind += 1
+        if other_ind >= finders[0].ind:
+            other_ind += 1
+        if other_ind >= 0 and (other_ind > finders[0].ind or len(finders) == 1):
+            other_stmt = repairer.stmts[other_ind]
+            finders.append(FixFinder(repairer, other_stmt.end, len(lines[other_stmt.end])))
+    return [finder for finder in finders if finder.before is not None]

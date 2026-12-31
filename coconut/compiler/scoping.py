@@ -744,6 +744,11 @@ class SuperFinder(Renamer):
                         wrong_super = self.check_super(scope, toks, i + 3)
                         if wrong_super is not None:
                             self.wrong_supers.append((self.super_calls[-1],) + wrong_super)
+                elif tok in super_uses and self.is_class_var_super(toks, i):
+                    wrong_super = self.check_super(super_uses[tok].scope, toks, i + self.class_var_super_len)
+                    if wrong_super is not None:
+                        self.super_calls.append((outer_toks.get(tok, tok), tok, self.get_code_after(toks, i + self.class_var_super_len)))
+                        self.wrong_supers.append((self.super_calls[-1],) + wrong_super)
 
         if self.wrong_supers:
             # {token: (the number of its line, before any adjusting, (how many lines after it, how many tokens after it))}
@@ -779,6 +784,16 @@ class SuperFinder(Renamer):
             for i, toks in found_toks.items():
                 new_pieces[i] = join_toks(toks)
         return "".join(new_pieces)
+
+    # how many tokens there are from the "super" to the end of the call in is_class_var_super
+    class_var_super_len = 16
+
+    def is_class_var_super(self, toks, ind):
+        """Whether the "super" at toks[ind] is that of a super() in the default of an argument of a pattern-matching function in a class
+        body, '(super if <param> is _coconut_sentinel else <param>)()', from before it was known that the class body doesn't define one
+        (see make_match_default)."""
+        texts = [tok.text for tok in toks[ind:ind + self.class_var_super_len] if tok.text.strip()]
+        return texts[1:2] + texts[3:6] + texts[7:] == ["if", "is", "_coconut_sentinel", "else", ")", "(", ")"] and texts[2] == texts[6]
 
     def add_field_defaults(self, walker, i, scope):
         params_ind = next(ind for ind in range(i, len(walker.toks)) if walker.toks[ind].text == "(")

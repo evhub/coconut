@@ -270,7 +270,7 @@ mismatched open '[' and close ')' (line 1)
   \~~^
     """.strip())
     assert_raises(=> parse_with_state("[[\n])"), CoconutSyntaxError, err_has="""
-mismatched open '[' and close ')' (line 2)
+mismatched open '[' on line 1 and close ')' (line 2)
   ])
    ^
     """.strip())
@@ -526,10 +526,7 @@ duplicate data field 'x' (line 1)
         "\n        ^",
         "\n  \\~~~~~^",
     ))
-    assert_raises(=> parse_with_state("A. !"), CoconutParseError, err_has=(
-        "\n   \\~^",
-        "\n  \\~~^",
-    ))
+    assert_raises(=> parse_with_state("A. !"), CoconutParseError, err_has="unexpected '!' (line 1)\n  A. !\n     ^")
     assert_raises(=> parse_with_state("A. ."), CoconutParseError, err_has="'.' appears twice in a row (line 1)\n  A. .\n     ^")
     assert_raises(=> parse_with_state("f([] {})"), CoconutParseError, err_has="expected ',' or an operator between '[]' and '{...}'")
     assert_raises(=> parse_with_state("f([] {})"), CoconutParseError, err_has="\n       ^")
@@ -799,7 +796,7 @@ duplicate data field 'x' (line 1)
         ("match rest + A(B(1), b) in xs:\n    pass", "so a pattern for one item needs brackets around it (as in 'rest + [A(B(1), b)]')"),
         ("def h(A(a) + rest) = a", "so a pattern for one item needs brackets around it (as in '[A(a)] + rest')"),
         ("match x :: rest = xs", "the patterns on both sides of '::' are names, but one of them has to be a sequence pattern in brackets (to match the first item, use '[x] :: rest')"),
-        ("f(x) + y = 5", "misplaced assignment (maybe should be '==')"),
+        ("f(x) + y = 5", "expected '==' instead of '='"),
         # (Haskell's '$', ranges, and lambdas)
         ("x = f $ g $ y", "'$' is for partial application, as in 'f$(x)' (to call a function with what comes after it, use '<|', as in 'f <| (g <| x)')"),
         ('print $ "a"', "'$' is for partial application, as in 'f$(x)'"),
@@ -1897,9 +1894,9 @@ duplicate data field 'x' (line 1)
         ("y = (x for x in . + 1)", "an operator implicit partial needs its own parentheses ('(. + 1)')"),
         ("y = (x |> . + 1 |> g)", "an operator implicit partial needs its own parentheses ('(. + 1)')"),
         ("y = (f ..> . * 2 ..> g)", "an operator implicit partial needs its own parentheses ('(. * 2)')"),
-        ("y = (lambda: 1 + . + 2)", "parsing failed"),
-        ("y = (1 + . + 2 for x in xs)", "parsing failed"),
-        ("y = (1 + . + 2, 3)", "parsing failed"),
+        ("y = (lambda: 1 + . + 2)", "unexpected '.'"),
+        ("y = (1 + . + 2 for x in xs)", "unexpected '.'"),
+        ("y = (1 + . + 2, 3)", "unexpected '.'"),
     ):
         try:
             parse_with_state(bad_code)
@@ -2766,9 +2763,9 @@ def test_other_language_errors() -> bool:
         ("save!(x)", "a '!' can't come after a value (leave off the '!', since there are no macros) (line 1)", None),
         ("y = x!", "a '!' can't come after a value (line 1)", ("!", "")),
         ("y = for (x <- xs) yield x", "'for' can't start an expression (use a comprehension, as in '[f(x) for x in xs]') (line 1)", None),
-        ("y = [= for x in xs]", "parsing failed (possible cause: misplaced assignment (maybe should be '==')) (line 1)", None),
+        ("y = [= for x in xs]", "unexpected '=' (possible cause: misplaced assignment (maybe should be '==')) (line 1)", None),
         ("def f(x, :y): pass", "expected a parameter before ':' (line 1)", None),
-        ("match x:\n    case Point@(y): pass", "parsing failed (line 2)", None),
+        ("match x:\n    case Point@(y): pass", "unexpected '@' (line 2)", ("@", "")),
         ("y = :ok", "there are no atoms like ':ok' (use a string, a member of an 'enum.Enum', or the variants of a 'union') (line 1)", None),
         ("y = if x then :ok else :error", "there are no atoms like ':ok' (use a string, a member of an 'enum.Enum', or the variants of a 'union') (line 1)", None),
         ("y = {:ok, 1}", "there are no atoms like ':ok' (use a string, a member of an 'enum.Enum', or the variants of a 'union') (line 1)", None),
@@ -3258,14 +3255,14 @@ def test_other_language_errors() -> bool:
         ("func[T](x: T) -> T:\n    pass", "expected 'def' before 'func'"),
         ("if x: pass\nelse if y: pass", "use 'elif' instead of 'else if'"),
         ("def f(x, y z) = x", "expected ',' between parameters"),
-        ("def f(Q(n), *[*_; ==n]) = n", "parsing failed"),
-        ("x:: Tuple[int, ...] = y", "parsing failed"),
-        ("y = x == False{: 1}", "parsing failed"),
-        ("match data P(int)( as x)", "parsing failed"),
-        ("def f(int)( as x) = x", "parsing failed"),
-        ("match def f(n ==n) = n", "parsing failed"),
-        ("x = f(1) if y = 2 else 3", "possible cause: misplaced assignment"),
-        ("x = f$(n None => n)", "parsing failed"),
+        ("def f(Q(n), *[*_; ==n]) = n", "expected ',' instead of ';'"),
+        ("x:: Tuple[int, ...] = y", "expected ':' instead of '::'"),
+        ("y = x == False{: 1}", "expected '{' before 'False'"),
+        ("match data P(int)( as x)", "expected '(' before ')'"),
+        ("def f(int)( as x) = x", "expected '(' before ')'"),
+        ("match def f(n ==n) = n", "expected '=' instead of '=='"),
+        ("x = f(1) if y = 2 else 3", "expected '==' instead of '='"),
+        ("x = f$(n None => n)", "expected '=>' before 'None'"),
         ("y = match x:\n    case _ tag = 1", "expected ',' between patterns"),
         ("union A:\n    data B()\n    with:\n        x = 1\nwith:\n    pass", "expected an expression after 'with'"),
         ("x = f(if a then b)", "expected 'else' after 'if ... then ...'"),
@@ -3273,9 +3270,9 @@ def test_other_language_errors() -> bool:
         ("x = {a: 1, b}", "a '{...}' literal can't mix 'key: value' items and plain items"),
         ("x = {'a': 1\n     where: 2}", "expected ',' between the items of a dict"),
         ("x = {'a': 1 where: f(b=2)}", "expected ',' between the items of a dict"),
-        ("x = f(lambda y where: y, z=1)", "parsing failed"),
-        ("x = xs[y where: z == 1]", "parsing failed"),
-        ("x = (y  # where: y = 1\n     where z)", "parsing failed"),
+        ("x = f(lambda y where: y, z=1)", "unexpected 'where'"),
+        ("x = xs[y where: z == 1]", "unexpected 'where'"),
+        ("x = (y  # where: y = 1\n     where z)", "unexpected 'where'"),
         ("x = [y for y in z where y > 1]", "use 'if' instead of 'where' to filter a comprehension"),
     ):
         assert_raises(=> parse_block(bad_code), CoconutParseError, err_has=expected_msg)
@@ -3318,6 +3315,82 @@ def test_other_language_errors() -> bool:
         "with f as g: pass",
     ):
         assert parse_block(good_code), good_code
+    return True
+
+
+def test_one_token_errors() -> bool:
+    """Test that errors for code with one thing wrong with it say what that is and point at it, rather than at wherever parsing stops."""
+    setup(line_numbers=False, target="3.8")
+    parse_block = parse_with_state$(?, "block")
+    for bad_code, expected_msg, location, suggestion in (
+        # (misspelled keywords)
+        ("x = [y for y im xs]\n", "did you mean 'in'?", (0, 13, 0, 15), ("im", "in")),
+        ("deff f(x) = x\n", "did you mean 'def'?", (0, 0, 0, 4), ("deff", "def")),
+        ("x = 1 iff y else 2\n", "did you mean 'if'?", (0, 6, 0, 9), ("iff", "if")),
+        ("case fun f:\n    case(0) = 1\n    case(n) = n\n", "expected 'def' instead of 'fun'", (0, 5, 0, 8), ("fun", "def")),
+        ("case def f:\n    case(0) = 1\n    csae(n) = n\n", "did you mean 'case'?", (2, 4, 2, 8), ("csae", "case")),
+        ("If x:\n    pass\n", "did you mean 'if'?", (0, 0, 0, 2), ("If", "if")),
+        ("match x:\n    case [a, b] adn c:\n        pass\n", "did you mean 'and'?", (1, 16, 1, 19), ("adn", "and")),
+        ("y = x + z wher:\n    z = 1\n", "did you mean 'where'?", (0, 10, 0, 14), ("wher", "where")),
+        ("@dec\nclas A:\n    pass\n", "did you mean 'class'?", (1, 0, 1, 4), ("clas", "class")),
+        ("@dec\nf(x) = x\n", "expected 'def' before 'f'", (1, 0, 1, 1), ("f", "def f")),
+        # (the wrong token, or a missing one)
+        ("if x;\n    y\n", "expected ':' instead of ';'", (0, 4, 0, 5), (";", ":")),
+        ("def f(x) == x\n", "expected '=' instead of '=='", (0, 9, 0, 11), ("==", "=")),
+        ("def f(x, y=>0) = x\n", "expected '=' instead of '=>'", (0, 10, 0, 12), ("=>", "=")),
+        ("y = x + z:\n    z = 1\n", "expected 'where' before ':'", (0, 9, 0, 10), (":", " where:")),
+        ("y = x + z with:\n    z = 1\n", "expected 'where' instead of 'with'", (0, 10, 0, 14), ("with", "where")),
+        ("for x in xs: y = x\n    print(y)\n", "expected a new line before 'y'", (0, 13, 0, 14), None),
+        ("def area(s) = match s: case Circle(r) = r\n    case Square(w) = w * w\n", "expected a new line before 'case'", (0, 23, 0, 27), None),
+        ("xs |> list assert xs\n", "expected ';' or a new line before 'assert'", (0, 11, 0, 17), None),
+        ("x = 5 + ? ?\n", "unexpected '?' (possible cause: misplaced '?' (naked '?' is only supported inside partial application arguments))", (0, 8, 0, 8), None),
+        ("x = 1 y = 2\n", "expected ';' or a new line before 'y = ...'", (0, 6, 0, 6), None),
+        # (lines that start with operators, and tokens that don't go with anything)
+        ("assert f(x)\n== 2\n", "a line can't start with '=='; to continue the expression from the line before, put parentheses around the whole expression", (1, 0, 1, 0), None),
+        ("x = [1, 2]] + y\n", "unmatched close ']'", (0, 10, 0, 10), None),
+        ("y = (1 + . + 2)\n", "an operator section is one operator with one of its operands left out, as in '(. + 1)' or '(1 + .)', so its '.' can't go in the middle of a longer expression (use an implicit lambda instead: '(=> 1 + _ + 2)')", (0, 9, 0, 9), ("(1 + . + 2)", "(=> 1 + _ + 2)")),
+        # (brackets, which should be blamed based on indentation)
+        ("x = f(\n    g(a, b,\n    c,\n)\n", "unclosed open '(' (the ')' on line 4 looks like it goes with the '(' on line 1)", (1, 5, 1, 5), None),
+        ("x = [\n    (1, 2),\n    (3, 4,\n]\n", "unclosed open '(' (the ']' on line 4 looks like it goes with the '[' on line 1)", (2, 4, 2, 4), None),
+        ("def f(xs) = (\n    xs\n    |> map$(len))\n    |> filter$(.>2)\n    |> sum\n)\n", "unmatched close ')' (or else the one on line 6 is, since this one closes the '(' on line 1)", (2, 16, 2, 16), None),
+        ("f(\n    [1, 2\n", "unclosed open '('", (0, 1, 0, 1), None),
+        ("x = [\n    1,\n)\n", "mismatched open '[' on line 1 and close ')'", (2, 0, 2, 0), None),
+        ("x = {\n    'a': (1, 2,\n    'b': 3,\n}\ny = 1\n", "unclosed open '(' (the '}' on line 4 looks like it goes with the '{' on line 1)", (1, 9, 1, 9), None),
+        # (indentation, which can be wrong before the line that doesn't go with it)
+        ("match x:\ncase 1:\n        pass\n    case 2:\n        pass\n", "expected an indented block after 'match' on line 1", (1, 0, 1, 0), None),
+        ("if x:\n        y = 1\n    z = 2\n", "unexpected indent (line 3 looks like it's in the same block, but it's indented by less)", (1, 8, 1, 8), None),
+        ("if x:\n  y = 1\n    z = 2\nif y:\n    pass\n", "expected more indentation (line 3 looks like it's in the same block, but it's indented by more)", (1, 2, 1, 2), None),
+        ("def f(x):\n    y = x\n  z = y\n    w = z\n    return w\n", "illegal dedent to unused indentation level", (2, 2, 2, 2), None),
+        ("def f(x):\n   y = x\n    z = y\n    w = z\n    return w\ndef g():\n    pass\n", "expected more indentation (line 3 looks like it's in the same block, but it's indented by more)", (1, 3, 1, 3), None),
+        ("def f(x):\n     = 1\n    return x\n", "expected something to assign to before '='", (1, 5, 1, 5), None),
+        ("if x:\n    y = 1\n  z = 2\n", "illegal dedent to unused indentation level", (2, 2, 2, 2), None),
+        # (strings and backticks)
+        ("f(\"a, \"b\", \"c\")\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 2, 0, 3), None),
+        ("f(\"a\", b\", \"c\")\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 8, 0, 9), None),
+        ("x = \"abc\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 4, 0, 5), None),
+        ("y = 'a' + 'b\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 10, 0, 11), None),
+        ("x = a `f` b + c g` d\n", "unmatched '`' (an infix call looks like 'a `f` b')", (0, 17, 0, 17), None),
+        ("x = a `f b\n", "unmatched '`' (an infix call looks like 'a `f` b')", (0, 6, 0, 6), None),
+        # (patterns and type signatures)
+        ("case def f:\n    type[T](x: T) -> T\n    case(x) = x\n", "the type parameters of a 'case def' go after its name (as in 'case def f[T]:'), not after 'type'", (1, 8, 1, 8), None),
+        ("case def f:\n    type(x: int)\n    case(x) = x\n", "expected '->' and a return type after the parameters (a type signature in a 'case def' is written as 'type(...) -> <type>' on its own line)", (1, 15, 1, 15), None),
+        ("match ==a + c in x:\n    pass\n", "a '==' pattern can't be joined to others with '+' (to match a string that starts with the value of 'a', use a condition, as in 'if s.startswith(a):')", (0, 6, 0, 6), None),
+        ("match for A(_) as B(v) in x:\n    pass\n", "expected just a name after the 'as' in a pattern (to match two patterns against the same value, use 'and', as in '<pattern> and <pattern>')", (0, 15, 0, 15), None),
+        # (a comment after what's wrong)
+        ("def f(x) =\n    for y in x:\n        y\n\n# done\n", "an assignment function has to end with an expression for it to return, not a 'for' block (use 'def f(...):' with 'return')", (1, 4, 1, 4), None),
+    ):
+        try:
+            parse_block(bad_code)
+        except CoconutSyntaxError as err:
+            assert err.bare_message == expected_msg, (bad_code, err.bare_message)
+            assert err.location == location, (bad_code, err.location)
+            assert err.suggestion == suggestion, (bad_code, err.suggestion)
+            # (nothing else is wrong)
+            assert not err.other_errors, (bad_code, err.other_errors)
+        else:
+            assert False, bad_code
+    # (a name that's used anywhere else isn't a misspelled keyword)
+    assert_raises(=> parse_block("iff = 1\nx = 2 iff y else 4\n"), CoconutParseError, err_has="expected 'if' before 'else'")
     return True
 
 
@@ -3535,9 +3608,9 @@ def test_mistake_errors() -> bool:
             assert parse_block(bad_code.replace(*suggestion)), bad_code
     # (but not where something else is wrong, or where nothing is)
     for bad_code, expected_msg in (
-        ("x = (**) . => y", "parsing failed"),
+        ("x = (**) . => y", "unexpected '=>'"),
         ("def f(x): x: int = 5 +", "expected an expression after '+'"),
-        ("def f(x): lambda: 5; return: 5", "parsing failed"),
+        ("def f(x): lambda: 5; return: 5", "unexpected ':'"),
         ("x +: 5", "unknown operator '+:' (did you mean '+='?)"),
         ("x = y - +> z", "expected an expression"),
     ):
@@ -9683,7 +9756,7 @@ def f[T](x):
     ):
         after_lambda = "item" if "{1:" in lambda_arg_code or "{'a':" in lambda_arg_code else "argument"
         assert_raises(=> parse(lambda_arg_code), CoconutParseError, err_has=f"statement lambdas include any commas after them, so one that is followed by another {after_lambda} has to be wrapped in parentheses (as in '({lambda_start} ...), ...')")
-    assert_raises(=> parse("xs = [def (x) => x + 1, key=2]\n"), CoconutParseError, err_has="parsing failed")
+    assert_raises(=> parse("xs = [def (x) => x + 1, key=2]\n"), CoconutParseError, err_has="expected '==' instead of '='")
     #  (and several of them need commas between them, too)
     for lambdas_code, lambda_start in (
         ("f = addpattern(\n    def (0) => 1\n    def (n) => n\n)\n", "def (0) =>"),
@@ -9866,10 +9939,10 @@ def f[T](x):
     # tabs are expanded in error messages, but not in locations
     assert_error_location("if True:\n\tif True:\n\t\tz = (1, 2\n\t\tw = 3\n", (2, 6, 2, 6))
     # the error starts on the first line of the multiline string
-    multiline_err = error_of('x = 1\ns = """a\nb""" + y =>\n')
+    multiline_err = error_of('x = 1\ns = """a\nb""" + y +\n')
     assert multiline_err.location[0] == 1, multiline_err.location  # pyright: ignore[reportOptionalSubscript]
-    assert multiline_err.location[2:] == (2, 9), multiline_err.location  # pyright: ignore[reportOptionalSubscript]
-    assert multiline_err.bare_message.startswith("parsing failed"), multiline_err.bare_message
+    assert multiline_err.location[2:] == (2, 10), multiline_err.location  # pyright: ignore[reportOptionalSubscript]
+    assert multiline_err.bare_message.startswith("expected an expression after '+'"), multiline_err.bare_message
     # the line number shouldn't point past the end of the source
     with collect_warnings():
         trailing_err = error_of("def f(x) =\n    for y in x:\n        y\n")
@@ -13031,6 +13104,8 @@ def test_wrong_super_warnings() -> bool:
         ("def g(self):\n        data C(x, y: int = super().f(1), *z) from A\n        return C(1)", in_class_msg),
         ("def g(self):\n        class C:\n            y = super().f(1)\n        return C()", in_class_msg),
         ("def g(self):\n        class C:\n            def h(self, y=super().f(1)) = y\n        return C()", in_class_msg),
+        ("def g(self):\n        class C:\n            match def h(self, y=super().f(1)) = y\n        return C()", in_class_msg),
+        ("def g(self):\n        class C:\n            case def h:\n                case(self, y=super().f(1)) = y\n        return C()", in_class_msg),
         ("def g(self, xs) = xs |> map$(x => super().f(x)) |> list", lambda_msg),
         ("def g(self, xs) = [(x => super().f(y=[x])) for _ in xs]", lambda_msg),
         ("def g(self, xs) = (| (x => [super().f(x)]) |)", lambda_msg),
@@ -18063,6 +18138,7 @@ def test_extras() -> bool:
         assert test_all_syntax_errors() is True
         assert test_other_language_errors() is True
         assert test_mistake_errors() is True
+        assert test_one_token_errors() is True
         assert test_deferred_mistake_errors() is True
         assert test_data_pattern_fields() is True
         assert test_same_named_data_types() is True

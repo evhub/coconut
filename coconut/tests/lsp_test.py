@@ -5515,7 +5515,7 @@ def test_incremental_errors_in_another_document(incremental_compiles, monkeypatc
 ])
 def test_incremental_errors_after_edit(incremental_compiles, monkeypatch, before_edit, after_edit):
     messages = check_incremental_errors(monkeypatch, [before_edit, after_edit, before_edit, after_edit])
-    assert all(errors and errors[0] != "parsing failed" for errors in messages), messages
+    assert all(errors and not errors[0].startswith(("parsing failed", "unexpected ")) for errors in messages), messages
 
 
 def check_incremental_compiles(monkeypatch, texts):
@@ -5594,7 +5594,7 @@ def test_incremental_disabled_operators_after_edit(incremental_compiles, monkeyp
         "((x `f` 2) + .)",
     )]
     results = check_incremental_compiles(monkeypatch, texts + texts[::-1] + texts[::2])
-    assert all(compiled and not any("parsing failed" in message for message, _, _ in diagnostics) for compiled, diagnostics in results), results
+    assert all(compiled and not any(message.startswith(("parsing failed", "unexpected ")) for message, _, _ in diagnostics) for compiled, diagnostics in results), results
 
 
 def test_incremental_inner_parse_warnings(incremental_compiles, monkeypatch):
@@ -5654,7 +5654,7 @@ def test_incremental_reuse_after_parse_error(incremental_compiles, monkeypatch):
 
     compile_coconut(code)
     errors = error_diagnostics(code + "x = 1 = 2\n")
-    assert errors and errors[0][0].startswith("parsing failed (possible cause"), errors
+    assert errors and errors[0][0].startswith("expected '==' instead of '='"), errors
     parses_reusing = parses_in(code + "y = 1\n")
     use_incremental_parsing(False)  # (which empties the cache)
     use_incremental_parsing()
