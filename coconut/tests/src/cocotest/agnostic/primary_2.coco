@@ -3274,6 +3274,9 @@ def primary_test_2_part_2() -> bool:
     assert not Sized(0) and Sized(2) and bool(Sized(1)) is True
     assert ["abc" ; "def"] == ['abc', 'def'] == [;] <*| ("abc", "def")
     assert ["abc" ;; "def"] == [['abc'], ['def']] == [;;] <*| ("abc", "def")
+    assert ["ab", "cd" ;; "ef", "gh"] == [["ab", "cd"], ["ef", "gh"]] == ["ab" ; "cd" ;; "ef" ; "gh"]
+    assert ["a", "b" ; "c"] == ["a", "b", "c"] and ["a", 1 ;; b"b", None] == [["a", 1], [b"b", None]]
+    assert [["ab"], ["cd"] ;; "ef"] == [["ab"], ["cd"], ["ef"]] and [[] ;; [""]] == [[], [""]]
     assert {"a":0, "b":1}$[0] == "a"
     assert (|0, NotImplemented, 2|)$[1] is NotImplemented
     assert m{1, 1, 2} |> fmap$(.+1) == m{2, 2, 3}

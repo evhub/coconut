@@ -5551,22 +5551,15 @@ def _coconut_ndim(arr):
         return arr.ndim
     if arr_mod in _coconut.xarray_modules:{COMMENT.if_we_got_here_its_a_Dataset_not_a_DataArray}
         return 2
-    if not _coconut.isinstance(arr, _coconut.abc.Sequence) or _coconut.isinstance(arr, (_coconut.str, _coconut.bytes)):
-        return 0
-    if _coconut.len(arr) == 0:
-        return 1
-    arr_dim = 1
-    inner_arr = arr[0]
-    if inner_arr == arr:
-        return 0
-    while _coconut.isinstance(inner_arr, _coconut.abc.Sequence):
+    arr_dim = 0
+    while _coconut.isinstance(arr, _coconut.abc.Sequence) and not _coconut.isinstance(arr, (_coconut.str, _coconut.bytes)):
+        if not _coconut.len(arr):
+            return arr_dim + 1
+        inner_arr = arr[0]{COMMENT.compared_only_for_string_likes_since_arrays_in_a_list_cant_be}
+        if inner_arr.__class__ is arr.__class__ and not _coconut.isinstance(arr, (_coconut.list, _coconut.tuple)) and _coconut.len(inner_arr) and inner_arr[0] == inner_arr:
+            break
         arr_dim += 1
-        if _coconut.len(inner_arr) < 1:
-            break
-        new_inner_arr = inner_arr[0]
-        if new_inner_arr == inner_arr:
-            break
-        inner_arr = new_inner_arr
+        arr = inner_arr
     return arr_dim
 def _coconut_expand_arr(arr, new_dims):
     if (_coconut_get_base_module(arr) in _coconut.numpy_modules or _coconut.hasattr(arr.__class__, "__matconcat__")) and _coconut.hasattr(arr, "reshape"):

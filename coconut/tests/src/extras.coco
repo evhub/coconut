@@ -11852,6 +11852,12 @@ def test_numpy() -> bool:
     B = np.array([5, 6;; 7, 8])
     C = np.array([19, 22;; 43, 50])
 
+    # (numpy numbers are ordinary items of an array literal, even though comparing one with a list gives an array)
+    cos, sin = np.cos(0.), np.sin(0.)
+    assert [cos, -sin ;; sin, cos] == [[1, 0], [0, 1]] == [[cos, -sin] ;; [sin, cos]]
+    assert [[cos, sin], [sin, cos] ;;; [sin, sin], [cos, cos]] == [[[1, 0], [0, 1]], [[0, 0], [1, 1]]]
+    assert np.shape([cos ; A[0]]) == (3,) and np.shape([cos, sin ;; A]) == (3, 2)
+
     assert isinstance(np.array([1, 2]) |> fmap$(.+1), np.ndarray)
     # (functions and iterators that hold arrays can be hashed and compared, where comparing two different
     #  arrays raises an error rather than giving a bool, so they're only equal when it's the same array)
