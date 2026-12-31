@@ -35,6 +35,7 @@ from coconut.constants import (
     installed_stub_dir,
     base_stub_dir,
     stub_dir_names,
+    newest_py3_ver_str,
 )
 from coconut.util import python_module_argv
 from coconut.typecheck_messages import (
@@ -141,13 +142,13 @@ def find_config(root):
     return None
 
 
-def sets_python_executable(config):
-    """Whether the given mypy configuration file sets python_executable."""
+def mypy_config_sets(config, option):
+    """Whether the given mypy configuration file sets the given option."""
     if not config:
         return False
     try:
         with open(config, encoding="utf-8") as f:
-            return "python_executable" in f.read()
+            return option in f.read()
     except (OSError, UnicodeDecodeError):
         return False
 
@@ -238,6 +239,8 @@ def pyright_config(extra_paths):
     stubs_dir = coconut_stubs_dir()
     if stubs_dir is not None and os.path.normcase(os.path.abspath(stubs_dir)) not in [os.path.normcase(os.path.abspath(path)) for path in config["extraPaths"]]:
         config["extraPaths"].append(stubs_dir)
+    # (the newest version that the target allows, as with coconut --pyright)
+    config.setdefault("pythonVersion", newest_py3_ver_str)
     return config
 
 
@@ -254,7 +257,7 @@ def run_pyright(doc_path, source, compiled, overlay, roots, timeout=300, python=
     env = find_environment(doc_path, roots, python)
     if env is not None and "venv" not in config:
         # (Pyright finds the packages in the project's environment, as site_packages does, without running anything
-        #  there, and still assumes the version of Python that the code was compiled for, from --pythonpath below)
+        #  there)
         config["venvPath"], config["venv"] = os.path.split(env)
     with open(config_path, "w", encoding="utf-8") as f:
         json.dump(config, f)
@@ -379,9 +382,13 @@ def run_mypy(doc_path, source, compiled, overlay, roots, timeout=300, extra_args
     config = find_config(root)
     if config:
         args += ["--config-file", config]
+    # (the newest version that the target allows, as with coconut --mypy, so that annotations that refer to what's defined later are fine
+    #  on the targets where they are)
+    if not mypy_config_sets(config, "python_version"):
+        args += ["--python-version", newest_py3_ver_str]
     env = find_environment(doc_path, roots, python)
     env_python = environment_python(env) if env is not None else None
-    if env_python is not None and not sets_python_executable(config):
+    if env_python is not None and not mypy_config_sets(config, "python_executable"):
         # (mypy finds the packages in the project's environment by running its interpreter, which is no more
         #  trusting of the project than mypy already is, since mypy runs any plugins its configuration names)
         args += ["--python-executable", env_python]

@@ -41,7 +41,6 @@ import threading
 import time
 
 from coconut.constants import WINDOWS
-from coconut.project_config import find_project_import_dirs
 from coconut.lsp.compiler import compile_options
 from coconut.lsp.symbols import COCONUT_EXTENSIONS
 from coconut.lsp.uris import source_encoding
@@ -139,6 +138,8 @@ def imported_modules(text):
 def import_dirs(path, roots):
     """The directories in the workspace that the file at path can import from, other than its own: the workspace's folders, and the folder
     of the project that the file is in, each with any src folder in it."""
+    # (not at the top, since the server has to be able to say why Coconut couldn't be imported)
+    from coconut.project_config import find_project_import_dirs
     dirs = []
     for root in roots:
         root = os.path.abspath(root)

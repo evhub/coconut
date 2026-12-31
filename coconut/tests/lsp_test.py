@@ -3303,6 +3303,29 @@ def test_cli_check_project_environment(tmp_path, checker):
     assert code == 1 and ":2:10: error:" in out and "could not be resolved" not in out and "Cannot find" not in out, out + err
 
 
+@pytest.mark.parametrize("target", ["3.8", "3.14", "sys"])
+@pytest.mark.parametrize("checker", ["pyright", "mypy"])
+def test_cli_check_forward_references(tmp_path, checker, target):
+    # annotations can refer to what's defined later, and errors in them are still where they are in the source
+    pytest.importorskip(checker)
+    path = tmp_path / "forward.coco"
+    path.write_text("""union Tree:
+    data Leaf(value: int)
+    data Node(left: Tree, right: Tree?)
+
+class Engine:
+    def load(self, tree: Tree, other: list[Engin]) -> Engine = self
+    def other(self) -> Later[] = ()
+
+class Later
+x: str = Engine().load(Leaf(1), []).other()
+""")
+    code, out, err = run_cli("check", str(path), "--" + checker, "--target", target)
+    errors = [line for line in out.splitlines() if ": error: " in line]
+    assert code == 1 and len(errors) == 2, out + err
+    assert ':6:44: error: ' in errors[0] and '"Engin" is not defined' in errors[0] and ":10:10: error: " in errors[1], out + err
+
+
 @pytest.mark.parametrize("checker", ["pyright", "mypy"])
 def test_cli_check_src_layout(tmp_path, checker):
     # a package in a project's src folder can be imported from anywhere in the project, even if it's not installed or compiled, and even
