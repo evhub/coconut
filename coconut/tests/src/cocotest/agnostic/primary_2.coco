@@ -3011,7 +3011,8 @@ def primary_test_2() -> bool:
             assert not one_two >= m{1, 1} and not one_two < m{1, 2} and one_two <= m{1, 2}
     assert set() | m{} `typed_eq` m{} and m{} & set() `typed_eq` m{}
     assert m{1, 1} & collections.Counter((1, 2)) `typed_eq` m{1} and m{1, 1} <= collections.Counter((1, 1, 1))
-    assert type(collections.Counter((1, 1)) & m{1}) is type(collections.Counter((1, 1)) | m{1}) is type(collections.Counter((1, 1)) - m{1}) is collections.Counter
+    ones: collections.Counter[int] = collections.Counter((1, 1))
+    assert type(ones & m{1}) is type(ones | m{1}) is type(ones - m{1}) is collections.Counter
     not_a_set: Any = [1]
     for set_op in ((&), (|), (-), (^), (<=), (<), (>=), (>)):
         if sys.version_info >= (3,) or set_op in ((&), (|), (-), (^)):  # (everything can be ordered on Python 2)
@@ -5133,7 +5134,7 @@ data OwnItems(x, y) from wrong_methods:
 data OneField(field)
 
 
-class IntSubclass(int):
+class NotQuiteInt(int):
     """Something that equals an int, but isn't one."""
     __slots__ = ()
 
@@ -5162,9 +5163,12 @@ def reveal(obj):
 def strict_func_eq_test() -> bool:
     """Test that the functions Coconut makes are only equal if they always behave the same."""
     def args_of(*args, **kwargs) = (args, tuple(kwargs.items()))
+    def as_any(obj) -> Any = obj
+    untyped_args_of: Any = args_of  # (since these aren't async, and nothing calls what and_then makes from them)
+    untyped_ident: Any = ident
     some_set, some_obj, some_data = {1}, NeverCompared(1), OneField(1)
     # (what to put in the functions, and whether making it again has to give something that's the same)
-    make_values: list[(() -> Any; bool)] = [
+    make_values: list[Any] = [
         (=> 1, True), (=> True, True), (=> 1.0, True), (=> 1j ** 4, True), (=> 0, True), (=> False, True), (=> 0.0, True), (=> -0.0, True),
         (=> complex(0.0, 0.0), True), (=> complex(-0.0, 0.0), True), (=> complex(0.0, -0.0), True), (=> 10 ** 30, True), (=> 1e30, True),
         (=> "1", True), (=> b"1", True), (=> "", True), (=> b"", True), (=> None, True), (=> (...), True), (=> int, True), (=> len, True),
@@ -5172,21 +5176,21 @@ def strict_func_eq_test() -> bool:
         (=> fs{}, True), (=> fs{1}, True), (=> fs{True}, True), (=> fs{(1, 2)}, True), (=> slice(1), True), (=> slice(True), True), (=> slice(None, 1, (2,)), True),
         (=> range(0), True), (=> range(1, 1), True), (=> range(5), True), (=> fd{}, True), (=> fd{1: 1}, True), (=> fd{1: True}, True), (=> fd{1: "a", 2: "b"}, True),
         (=> some_set, True), (=> (some_set, 1), True), (=> some_obj, True), (=> some_obj.method, True), (=> (some_obj, 1), True), (=> some_data, True), (=> some_set.add, True),
-        (=> {1}, False), (=> [1], False), (=> [], False), (=> ([1],), False), (=> {1: 1}, False), (=> bytearray(b"1"), False), (=> IntSubclass(1), False), (=> (IntSubclass(1),), False),
+        (=> {1}, False), (=> [1], False), (=> [], False), (=> ([1],), False), (=> {1: 1}, False), (=> bytearray(b"1"), False), (=> NotQuiteInt(1), False), (=> (NotQuiteInt(1),), False),
         (=> float("nan"), False), (=> NeverCompared(1), False), (=> NeverCompared(1).method, False), (=> OneField(1), False), (=> OneField(True), False), (=> object(), False),
         (=> iter([]), False), (=> map(ident, (1,)), False), (=> (def (x) => x), False),
         (=> args_of$(1), True), (=> args_of$(True), True), (=> args_of$([1]), False), (=> args_of$(?, 1), True), (=> (1 + .), True), (=> (. + 1), True), (=> (. + 1.0), True),
         (=> const(1), True), (=> const(True), True), (=> flip(args_of), True), (=> flip(args_of, 1), True), (=> lift(args_of), True), (=> lift_apart(args_of), True),
         (=> args_of ..> args_of, True), (=> args_of ..*> args_of, True), (=> args_of ..?> args_of, True), (=> args_of ..> args_of ..> args_of, True), (=> (.field = 1), True), (=> (.field = True), True),
-        (=> (.field += 1), True), (=> (.[0] = 1), True), (=> .a$[0], True), (=> .a$[1], True), (=> .a[0], None), (=> args_of$(1).__get__(some_obj), True),
+        (=> (.field += 1), True), (=> (.[0] = 1), True), (=> .a$[0], True), (=> .a$[1], True), (=> .a[0], None), (=> as_any(args_of$(1)).__get__(some_obj), True),
     ]
     # (how to make a function with a value in it, and what to call it with)
-    make_funcs: list[(Any -> Any; Any)] = [
+    make_funcs: list[Any] = [
         (x => args_of$(x), 1), (x => args_of$(?, x), 1), (x => args_of$(k=x), 1), (x => args_of$(?, k=x), 1), (x => args_of$(x, k=1), 1), (x => args_of$(*(x, x)), 1),
         (x => args_of$(args_of$(x)), 1), (x => args_of$((x,)), 1), (x => (. |> const(x)), 1), (x => (x `args_of` .), 1), (x => (. `args_of` x), 1),
         (x => const(x), 1), (x => const((1, (x,))), 1), (x => const(slice(x)), 1), (x => (.field = x), OneField(0)), (x => (.[0] = x), OneField(0)), (x => (.field.field = x) ..> ident, OneField(OneField(0))),
         (x => ident ..> args_of$(x), 1), (x => args_of$(x) ..> ident, 1), (x => const(x) ..?> args_of, 1), (x => flip(args_of$(x)), 1), (x => lift(args_of)(const(x)), 1), (x => lift(args_of)(k=const(x)), 1),
-        (x => lift_apart(args_of)(args_of$(x)), 1), (x => flip(args_of$(x), 1), 1), (x => and_then(args_of, const(x)), None),
+        (x => lift_apart(args_of)(args_of$(x)), 1), (x => flip(args_of$(x), 1), 1), (x => and_then(untyped_args_of, const(x)), None),
     ]
     num_equal = 0
     for make_func, arg in make_funcs:
@@ -5210,7 +5214,7 @@ def strict_func_eq_test() -> bool:
     # (functions with nothing in them that differ in what they do)
     different_funcs: list[Any] = [
         args_of$(1, 2), args_of$((1, 2)), args_of$(1)$(2, 3), args_of$(?, 1, ?), args_of$(?, 1), args_of$(1, ?), args_of$(1, a=?), args_of$(1, b=?), args_of$(1, a=1), args_of$(1, "a", 1),
-        args_of ..> ident, args_of ..*> ident, args_of ..?> ident, args_of ..**> ident, ident ..> args_of, args_of ..> ident ..> ident, and_then(args_of, ident), and_then_await(args_of, ident),
+        args_of ..> ident, args_of ..*> ident, args_of ..?> ident, args_of ..**> ident, ident ..> args_of, args_of ..> ident ..> ident, and_then(untyped_args_of, ident), and_then_await(untyped_args_of, untyped_ident),
         flip(args_of), flip(args_of, 0), flip(args_of, 1), lift(args_of), lift_apart(args_of), lift(args_of)(ident), lift_apart(args_of)(ident), lift(args_of)(a=ident), lift(args_of)(b=ident),
         (.a = 1), (.a.b = 1), (.b = 1), (.[0] = 1), (.["a"] = 1), (.a += 1), (.a -= 1), (.a[0] = 1), (.a = 1) ..> (.b = 1), .a$[0], .$[0], .a[0]$[0], .a[0][0],
     ]
