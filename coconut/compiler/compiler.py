@@ -24308,7 +24308,9 @@ else:
         """Warn when a name that's only assigned a call of Coconut's version of one of Python's iterator built-ins, as in
         'items = enumerate(xs)', is partly iterated over, with 'next' or a for loop that has a 'break' in it, and then iterated over
         again in the same function, which starts from the first item, but carries on from where it was in Python."""
-        lines = None
+        lines = line_starts = None
+        # {the index of a line: the indices of all the lines in its scope}
+        scopes = {}
         for assign_match in self.reiterable_assign_regex.finditer(original):
             name, builtin, call_loc, args_loc = assign_match.group(1), assign_match.group(3), assign_match.start(2), assign_match.end(2)
             info = self.name_info.get(name)
@@ -24321,7 +24323,7 @@ else:
                 or self.is_shadowed_builtin(builtin)
                 # (most of them are only used once)
                 or next(find_name(name, original, args_loc, or_attr=False), None) is None
-                or compile_regex(r"\bnonlocal\b[^\n;]*(?<!\w)" + re.escape(name) + r"(?!\w)", re.U).search(original)
+                or "nonlocal" in original and compile_regex(r"\bnonlocal\b[^\n;]*(?<!\w)" + re.escape(name) + r"(?!\w)", re.U).search(original)
             ):
                 continue
             # the call has to be all that's assigned
@@ -24337,19 +24339,24 @@ else:
 
             if lines is None:
                 lines = [line for line in lines_with_depths(original) if line[3] and not line[3].startswith("#")]
-            assign_ln = next(ln for ln, (line_start, line_end, _, _) in enumerate(lines) if line_start <= call_loc <= line_end)
-            scope_lns = self.lines_in_scope_of(lines, assign_ln)
+                line_starts = [line[0] for line in lines]
+            assign_ln = self.line_at(lines, line_starts, call_loc)
+            if assign_ln not in scopes:
+                scope_lns = self.lines_in_scope_of(lines, assign_ln)
+                scopes.update(dict.fromkeys(scope_lns + [assign_ln], frozenset(scope_lns)))
             # (names are also recorded as assigned where the parser tried them as, e.g., lambda parameters, but those are places
             #  they're referenced, unlike real assignments)
             assigned_locs = info["assigned"] - info["referenced"]
-            if sum(1 for loc in assigned_locs if any(lines[ln][0] <= loc <= lines[ln][1] for ln in scope_lns)) != 1:
+            if sum(1 for loc in assigned_locs if self.line_at(lines, line_starts, loc) in scopes[assign_ln]) != 1:
                 continue
 
             call_endpoint = call_end + 1
-            if self.check_paired_iterator(original, lines, scope_lns, name, builtin, call_loc, call_endpoint):
+            # the lines in the same scope that have the name in them
+            name_lns = sorted(scopes[assign_ln].intersection(self.line_at(lines, line_starts, loc) for loc in find_name(name, original)))
+            if self.check_paired_iterator(original, lines, name_lns, name, builtin, call_loc, call_endpoint):
                 continue
             uses = []
-            for ln in scope_lns:
+            for ln in name_lns:
                 line_start, line_end, _, content = lines[ln]
                 for loc in find_name(name, original, max(line_start, call_end), line_end, or_attr=False):
                     uses.append((loc, ln, self.kind_of_iteration(original[line_end - len(content):line_end], loc - line_end + len(content), name)))
@@ -24381,11 +24388,12 @@ else:
             suggestion=(call, "iter(" + call + ")") if "\n" not in call and non_syntactic_newline not in original[call_loc:call_endpoint] else None,
         )
 
-    def check_paired_iterator(self, original, lines, scope_lns, name, builtin, call_loc, call_endpoint):
+    def check_paired_iterator(self, original, lines, name_lns, name, builtin, call_loc, call_endpoint):
         """Warn when the given name, whose only value is the call of the given built-in from call_loc to call_endpoint, is zipped with
         itself, as in 'zip(it, it)' or 'zip_longest(*[it] * 2)', which gives the items next to each other in Python, where both are the
-        same iterator, but every item together with itself in Coconut. Returns whether it is."""
-        for ln in scope_lns:
+        same iterator, but every item together with itself in Coconut. Returns whether it is. name_lns has the indices of the lines in
+        its scope with the name in them."""
+        for ln in name_lns:
             line_start, line_end = lines[ln][:2]
             for zip_match in self.same_zip_regex.finditer(original, line_start, line_end):
                 if (zip_match.group("repeated") or zip_match.group("given")) != name or zip_match.start() < call_endpoint:
@@ -24456,6 +24464,12 @@ else:
             if not (self.iterator_arg_regex.match(value_match.group(1)) if value_match else self.opened_as_regex.search(original[line_start:loc])):
                 return False
         return True
+
+    def line_at(self, lines, line_starts, loc):
+        """Get which of the given lines of code (see lines_with_depths), which start at the given line_starts, the given location is on, or
+        None."""
+        ln = bisect_right(line_starts, loc) - 1
+        return ln if ln >= 0 and loc <= lines[ln][1] else None
 
     def header_ln_of(self, lines, ln):
         """Get which of the given lines of code (see lines_with_depths) is the header of the block that the one with the given index is
