@@ -3644,7 +3644,7 @@ class Compiler(Grammar, CompilerSettings):
     def get_all_names(self, original):
         """Get the names in the strings in __all__ assignments (and __all__ += ..., __all__.extend(...), etc.) in original."""
         names = set()
-        for all_match in re.finditer(r"(?<![\w.])__all__\s*(?:(?::[^=\n]*)?\+?=|\.\s*(?:extend|append)\s*\()", original):
+        for all_match in re.finditer(r"(?<![\w.])__all__\s*(?:(?::[^=\n]*)?\+?=|\.\s*(?:extend|append)\s*\()", original) if "__all__" in original else ():
             # find the end of the statement (strings and comments are placeholders, so the parentheses can just be counted)
             depth = 0
             stmt_end = len(original)
@@ -24240,7 +24240,7 @@ else:
     def check_all_from_namespace(self, original):
         """Warn about an __all__ that's made of all of the names in the module that don't start with _, which also has all of Coconut's
         built-ins in it, unlike in Python."""
-        for all_match in self.all_from_namespace_regex.finditer(original):
+        for all_match in self.all_from_namespace_regex.finditer(original) if "__all__" in original else ():
             func, loc = all_match.group("func"), all_match.start()
             if not self.is_shadowed_builtin(func):
                 self.strict_err_or_warn(
