@@ -108,19 +108,17 @@ def _coconut_super(type=None, object_or_type=None, _methods=(classmethod, static
         frame = _coconut_sys._getframe(1)
         while in_comp and frame.f_code.co_name in ("<setcomp>", "<dictcomp>"):{COMMENT.unlike_list_comprehensions_Python_2_runs_these_in_a_function_of_their_own}
             frame = frame.f_back
-        get_class = frame.f_locals.get("_coconut_get_class")
-        if get_class is None:
-            raise _coconut.RuntimeError("super(): __class__ cell not found")
+        get_class = frame.f_locals.get("_coconut_get_class"){COMMENT.which_a_lambda_does_not_have}
         self = object_or_type if in_comp else frame.f_locals[frame.f_code.co_varnames[0]]
         classes = []{COMMENT.the_ones_with_this_method_in_them_since_what_the_class_is_called_can_be_something_else_or_not_exist_yet}
         for cls in _coconut_type(self).__mro__ + (self.__mro__ if _coconut.isinstance(self, _coconut_type) else ()):
             for func in cls.__dict__.values():
                 if _coconut.isinstance(func, _methods):
                     func = _coconut.getattr(func, "__func__", None) or func.fget
-                if _coconut.isinstance(func, _coconut.types.FunctionType) and _coconut.getattr(_coconut.getattr(func, "_coconut_tco_func", func), "__code__", None) is frame.f_code:
+                if _coconut.isinstance(func, _coconut.types.FunctionType) and _coconut.any(_coconut.getattr(_coconut.getattr(func, attr, func), "__code__", None) is frame.f_code for attr in ("_coconut_tco_func", "__wrapped__")):{COMMENT.what_def_params_makes_has_the_latter}
                     classes.append(cls)
         try:
-            cls = get_class()
+            cls = None if get_class is None else get_class()
         except (_coconut.NameError, _coconut.AttributeError):
             cls = None
         if classes and cls not in classes:

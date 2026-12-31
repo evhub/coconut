@@ -6023,6 +6023,34 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "a[(*b,)]" in parse("a[*b]")
     assert "@" not in parse("async def f(x): yield x")
 
+    # Python 2's super() works in lambdas that are methods, whatever kinds of parameters they have
+    setup(line_numbers=False)
+    lambda_supers = parse("""class A:
+    def f(self, *args, **kwargs) = (args, kwargs)
+    @classmethod
+    def g(cls, *args) = (cls, args)
+class B(A):
+    plain = lambda self: super().f()
+    params = lambda self, x, /, *xs, y=1, z: super().f(x, *xs, y, z=z)
+    prop = property(lambda self, *xs, y=3: super().f(y))
+    clsm = classmethod((cls, *xs, y=3) => super().g(*xs, y))
+class C(B):
+    params = lambda self, *xs, y=5: super().params(*xs, y=y, z=0)
+""", "exec")
+    for old_code, new_code in (
+        ("py_super if _coconut_sys.version_info >= (3,) else _coconut_super", "_coconut_super"),
+        ("get_cell() if _coconut_sys.version_info >= (3,) else _coconut_super", "_coconut_super"),
+        ("if _coconut_has_param_kinds:", "if False:"),
+    ):
+        assert old_code in lambda_supers, old_code
+        lambda_supers = lambda_supers.replace(old_code, new_code)
+    lambda_super_vars = {"__name__": "lambda_supers"}
+    exec(lambda_supers, lambda_super_vars)
+    lambda_super = lambda_super_vars["C"]()
+    assert lambda_super.plain() == ((), {})
+    assert lambda_super.params(1, 2) == ((1, 2, 5), {"z": 0})
+    assert lambda_super.prop == ((3,), {})
+    assert lambda_super.clsm(1) == (lambda_super_vars["C"], (1, 3))
     # super() in list, set, and dict comprehensions gets the arguments that it has there from Python 3.12 on, except where it doesn't
     #  work on any version of Python (see also early_super_test)
     for super_target in ("", "2.7", "3", "3.8", "3.11"):
