@@ -3575,6 +3575,10 @@ def test_data_pattern_fields() -> bool:
         ("data Atom(value=1)\nmatch Atom(valeu=1) in input(): pass", "data pattern 'Atom(...)' never matches, since 'Atom' doesn't have a field 'valeu', only 'value'"),
         ("data Atom(value=1)\nmatch Atom(valeu=1, **_) in input(): pass", "since 'Atom' doesn't have a field 'valeu'"),
         ("data Atom(value)\nmatch Atom(valeu=1) in input(): pass", "leaves out the required field 'value' of 'Atom', which doesn't have a field 'valeu'"),
+        # (including for Expected)
+        ("match Expected(value=x) in input(): pass", ["data pattern 'Expected(...)' never matches, since 'Expected' doesn't have a field 'value', only 'result', 'error'", "\n        ^~~~~~~~~~~~~~~~~/"]),
+        ("match input():\n    case Expected(res): pass\n    case Expected(err=e, **_): pass", ["'Expected' doesn't have a field 'err'", "(line 3)"]),
+        ("match Expected(a, b, c) in input(): pass", "since it has 3 positional patterns, but 'Expected' only has 2 fields ('result', 'error')"),
         # (including one that comes before its data type, or that's in something else)
         ("def f(x) = x matches Atom(1, 2)\ndata Atom(value)", "never matches"),
         ("data Atom(value)\ncase def f:\n    case([Atom(a, b), *_]) = 1", "never matches"),
@@ -3620,9 +3624,22 @@ def test_data_pattern_fields() -> bool:
         "@ident\ndata Atom(value)\nmatch Atom(1, 2) in input(): pass",
         "if input():\n    data Atom(value)\nelse:\n    data Atom(a, b)\nmatch Atom(1, 2) in input(): pass",
         "from q import Atom\nmatch Atom(1, 2) in input(): pass",
+        # (what an Expected has that isn't a field, and what might not be Coconut's)
+        "match Expected(join=_, **_) in input(): pass",
+        "match Expected(1, count=_) in input(): pass",
+        "match Expected(1, .value=_) in input(): pass",
+        "match class Expected(value=1) in input(): pass",
+        "from q import \\Expected\nmatch Expected(value=1) in input(): pass",
+        "data \\Expected(value)\nmatch Expected(value=1) in input(): pass",
+        "match Expected(value=1) in input(): pass\ndata \\Expected(value)",
+        "def f(x, \\Expected) = x matches Expected(value=1)",
+        "class Sub(Expected):\n    value = 1\nmatch Expected(1, value=1) in input(): pass",
+        "class Sub(q):\n    value = 1\nq = 1\nmatch Expected(1, value=1) in input(): pass",
     ):
         assert parse(good_code), good_code
     setup(line_numbers=False)
+    # (these have to be all of the attributes that Expected has)
+    assert [attr for attr in dir(Expected) if not attr.startswith("_") and not hasattr(tuple, attr)] |> set == Compiler.expected_fields + Compiler.expected_methods |> set
     return True
 
 
@@ -14938,6 +14955,13 @@ def test_typecheck_messages() -> bool:
         ('"_coconut_updater" and "_coconut_frozendict[str, int]" and "__coconut__._coconut_map[int]"', '"update section" and "frozendict[str, int]" and "map[int]"'),
         ('Argument 1 to "_coconut_base_compose" has incompatible type', "Argument 1 to function composition has incompatible type"),
         ('No overloads for "_coconut_base_compose" match the provided arguments', "No overloads for function composition match the provided arguments"),
+        ('No overloads for "_coconut_caught" match the provided arguments', 'No overloads for "except" match the provided arguments'),
+        (
+            'Class "tuple[Any | None, Any | None, fallback=_coconut_patterns.Expected[Any, Any]]" has no attribute "value"  [misc]',
+            'Class "tuple[Any | None, Any | None, fallback=Expected[Any, Any]]" has no attribute "value"  [misc]',
+        ),
+        ('Type "(_coconut_match_arg_0: Any, x: int, /) -> Any"', 'Type "(arg0: Any, x: int, /) -> Any"'),
+        ('parameter "_func" of type "_coconut_right_section[Any] | _coconut_left_section[Any]"', 'parameter "_func" of type "operator section"'),
         ('Property "x" defined in "Point@base1" is read-only  [misc]', 'Property "x" defined in "Point" is read-only  [misc]'),
         # (the function of a custom operator is shown as the operator function it is in the Coconut code)
         (

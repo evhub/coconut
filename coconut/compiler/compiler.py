@@ -14274,27 +14274,47 @@ def __hash__(self) -> _coconut.int: ...
             or not self.is_known_class(partial(self.known_import_targets, original, 0, None, False), name)
         ):
             return False
+        return not self.might_have_subclass(original, name)
+
+    # the fields of the built-in data type Expected, and what else an instance of one has that no other tuple does
+    expected_fields = ("result", "error")
+    expected_methods = ("and_then", "expect_error", "handle", "join", "map_error", "or_else", "result_or", "result_or_else", "unwrap")
+
+    def is_known_expected(self, original, name):
+        """Whether, once everything has been parsed, name is known to be Coconut's Expected everywhere that patterns use it, and
+        this module is known not to define any subclasses of it."""
+        return (
+            name == "Expected"
+            and not self.is_shadowed_builtin(name)
+            and not self.might_be_expr_bound(original, name)
+            and self.is_known_builtin(partial(self.known_import_targets, original, 0, None, False), name)
+            and not self.might_have_subclass(original, name)
+        )
+
+    def might_have_subclass(self, original, name):
+        """Whether this module might define a subclass of the given class, once everything has been parsed."""
         for base in self.used_base_classes:
             if base is None or has_name(name, base):
-                return False
+                return True
             if base.startswith("_coconut."):
                 continue
-            # (a variable could have the data type in it)
+            # (a variable could have the class in it)
             if not dotted_name_regex.match(base):
-                return False
+                return True
             info = self.name_info.get(base.split(".")[0])
             if info is not None and not all(
                 self.class_before_name_regex.search(original[original.rfind("\n", 0, assign_loc) + 1:assign_loc])
                 for assign_loc in info["assigned"] - info["referenced"] - self.get_import_name_locs(original, base.split(".")[0])
             ):
-                return False
-        return True
+                return True
+        return False
 
     def could_have_attr(self, original, name, attr):
-        """Whether instances of the given data type, for which is_known_plain_data is true, could have the given attribute."""
-        body_code = self.plain_data_bodies[name]
+        """Whether instances of the given data type, for which is_known_plain_data or is_known_expected is true, could have the
+        given attribute."""
+        body_code = self.plain_data_bodies.get(name, "")
         return (
-            attr in self.data_type_fields[name]
+            attr in self.data_type_fields.get(name, self.expected_fields + self.expected_methods)
             or attr.startswith("_")
             or hasattr(tuple, attr)
             or has_name(attr, body_code)
@@ -14312,19 +14332,21 @@ def __hash__(self) -> _coconut.int: ...
         data_patterns = self.data_patterns
         self.data_patterns = []
         # (first, since most code doesn't have any of these)
+        def get_fields(cls_name):
+            return self.data_type_fields.get(cls_name, self.expected_fields if cls_name == "Expected" else None)
         data_patterns = [
             data_pattern for data_pattern in OrderedDict.fromkeys(data_patterns)
-            if self.data_type_fields.get(data_pattern[2]) and (
-                data_pattern[3] > len(self.data_type_fields[data_pattern[2]])
-                or any(name not in self.data_type_fields[data_pattern[2]] for name in data_pattern[5])
+            if get_fields(data_pattern[2]) and (
+                data_pattern[3] > len(get_fields(data_pattern[2]))
+                or any(name not in get_fields(data_pattern[2]) for name in data_pattern[5])
             )
         ]
         if not data_patterns or self.makes_other_data_regex.search(original):
             return
         for pattern_original, loc, cls_name, num_pos, all_names, names in data_patterns:
-            if not self.is_known_plain_data(original, cls_name):
+            if not self.is_known_plain_data(original, cls_name) and (cls_name in self.data_type_fields or not self.is_known_expected(original, cls_name)):
                 continue
-            fields = self.data_type_fields[cls_name]
+            fields = get_fields(cls_name)
             unknown_names = [name for name in names if not self.could_have_attr(original, cls_name, name)]
             shown_name = self.reformat(cls_name, ignore_errors=True)
             shown_fields = " (" + ", ".join("'" + self.reformat(field, ignore_errors=True) + "'" for field in fields) + ")"

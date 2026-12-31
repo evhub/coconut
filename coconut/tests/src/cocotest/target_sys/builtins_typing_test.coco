@@ -2316,6 +2316,11 @@ def syntax_typing_test() -> bool:
         assert_type((|*>)((1, 2), add), int)
         assert_type((<*|)(add, (1, 2)), int)
         assert_type((..?>)(inc, show)(1), Optional[str])
+        # negating something that has no __neg__ is an error, as it is for operator.neg
+        assert_type(1.5 |> (-), float)
+        assert_type([1] |> map$(-) |> list, List[int])
+        Expected(1) |> (-)  # type: ignore[call-overload]
+        ["a"] |> map$(-)  # type: ignore[arg-type]
         composed: int -> str = inc ..> show
         (inc ..> show)("1")  # type: ignore[arg-type]
         # lambdas' parameters get their types from what's star piped into them, and a lambda

@@ -108,6 +108,8 @@ renamed_names = {
     "_coconut_is_not_none": "(. is not None)",
     "_coconut_lru_cache_wrapper": "_lru_cache_wrapper",
     "_coconut_base_compose": "compose",
+    # (what the types of an except clause with a guard get passed to)
+    "_coconut_caught": "except",
     "_coconut_map_using_processes": "process_map",
     "_coconut_map_using_threads": "thread_map",
     "_coconut_itemgetter": "itemgetter",
@@ -120,7 +122,7 @@ renamed_names = {
 internal_name_regex = re.compile(r"(?<![\w.])_{1,2}coconut")
 
 # the module prefixes of internal names, e.g. _coconut.operator.add or __coconut__._coconut_partial
-internal_module_regex = re.compile(r"(?<![\w.])(?:__coconut__|__coconut|_coconut)\.(?:(?:typing|operator|collections|abc|itertools|functools|builtins)\.)*")
+internal_module_regex = re.compile(r"(?<![\w.])(?:_coconut_patterns\.(?:fields\.)?|(?:__coconut__|__coconut|_coconut)\.)(?:(?:typing|operator|collections|abc|itertools|functools|builtins)\.)*")
 
 # Pyright's names for type variables include the scope they're from (e.g. _T@_coconut_comma_op),
 #  and MyPy's names for the NamedTuple bases of data types include their position (e.g. Point@base1)
@@ -129,6 +131,9 @@ internal_scope_regex = re.compile(r"(?<![\w.])(\w+)@(?:_coconut\w*|base\d+)\b")
 section_regex = re.compile(r"(?<![\w.])_coconut_(\w+?)_(right|left)_section\[")
 # (as in the stubs of versions of Coconut before each operator had its own classes for its sections)
 old_section_regex = re.compile(r"(?<![\w.])_coconut_(operator|left)_section\[")
+any_section_regex = re.compile(r"(?<![\w.])_coconut_(?:right|left)_section(?:\[[^][|]*\])?(?:\s*\|\s*(?:_coconut\.operator\.)?_coconut_(?:right|left)_section(?:\[[^][|]*\])?)*")
+# (what the parameters that are patterns rather than names are called in the signatures that type checkers see)
+pattern_param_regex = re.compile(r"(?<![\w.])_coconut_match_arg_(\d+)\b")
 itemgetter_regex = re.compile(r"(?<![\w.])_coconut_itemgetter_(neg_)?(\d+)\b")
 op_func_regex = re.compile(r"(?<![\w.])_coconut_(\w+?)_func\b")
 anon_namedtuple_regex = re.compile(r"(?<![\w.])_coconut_anon_namedtuple((?:_\d+\w+?)+)(?=\W|$)(\[)?")
@@ -1126,6 +1131,8 @@ def clean_message(message):
     message = internal_scope_regex.sub(r"\1", message)
     message = rewrite_generics(message, section_regex, render_section)
     message = rewrite_generics(message, old_section_regex, render_old_section)
+    message = any_section_regex.sub("operator section", message)
+    message = pattern_param_regex.sub(r"arg\1", message)
     message = rewrite_anon_namedtuples(message)
     message = itemgetter_regex.sub(lambda m: "(.[" + ("-" if m.group(1) else "") + m.group(2) + "])", message)
     message = op_func_regex.sub(lambda m: "(" + op_func_symbols[m.group(1)] + ")" if m.group(1) in op_func_symbols else m.group(0), message)

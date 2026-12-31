@@ -2765,9 +2765,7 @@ class _coconut_minus_func(__coconut.operator._coconut_sectionable[__coconut.oper
     @_t.overload
     def __call__(self, a: _t.Any, b: _t.Any, /) -> _t.Any: ...
     @_t.overload
-    def __call__(self, a: __coconut.operator._SupportsNeg[_Tco], /) -> _Tco: ...
-    @_t.overload
-    def __call__(self, a: _t.Any, /) -> _t.Any:
+    def __call__(self, a: __coconut.operator._SupportsNeg[_Tco], /) -> _Tco:
         """Minus operator (-). Effectively equivalent to (a, b=None) => a - b if b is not None else -a."""
         ...
 _coconut_minus: _coconut_minus_func
