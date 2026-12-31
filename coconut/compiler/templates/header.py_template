@@ -4766,13 +4766,21 @@ def _coconut_parallel_starmap(map_cls, function, iterable, **kwargs):
     return {_coconut_}starmap(function, iterable, map_using=_coconut_partial(map_cls, **kwargs))
 starmap.using_processes = staticmethod(_coconut_partial(_coconut_parallel_starmap, process_map))
 starmap.using_threads = staticmethod(_coconut_partial(_coconut_parallel_starmap, thread_map))
+def _coconut_multiset_operand(other, _coconut=_coconut):{COMMENT.what_a_multiset_does_its_set_operations_with_since_a_Counter_only_does_them_with_Counters}
+    """Make a Counter with each item once out of any set that isn't a Counter, keep Counters and mappings, and give NotImplemented for anything else."""
+    if _coconut.isinstance(other, _coconut.collections.Counter):
+        return other
+    if _coconut.isinstance(other, _coconut.abc.Set):
+        return _coconut.collections.Counter(other)
+    return other if _coconut.isinstance(other, _coconut.abc.Mapping) else _coconut.NotImplemented
 class multiset(_coconut.collections.Counter, _coconut_shared_builtin{comma_object}):
     __slots__ = ()
-    _coconut_shared_as = "multiset:1"
+    _coconut_shared_as = "multiset:2"
     __doc__ = """multiset is a version of set that counts the number of times each element is added.
 
     Subclass of collections.Counter that additionally implements the full Set and MutableSet
-    interfaces (and is registered as a collections.abc.MutableSet)."""{COMMENT.not_Counters_since_doctest_would_run_the_examples_in_it_as_examples_of_every_module_with_a_multiset}
+    interfaces (and is registered as a collections.abc.MutableSet). Set operations with other
+    sets treat them as having each of their items once."""{COMMENT.not_Counters_since_doctest_would_run_the_examples_in_it_as_examples_of_every_module_with_a_multiset}
     def add(self, item):
         """Add an element to a multiset."""
         self[item] += 1
@@ -4791,12 +4799,39 @@ class multiset(_coconut.collections.Counter, _coconut_shared_builtin{comma_objec
     def discard(self, item):
         """Remove an element from a multiset if it is a member."""
         return self.remove(item, allow_missing=True)
+    def pop(self, *args):
+        """With no arguments, remove and return one occurrence of some element of a multiset (raising a KeyError if it's empty).
+        With arguments, the same as Counter.pop(item[, default])."""
+        if args:
+            return _coconut.super({_coconut_}multiset, self).pop(*args)
+        not_there = []
+        try:
+            while self:
+                item, item_count = self.popitem()
+                if item_count > 0:
+                    if item_count > 1:
+                        self[item] = item_count - 1
+                    return item
+                not_there.append((item, item_count))
+        finally:
+            for item, item_count in _coconut.reversed(not_there):
+                self[item] = item_count
+        raise _coconut.KeyError("pop from an empty multiset")
     def isdisjoint(self, other):
-        """Return True if two multisets have a null intersection."""
-        return not self & other
+        """Return True if a multiset has no elements in common with another iterable."""
+        if _coconut.isinstance(other, _coconut.collections.Counter):
+            return not self & other
+        for item in other:
+            if self[item] > 0:
+                return False
+        return True
     def __xor__(self, other):
-        return self - other | other - self
+        other = _coconut_multiset_operand(other)
+        return other if other is _coconut.NotImplemented else self - other | other - self
     def __ixor__(self, other):
+        other = _coconut_multiset_operand(other)
+        if other is _coconut.NotImplemented:
+            return other
         right = other - self
         self -= other
         self |= right
@@ -4810,6 +4845,19 @@ class multiset(_coconut.collections.Counter, _coconut_shared_builtin{comma_objec
         return result
     def __fmap__(self, func):
         return self.__class__(_coconut.dict((func(obj), num) for obj, num in self.items()))
+    def __rand__(self, other):
+        return _coconut.NotImplemented if _coconut.isinstance(other, _coconut.collections.Counter) or not _coconut.isinstance(other, _coconut.abc.Set) else self.__class__(other) & self
+    def __rsub__(self, other):
+        return _coconut.NotImplemented if _coconut.isinstance(other, _coconut.collections.Counter) or not _coconut.isinstance(other, _coconut.abc.Set) else self.__class__(other) - self
+    def __rxor__(self, other):
+        return _coconut.NotImplemented if _coconut.isinstance(other, _coconut.collections.Counter) or not _coconut.isinstance(other, _coconut.abc.Set) else self.__class__(other) ^ self
+    def __ror__(self, other):
+        if _coconut.isinstance(other, _coconut.collections.Counter):
+            return _coconut.NotImplemented
+        if _coconut.isinstance(other, _coconut.abc.Set):
+            return self.__class__(other) | self
+        dict_ror = _coconut.getattr(_coconut.super({_coconut_}multiset, self), "__ror__", None){COMMENT.dict_or_multiset_merges_them_into_a_dict_as_dict_or_Counter_does}
+        return _coconut.NotImplemented if dict_ror is None else dict_ror(other)
 {def_multiset_ops}
 {def_total_and_comparisons}{def_py2_multiset_methods}_coconut.abc.MutableSet.register(multiset)
 {def_frozendict}_coconut.fmappables = _coconut.fmappables + (frozendict,)

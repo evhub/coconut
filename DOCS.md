@@ -4713,10 +4713,13 @@ The new methods provided by `multiset` on top of `collections.Counter` are:
 - multiset.**add**(_item_): Add an element to a multiset.
 - multiset.**discard**(_item_): Remove an element from a multiset if it is a member.
 - multiset.**remove**(_item_): Remove an element from a multiset; it must be a member.
-- multiset.**isdisjoint**(_other_): Return True if two multisets have a null intersection.
+- multiset.**pop**(): Remove and return one occurrence of some element of a multiset, raising a `KeyError` if it's empty. With arguments, `multiset.pop(item[, default])` is the same as `Counter.pop`.
+- multiset.**isdisjoint**(_other_): Return True if a multiset has no elements in common with another iterable.
 - multiset.**\_\_xor\_\_**(_other_): Return the symmetric difference of two multisets as a new multiset. Specifically: `a ^ b = (a - b) | (b - a)`
 - multiset.**count**(_item_): Return the number of times an element occurs in a multiset. Equivalent to `multiset[item]`, but additionally verifies the count is non-negative.
 - multiset.**\_\_fmap\_\_**(_func_): Apply a function to the contents of the multiset, preserving counts; magic method for [`fmap`](#fmap).
+
+The operators `&`, `|`, `-`, and `^` (and `&=`, `|=`, `-=`, and `^=`), `<=`, `<`, `>=`, and `>` also work between a `multiset` and any other set, such as a `set`, a `frozenset`, or a dictionary's `.keys()`, which is treated as having each of its items once, e.g. `m{1, 1, 2} - {1} == m{1, 2}`. The result is a `multiset` even if the `multiset` is on the right, as in `{1, 3} | m{1, 1}`, unless the set on the left handles any iterable itself, as a dictionary's `.keys()` does.
 
 Coconut also ensures that `multiset` supports [rich comparisons and `Counter.total()`](https://docs.python.org/3/library/collections.html#collections.Counter) on all Python versions.
 

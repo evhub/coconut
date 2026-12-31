@@ -2939,6 +2939,55 @@ def primary_test_2() -> bool:
     assert not (weird_m != m{1, 2})
     assert m{} <= m{} < m{1, 2} < m{1, 1, 2} <= m{1, 1, 2}
     assert m{1, 1, 2} >= m{1, 1, 2} > m{1, 2} > m{} >= m{}
+    # the operations of the Set and MutableSet interfaces, which treat other sets as having each of their items once
+    for one_two in ({1, 2}, fs{1, 2}, {1: "a", 2: "b"}.keys()):
+        assert (m{1, 1, 3} & one_two, m{1, 1, 3} | one_two, m{1, 1, 3} - one_two, m{1, 1, 3} ^ one_two) == (m{1}, m{1, 1, 2, 3}, m{1, 3}, m{1, 2, 3})
+        for set_op in ((&), (|), (-), (^)):
+            assert set_op(m{1, 1, 3}, one_two) `typed_eq` set_op(m{1, 1, 3}, m{1, 2})
+        assert m{1, 2} <= one_two and m{1, 2} >= one_two and not m{1, 2} < one_two and not m{1, 2} > one_two
+        assert m{1} < one_two and m{1} <= one_two and m{1, 1, 2} > one_two and m{1, 1, 2} >= one_two
+        assert not m{1, 1} <= one_two and not m{1, 1} >= one_two and not m{1, 1} < one_two and not m{1, 1} > one_two
+        assert not m{2}.isdisjoint(one_two) and m{3}.isdisjoint(one_two)
+        changed_m = m{1, 1, 3}
+        same_m = changed_m
+        changed_m |= one_two
+        assert changed_m `typed_eq` m{1, 1, 2, 3}
+        changed_m -= one_two
+        assert changed_m `typed_eq` m{1, 3}
+        changed_m ^= one_two
+        assert changed_m `typed_eq` m{2, 3}
+        changed_m &= one_two
+        assert changed_m `typed_eq` m{2}
+        if sys.version_info >= (3,):  # (Python 2's Counter doesn't have any in-place operators, so there they make new multisets)
+            assert same_m is changed_m
+    for one_two in ({1, 2}, fs{1, 2}):
+        for set_op in ((&), (|), (-), (^)):
+            assert set_op(one_two, m{1, 1, 3}) `typed_eq` set_op(m{1, 2}, m{1, 1, 3})
+        assert one_two & m{1, 1} `typed_eq` m{1} and one_two - m{1, 1} `typed_eq` m{2} and one_two ^ m{1, 1} `typed_eq` m{1, 2}
+        if sys.version_info >= (3,):
+            assert one_two >= m{1} and one_two > m{1} and one_two <= m{1, 1, 2} and one_two < m{1, 1, 2}
+            assert not one_two >= m{1, 1} and not one_two < m{1, 2} and one_two <= m{1, 2}
+    assert set() | m{} `typed_eq` m{} and m{} & set() `typed_eq` m{}
+    assert m{1, 1} & collections.Counter((1, 2)) `typed_eq` m{1} and m{1, 1} <= collections.Counter((1, 1, 1))
+    assert type(collections.Counter((1, 1)) & m{1}) is type(collections.Counter((1, 1)) | m{1}) is type(collections.Counter((1, 1)) - m{1}) is collections.Counter
+    not_a_set: Any = [1]
+    for set_op in ((&), (|), (-), (^), (<=), (<), (>=), (>)):
+        if sys.version_info >= (3,) or set_op in ((&), (|), (-), (^)):  # (everything can be ordered on Python 2)
+            assert_raises(=> set_op(m{1}, not_a_set), TypeError)
+    assert m{1, 2}.isdisjoint([]) and m{1, 2}.isdisjoint([3, 4]) and not m{1, 2}.isdisjoint([3, 2]) and not m{1, 2}.isdisjoint(x for x in (3, 1))
+    assert_raises(=> m{1}.isdisjoint([[]]), TypeError)
+    popped_m = m{1, 1, 2}
+    popped_items = []
+    while popped_m:
+        popped_items.append(popped_m.pop())
+    assert sorted(popped_items) == [1, 1, 2] and popped_m == m{}
+    assert_raises(popped_m.pop, KeyError)
+    popped_m = m{1, 1, 2}
+    popped_m[3] = 0
+    assert popped_m.pop(1) == 2 and popped_m.pop(1, None) is None and popped_m.pop(4, 5) == 5 and popped_m.pop() == 2
+    assert_raises(popped_m.pop, KeyError)
+    assert_raises(=> popped_m.pop(2), KeyError)
+    assert list(popped_m.items()) == [(3, 0)]
     assert m{1} != {1:1, 2:0}
     assert not (m{1} == {1:1, 2:0})
     assert s{1, 2, *(2, 3, 4), *(4, 5)} == s{1, 2, 3, 4, 5}
