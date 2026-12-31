@@ -1838,6 +1838,20 @@ def __getattr__(name):
     )
 
 
+# (for _coconut_star_import)
+header_vars_code = "_coconut_header_vars = _coconut_py_dict((name, value) for name, value in _coconut.list(_coconut.globals().items()) if not name.startswith(\"_\"))\n"
+
+
+def get_cached_coconut_code(format_dict):
+    """Get the part of the header that gets any other Coconut header that was loaded before it."""
+    return prepare(
+        '''
+_coconut_cached__coconut__ = _coconut_sys.modules.get({_coconut_cached__coconut__}, _coconut_sys.modules.get({__coconut__}))
+        ''',
+        newline=True,
+    ).format(**format_dict)
+
+
 def get_builtins_header(target, format_dict):
     """Get the part of the header that defines Coconut's built-ins."""
     target_info = get_target_info(target)
@@ -1880,6 +1894,19 @@ def import_star_from(module, redefined_builtins, redeclared_builtins, redefining
             import_names + "_coconut_after_mypy()\n",
         ) + "else:\n" + _indent(import_star + ignore_errs)
     return redefining_imports + "if TYPE_CHECKING:\n" + _indent(import_names) + "else:\n    " + import_star + "\n"
+
+
+@memoize(4)
+def get_file_builtins_code(target, no_tco, strict, no_wrap, uses_op_protocols):
+    """Get the part of a standalone file's header that defines Coconut's built-ins, indented to go in its 'if TYPE_CHECKING:' / 'else:'
+    (which is long enough that indenting it again for each file would take a while)."""
+    format_dict = process_header_args("file", target, no_tco, strict, no_wrap)
+    return _indent(
+        get_cached_coconut_code(format_dict)
+        + get_builtins_header(target, format_dict)
+        + ("_coconut_def_op_protocols()\n" if uses_op_protocols else "")
+        + header_vars_code
+    )
 
 
 def getheader(which, use_hash, target, no_tco, strict, no_wrap, redefined_builtins=(), redeclared_builtins=(), redefining_modules=(), used_op_protocols=op_protocols):
@@ -2077,24 +2104,15 @@ else:
     # __coconut__, code, file
     internal_assert(which in ("__coconut__", "code", "file"), "wrong header type", which)
 
-    builtins_header = prepare(
-        '''
-_coconut_cached__coconut__ = _coconut_sys.modules.get({_coconut_cached__coconut__}, _coconut_sys.modules.get({__coconut__}))
-        ''',
-        newline=True,
-    ).format(**format_dict) + get_builtins_header(target, format_dict)
-
-    # (for _coconut_star_import)
-    header_vars = "_coconut_header_vars = _coconut_py_dict((name, value) for name, value in _coconut.list(_coconut.globals().items()) if not name.startswith(\"_\"))\n"
-
-    if which == "__coconut__":
-        # (the package header takes it off the path again)
-        header_vars += '''if _coconut_own_path is not None:
+    if which != "file":
+        header += get_cached_coconut_code(format_dict) + get_builtins_header(target, format_dict)
+        header += get_lazy_names_header(target, lazy=which == "__coconut__") + header_vars_code
+        if which == "__coconut__":
+            # (the package header takes it off the path again)
+            header += '''if _coconut_own_path is not None:
     _coconut_sys.path.insert(0, _coconut_own_path)
 '''
-
-    if which != "file":
-        return header + builtins_header + get_lazy_names_header(target, lazy=which == "__coconut__") + header_vars
+        return header
 
     # type checkers can't understand most of what defines the built-ins, so they see a standalone file as importing them,
     #  as a file with a package header does, which gets them from the type stubs
@@ -2107,4 +2125,4 @@ if TYPE_CHECKING:
         op_protocol_imports=op_protocol_imports,
         import_handle_cls_kwargs_from_coconut=_indent(import_handle_cls_kwargs_from("__coconut__")),
         **format_dict
-    ) + _indent(builtins_header + ("_coconut_def_op_protocols()\n" if used_op_protocols else "") + header_vars) + section("Compiled Coconut")
+    ) + get_file_builtins_code(target, no_tco, strict, no_wrap, bool(used_op_protocols)) + section("Compiled Coconut")

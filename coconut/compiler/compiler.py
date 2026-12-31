@@ -419,6 +419,7 @@ from coconut.compiler.util import (
     has_assignment_expr,
     split_leading_comments,
     split_at_top_level,
+    split_top_level_blocks,
     find_top_level_assign,
     compile_regex,
     lazy_compile_regex,
@@ -570,6 +571,7 @@ from coconut.compiler.case_checks import (
     type_ignore_pyright,
     any_if_misfit_code,
     any_takes_non_sequences,
+    EarlierCases,
     case_checks_code,
     checks_other_names,
     own_flow_regex,
@@ -1276,6 +1278,9 @@ class Compiler(Grammar, CompilerSettings):
         self.f_str_expr_comments = []
         self.err_lines_cache = None
         self.last_err_results = {}
+        # (the source, {key: result}) for cached_for_source, and (code, its pieces) for top_level_blocks
+        self.source_cache = None
+        self.last_top_level_blocks = None
         self.indchar = None
         self.comments = defaultdict(dictset)
         # the lines of each statement that spans several, by the number of its first one: [(line number, preprocessed line), ...]
@@ -1291,6 +1296,8 @@ class Compiler(Grammar, CompilerSettings):
         self.refs_by_index = {}
         # how many references came before each one identified by what it refers to (see add_ref)
         self.ref_ordinals = {}
+        # {the checksum of a reference: the last identifier given to one with that checksum} (which can be many if the same string is)
+        self.last_ref_indices = {}
         # the compiled expressions of the f-strings that are compiled to f-strings, by the reference to their string (see unhide_code)
         self.f_str_exprs = {}
         # and, for Renamer, the parts of their strings around those expressions, the compiled expressions that are passed
@@ -2517,8 +2524,11 @@ class Compiler(Grammar, CompilerSettings):
             index_num = checksum(ref_repr)
             # (a reference that would get the same identifier as one before it, such as an equal one, gets the next
             #  one that's free)
+            ref_checksum = index_num
+            index_num = self.last_ref_indices.get(ref_checksum, ref_checksum)
             while str(index_num) in refs_by_index:
                 index_num += 1
+            self.last_ref_indices[ref_checksum] = index_num
             index = str(index_num)
             self.ref_ordinals[index] = str(len(self.refs) - 1)
         else:
@@ -3634,7 +3644,7 @@ class Compiler(Grammar, CompilerSettings):
     def get_all_names(self, original):
         """Get the names in the strings in __all__ assignments (and __all__ += ..., __all__.extend(...), etc.) in original."""
         names = set()
-        for all_match in re.finditer(r"(?<![\w.])__all__\s*(?:(?::[^=\n]*)?\+?=|\.\s*(?:extend|append)\s*\()", original):
+        for all_match in re.finditer(r"(?<![\w.])__all__\s*(?:(?::[^=\n]*)?\+?=|\.\s*(?:extend|append)\s*\()", original) if "__all__" in original else ():
             # find the end of the statement (strings and comments are placeholders, so the parentheses can just be counted)
             depth = 0
             stmt_end = len(original)
@@ -4199,7 +4209,7 @@ class Compiler(Grammar, CompilerSettings):
                     if name in string_annotation_names:
                         continue
                     # (and so are ones that are deleted, as in 'import zlib; del zlib' to check whether it can be imported)
-                    if compile_regex(self.del_name_regex_template.format(name=re.escape(name)), re.U).search(original):
+                    if "del" in original and compile_regex(self.del_name_regex_template.format(name=re.escape(name)), re.U).search(original):
                         continue
                     fallback_locs = info["stmt_assigned"] - self.get_import_name_locs(original, name)
                     # always pass an endpoint, since otherwise it'll be the end of the file, since we've finished parsing
@@ -6083,7 +6093,10 @@ class Compiler(Grammar, CompilerSettings):
         out = []
         index = None
         is_line = False  # whether it's a passthrough of the rest of the line (which starts with two wrap_chars in the source)
-        for c in append_it(inputstring, None):
+        # (everything before the first wrap_char is kept as it is)
+        start = inputstring.index(wrap_char)
+        out.append(inputstring[:start])
+        for c in append_it(inputstring[start:], None):
             try:
 
                 if index is not None:
@@ -6780,8 +6793,17 @@ else:
         func_code = "".join(lines)
         return func_code, tco, tre, bool(gen_returns_value), self_refs
 
+    # an annotation that reformatting has nothing to do for
+    plain_annotation_regex = lazy_compile_regex(r"[\w.,()\[\] ]*\Z", re.U)
+
     def compiled_annotation_source(self, annotation):
         """Get the Python source of the given compiled annotation (which might have been wrapped in a string)."""
+        if (
+            self.plain_annotation_regex.match(annotation)
+            and not self.replaced_name_chars
+            and not any(name in annotation for name in self.add_code_before)
+        ):
+            return annotation.strip()
         # (without making any of the code that has to go before it, e.g. for &:, or for statement lambdas, whose own annotations'
         #  sources would then each be found twice as many times at every level that they're nested)
         source = self.reformat(annotation.strip(), ignore_errors=True, ignore_names=tuple(self.add_code_before)).strip()
@@ -8567,6 +8589,22 @@ if TYPE_CHECKING:
     no_bases_regex = lazy_compile_regex(r"\((?:_coconut\.object)?\)\s*:")
     indent_marker_regex = lazy_compile_regex("([" + openindent + closeindent + "])")
 
+    def top_level_blocks(self, code):
+        """split_top_level_blocks, but only once for code that several passes over it in a row leave as it is."""
+        if self.last_top_level_blocks is None or self.last_top_level_blocks[0] != code:
+            self.last_top_level_blocks = code, tuple(split_top_level_blocks(code))
+        return self.last_top_level_blocks[1]
+
+    def lines_of_blocks(self, code, should_go_through, others):
+        """Iterate over the lines of those of the top_level_blocks of the given code that should_go_through is true for, adding each
+        of the others to the list that's given for them when it's its turn."""
+        for block in self.top_level_blocks(code):
+            if should_go_through(block):
+                for line in literal_lines(block, True):
+                    yield line
+            else:
+                others.append(block)
+
     def class_temp_vars_proc(self, inputstring, **kwargs):
         """Keep the temporary variables in the bodies of classes from becoming part of the classes.
 
@@ -8587,7 +8625,7 @@ if TYPE_CHECKING:
         #  the temporary variables that have to be hidden if it's the body of a class]
         blocks = []
         kind, header = None, ""
-        for raw_line in literal_lines(inputstring, True):
+        for raw_line in self.lines_of_blocks(inputstring, lambda block: "class" in block, out):
             has_code = False
             parts = self.indent_marker_regex.split(raw_line)
             for i, part in enumerate(parts):
@@ -8668,6 +8706,8 @@ if TYPE_CHECKING:
     block_kind_regex = lazy_compile_regex(
         r"(?P<try>try:)|(?P<loop>(?:async\s+)?for\b|while\b)|(?P<def>(?:async\s+)?def\b)|(?P<class>class\b)|(?P<hidden>if not TYPE_CHECKING\b)",
     )
+    # where the lines that start loops are (after a newline)
+    loop_regex = lazy_compile_regex("[\r\n" + openindent + closeindent + r"]\s*(?:async\s+)?(?:for|while)\b")
     # what comes after the code on a line: a line number, the start or end of a block, or the end of the line
     after_code_regex = lazy_compile_regex("[" + lnwrapper + openindent + closeindent + "\n]")
 
@@ -8688,7 +8728,7 @@ if TYPE_CHECKING:
         #  the same function
         blocks = []
         next_block = no_block = (False, None)
-        for raw_line in literal_lines(inputstring, True):
+        for raw_line in self.lines_of_blocks(inputstring, lambda block: narrowing_assert_start in block, lines):
             before, start, after = raw_line.partition(narrowing_assert_start)
             for part in self.indent_marker_regex.split(before):
                 in_try, loop = blocks[-1] if blocks else no_block
@@ -8745,6 +8785,10 @@ if TYPE_CHECKING:
         brackets = []
         last_end = 0
         for found in regex.finditer(inputstring):
+            line_start = inputstring.rfind("\n", last_end, found.start())
+            if line_start != -1:
+                brackets = []
+                last_end = line_start
             for bracket_match in self.bracket_regex.finditer(inputstring, last_end, found.start()):
                 c, ind = bracket_match.group(), bracket_match.start()
                 if c in open_chars:
@@ -8873,7 +8917,33 @@ if TYPE_CHECKING:
             return inputstring
         return convert_eager_calls(self, inputstring)
 
-    super_call_regex = lazy_compile_regex(r"(?<![\w.])super\s*\(\s*\)")
+    super_call_regex = lazy_compile_regex(any_name_pattern("super") + r"\s*\(\s*\)")
+
+    def refs_with_super(self):
+        """Get what refers to any code with a super() in it that isn't in the compiled code itself (such as what's in an f-string), or
+        to anything else that might be code with one."""
+        # {what refers to it: all the pieces of code in it}
+        nested_code = {}
+        for index, exprs in self.f_str_exprs.items():
+            nested_code[strwrapper + index + unwrapper] = exprs
+        for index, expr in self.passthrough_exprs.items():
+            nested_code["\\" + index + unwrapper] = [expr]
+        for index, code in self.exec_str_code.items():
+            nested_code[strwrapper + index + unwrapper] = [code]
+        for index, (reftype, data) in self.refs_by_index.items():
+            if reftype == "str" and "super" in data[0]:
+                nested_code.setdefault(strwrapper + index + unwrapper, [data[0]])
+            elif reftype == "comment" and "super" in data:
+                nested_code["#" + index + unwrapper] = [data]
+
+        found = []
+        to_find = [ref for ref, pieces in nested_code.items() if any(self.super_call_regex.search(piece) for piece in pieces)]
+        while to_find:
+            for ref in to_find:
+                found.append(ref)
+                del nested_code[ref]
+            to_find = [ref for ref, pieces in nested_code.items() if any(found_ref in piece for piece in pieces for found_ref in to_find)]
+        return found
 
     def super_calls_proc(self, inputstring, **kwargs):
         """Make super() work in what's compiled to a function of its own, and below Python 3.12 in list, set, and dict comprehensions,
@@ -8900,8 +8970,12 @@ if TYPE_CHECKING:
             get_class = "get_class" if in_made_func else "super_class"
             return "super(_coconut." + get_class + "(lambda: TYPE_CHECKING or __class__, lambda: " + cls_name + "), " + param + ")"
 
+        super_refs = self.refs_with_super()
         finder = SuperFinder(self, self.target_info < (3, 12), super_code)
-        inputstring = finder.add_super_args(inputstring)
+        inputstring = finder.add_super_args(
+            self.top_level_blocks(inputstring),
+            lambda code: self.super_call_regex.search(code) is not None or any(ref in code for ref in super_refs),
+        )
         for wrong_super in finder.wrong_supers:
             self.wrong_super_err_or_warn(*wrong_super)
         return inputstring
@@ -8939,30 +9013,38 @@ if TYPE_CHECKING:
             or self.except_regex.search(inputstring) is None
         ):
             return inputstring
-        return HandlerDeclarationMover(self).move_declarations(inputstring)
+        pieces = list(self.top_level_blocks(inputstring))
+        for i, piece in enumerate(pieces):
+            # (only what's between an except clause and an else clause ever gets moved)
+            except_match = self.except_regex.search(piece)
+            declaration_match = except_match and self.declaration_stmt_regex.search(piece, except_match.end())
+            if declaration_match and "else:" in piece[declaration_match.end():]:
+                pieces[i] = HandlerDeclarationMover(self).move_declarations(piece)
+        return "".join(pieces)
 
     def nested_calls_proc(self, inputstring, **kwargs):
         """Show type checkers what they can check in a reasonable amount of time where there are nested calls (see
         coconut/compiler/nested_calls.py and show_none_aware)."""
         inputstring = self.show_none_aware_lambdas(inputstring)
-        # the line, where its code starts and ends, the comments at the end of that, the outermost Loop that it's in in the same
-        #  function, if it's in one, and whether it can't be split up
+
+        def needs_changes(block):
+            """Whether there might be anything to change in the given top-level block."""
+            return self.use_mypy_types or self.none_aware_test_regex.search(block) is not None or self.loop_regex.search("\n" + block) is not None
+
+        # any code that there's nothing to change in, or (the line, where its code starts and ends, the comments at the end of that,
+        #  the outermost Loop that it's in in the same function, if it's in one, whether it can't be split up)
         lines = []
         # for each block that the current line is in, the Loop that it's in, whether it's directly in the body of a class
         #  (whose variables would become part of the class) or hidden from type checkers, and whether only they see it
         blocks = []
         next_block = no_block = (None, False, False)
         after_shown = False
-        for line in literal_lines(inputstring, True):
+        for line in self.lines_of_blocks(inputstring, needs_changes, lines):
             code_start = self.leading_indent_regex.match(line).end()
             after_code = self.after_code_regex.search(line, code_start)
             code_end = len(line) if after_code is None else after_code.start()
             comments = ""
-            if line.endswith(unwrapper, code_start, code_end):
-                comments_match = self.comments_at_end_regex.search(line, code_start, code_end)
-                if comments_match is not None:
-                    comments = comments_match.group()
-            code = line[code_start:code_end - len(comments)]
+            code = line[code_start:code_end]
             for c in line[:code_start]:
                 if c == openindent:
                     blocks.append(next_block)
@@ -8981,6 +9063,11 @@ if TYPE_CHECKING:
                     code.startswith("if TYPE_CHECKING:"),
                 )
                 after_shown = False
+                if (loop is not None or self.use_mypy_types) and code.endswith(unwrapper):
+                    comments_match = self.comments_at_end_regex.search(line, code_start, code_end)
+                    if comments_match is not None:
+                        comments = comments_match.group()
+                        code = code[:-len(comments)]
                 if loop is not None:
                     loop.add_line(code)
             else:
@@ -8993,9 +9080,13 @@ if TYPE_CHECKING:
                     after_shown = blocks.pop()[-1]
 
         out = []
-        for line, code_start, code_end, comments, loop, is_excluded in lines:
+        for item in lines:
+            if not isinstance(item, tuple):
+                out.append(item)
+                continue
+            line, code_start, code_end, comments, loop, is_excluded = item
             shown_lines = None
-            if not is_excluded:
+            if not is_excluded and (loop is not None or self.use_mypy_types):
                 shown_lines = split_nested_calls(
                     line[code_start:code_end - len(comments)],
                     loop,
@@ -9999,7 +10090,7 @@ if TYPE_CHECKING:
         if self.is_literal_methodcaller_args(expr):
             return True
         if plain_name_regex.match(expr):
-            return not re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(expr) + r"\b", original)
+            return not self.might_be_declared(original, expr)
         if is_lambda_expr(expr):
             return "=" not in expr.split(":", 1)[0]
         in_brackets = expr[:1] in ("[", "{") and split_at_top_level(expr, "", start=1, stop_at=close_chars)[1] == len(expr) - 1
@@ -10535,7 +10626,7 @@ if TYPE_CHECKING:
         is bound in the scope that it's from). If types_only, any scope where it's something else is ignored."""
         # (names are also recorded as bound where the parser tried them as, e.g., that of the data type that a 'match data Atom(x)'
         #  that turns out to be 'match data Atom(x) in y:' would define)
-        referenced = self.name_info[name]["referenced"] if name in self.name_info else ()
+        referenced = self.name_info[name]["referenced"] if name in self.name_info else frozenset()
         scope = self.current_parsing_context("scope")
         in_scope = True
         while scope is not None:
@@ -10546,10 +10637,10 @@ if TYPE_CHECKING:
                 break
             # (the names of a class around the scope aren't visible in it)
             if in_scope or not scope.get("is_class"):
-                bindings = set(scope["bindings"].get(name, ())).difference(referenced)
-                if name in scope["type_infos"] or bindings and not types_only and name not in scope["param_names"]:
+                bindings = scope["bindings"].get(name, ())
+                if name in scope["type_infos"] or bindings and not types_only and name not in scope["param_names"] and not referenced.issuperset(bindings):
                     # (without any type_infos, it's something else, such as a parameter or an ordinary class)
-                    return scope["type_infos"].get(name, {}), bindings
+                    return scope["type_infos"].get(name, {}), set(bindings).difference(referenced)
             # (what's in an f-string, in the base classes of a class, or in the pattern of a matches test can see the same names
             #  as what's around it)
             in_scope = in_scope and (scope.get("assigns_to") is not None or "inner_pattern" in scope)
@@ -10576,20 +10667,56 @@ if TYPE_CHECKING:
         if len(bindings) > 1 or name in self.global_names:
             return True
         original, loc = outer_text(original, loc)
-        binds_regex = compile_regex(self.binds_type_name_regex_template.format(name=re.escape(name)), re.U | re.M)
-        if binds_regex.search(original, original.rfind("\n", 0, loc) + 1):
-            return True
-        # (the parameters of functions, lambdas, and comprehensions aren't in the bindings of their scopes yet)
-        param_regex = compile_regex(r"[(,*][ \t]*\\?" + re.escape(name) + r"[ \t]*(?:[,)=]|:(?!=))", re.U)
-        if any(param_regex.search(params_match.group(1)) for params_match in self.def_params_regex.finditer(original)):
-            return True
-        return self.might_be_expr_bound(original, name)
+        return self.last_binding_line(original, name) >= original.rfind("\n", 0, loc) + 1 or self.might_be_param(original, name)
+
+    def cached_for_source(self, original, key, get_result):
+        """Get the result of the given function, which has to only depend on the given (pre-processed) source and key, and remember it
+        for as long as it keeps getting asked about the same source."""
+        if self.source_cache is None or self.source_cache[0] is not original:
+            self.source_cache = original, {}
+        results = self.source_cache[1]
+        if key not in results:
+            results[key] = get_result()
+        return results[key]
+
+    def might_be_declared(self, original, name):
+        """Whether any of the global and nonlocal statements in the given (pre-processed) source might have the given name in them."""
+        declarations = self.cached_for_source(original, "declarations", lambda: "\n".join(re.findall(r"\b(?:global|nonlocal)\b[^\n]*", original)))
+        return re.search(r"\b" + re.escape(name) + r"\b", declarations) is not None
+
+    def last_binding_line(self, original, name):
+        """Get where the last line of the given (pre-processed) source with a statement that binds the name of a data type starts, or
+        -1 if there aren't any."""
+        def find_last_line():
+            binds_regex = compile_regex(self.binds_type_name_regex_template.format(name=re.escape(name)), re.U | re.M)
+            line_start = len(original) + 1
+            while line_start > 0:
+                # (looking for the name first is much faster)
+                name_start = original.rfind(name, 0, line_start - 1)
+                if name_start == -1:
+                    break
+                line_start, line_end = line_bounds(original, name_start)
+                if binds_regex.search(original[line_start:line_end]) is not None:
+                    return line_start
+            return -1
+        return self.cached_for_source(original, ("last_binding_line", name), find_last_line)
+
+    def might_be_param(self, original, name):
+        """Whether any of the functions, lambdas, and comprehensions in the given (pre-processed) source might have a parameter of the
+        given name, which isn't in the bindings of their scopes yet."""
+        def find_param():
+            all_params = self.cached_for_source(original, "def_params", lambda: "\n".join(self.def_params_regex.findall(original)))
+            param_regex = compile_regex(r"[(,*][ \t]*\\?" + re.escape(name) + r"[ \t]*(?:[,)=]|:(?!=))", re.U)
+            return name in all_params and param_regex.search(all_params) is not None or self.might_be_expr_bound(original, name)
+        return self.cached_for_source(original, ("might_be_param", name), find_param)
 
     def might_be_expr_bound(self, original, name):
         """Whether any of the lambdas and comprehensions in the given (pre-processed) source might bind the given name."""
-        # (what's in the type of a parameter isn't one, including in a def with a return type, whose arrow looks like a lambda's)
-        in_type_regex = compile_regex(r"(:|\||[\w\])]\[)[ \t]*" + re.escape(name) + r"(?!\w)", re.U)
-        return name in expr_bound_names(in_type_regex.sub(r"\1", original))
+        def find_expr_bound():
+            # (what's in the type of a parameter isn't one, including in a def with a return type, whose arrow looks like a lambda's)
+            in_type_regex = compile_regex(r"(:|\||[\w\])]\[)[ \t]*" + re.escape(name) + r"(?!\w)", re.U)
+            return name in self.cached_for_source(original, "expr_bound_names", lambda: expr_bound_names(original)) and name in expr_bound_names(in_type_regex.sub(r"\1", original))
+        return self.cached_for_source(original, ("might_be_expr_bound", name), find_expr_bound)
 
     def get_own_type_infos(self, name):
         """Get the dictionaries for what's known about the data type, union, or type alias of the given name whose definition, which
@@ -19679,8 +19806,10 @@ if not TYPE_CHECKING:
         """Warn about cases that can never run since an earlier case matches everything that they do, where each case is (the
         location, [(a pattern, the names that what it matches can be passed by), ...], the guard or None). Returns an error to
         return if there is one, otherwise None. See check_unreachable_cases for pattern_endpoints."""
+        earlier_cases = EarlierCases()
         for i, (case_loc, patterns, _) in enumerate(cases):
-            for earlier_loc, earlier_patterns, earlier_guard in cases[:i]:
+            to_check = [cases[ind] for ind in earlier_cases.add(self, i, [pattern for pattern, _ in patterns])]
+            for earlier_loc, earlier_patterns, earlier_guard in to_check:
                 if earlier_guard is not None or len(patterns) != len(earlier_patterns):
                     continue
                 bound_names = []
@@ -19705,20 +19834,20 @@ if not TYPE_CHECKING:
                     return err
                 break
             else:
-                err = self.check_case_gets_non_sequences(original, cases, i, pattern_endpoints, **kwargs)
+                err = self.check_case_gets_non_sequences(original, cases, i, to_check, pattern_endpoints, **kwargs)
                 if err is not None:
                     return err
         return None
 
-    def check_case_gets_non_sequences(self, original, cases, ind, pattern_endpoints=None, **kwargs):
-        """Warn if an earlier case has a sequence pattern that takes strings or other iterables from the case with the given index,
-        which it doesn't in Python, where sequence patterns don't match those (and neither will Coconut's in v4). Takes and returns
-        what check_covered_cases does."""
+    def check_case_gets_non_sequences(self, original, cases, ind, earlier_cases, pattern_endpoints=None, **kwargs):
+        """Warn if one of the given earlier cases has a sequence pattern that takes strings or other iterables from the case with the
+        given index, which it doesn't in Python, where sequence patterns don't match those (and neither will Coconut's in v4). Takes
+        and returns what check_covered_cases does."""
         case_loc, patterns, guard = cases[ind]
         # (a guard could be there to leave those out)
         if guard is not None:
             return None
-        for earlier_loc, earlier_patterns, earlier_guard in cases[:ind]:
+        for earlier_loc, earlier_patterns, earlier_guard in earlier_cases:
             if earlier_guard is not None or len(patterns) != len(earlier_patterns):
                 continue
             what = any_takes_non_sequences(self, [(earlier, later) for (earlier, _), (later, _) in zip(earlier_patterns, patterns)])
@@ -22506,7 +22635,7 @@ else:
         elif (
             self.target_info >= (3, 6)
             and not self.in_class_where_block(self.current_parsing_context("scope")["parent"])
-            and not re.search(r"\b(?:global|nonlocal)\b[^\n]*\b" + re.escape(name) + r"\b", original)
+            and not self.might_be_declared(original, name)
         ):
             type_alias_def = name + ": _coconut.typing.TypeAlias = " + self.wrap_typedef(typedef, for_py_typedef=False)
         else:
@@ -24125,7 +24254,7 @@ else:
     def check_all_from_namespace(self, original):
         """Warn about an __all__ that's made of all of the names in the module that don't start with _, which also has all of Coconut's
         built-ins in it, unlike in Python."""
-        for all_match in self.all_from_namespace_regex.finditer(original):
+        for all_match in self.all_from_namespace_regex.finditer(original) if "__all__" in original else ():
             func, loc = all_match.group("func"), all_match.start()
             if not self.is_shadowed_builtin(func):
                 self.strict_err_or_warn(
@@ -24201,7 +24330,9 @@ else:
         """Warn when a name that's only assigned a call of Coconut's version of one of Python's iterator built-ins, as in
         'items = enumerate(xs)', is partly iterated over, with 'next' or a for loop that has a 'break' in it, and then iterated over
         again in the same function, which starts from the first item, but carries on from where it was in Python."""
-        lines = None
+        lines = line_starts = None
+        # {the index of a line: the indices of all the lines in its scope}
+        scopes = {}
         for assign_match in self.reiterable_assign_regex.finditer(original):
             name, builtin, call_loc, args_loc = assign_match.group(1), assign_match.group(3), assign_match.start(2), assign_match.end(2)
             info = self.name_info.get(name)
@@ -24214,7 +24345,7 @@ else:
                 or self.is_shadowed_builtin(builtin)
                 # (most of them are only used once)
                 or next(find_name(name, original, args_loc, or_attr=False), None) is None
-                or compile_regex(r"\bnonlocal\b[^\n;]*(?<!\w)" + re.escape(name) + r"(?!\w)", re.U).search(original)
+                or "nonlocal" in original and compile_regex(r"\bnonlocal\b[^\n;]*(?<!\w)" + re.escape(name) + r"(?!\w)", re.U).search(original)
             ):
                 continue
             # the call has to be all that's assigned
@@ -24230,19 +24361,24 @@ else:
 
             if lines is None:
                 lines = [line for line in lines_with_depths(original) if line[3] and not line[3].startswith("#")]
-            assign_ln = next(ln for ln, (line_start, line_end, _, _) in enumerate(lines) if line_start <= call_loc <= line_end)
-            scope_lns = self.lines_in_scope_of(lines, assign_ln)
+                line_starts = [line[0] for line in lines]
+            assign_ln = self.line_at(lines, line_starts, call_loc)
+            if assign_ln not in scopes:
+                scope_lns = self.lines_in_scope_of(lines, assign_ln)
+                scopes.update(dict.fromkeys(scope_lns + [assign_ln], frozenset(scope_lns)))
             # (names are also recorded as assigned where the parser tried them as, e.g., lambda parameters, but those are places
             #  they're referenced, unlike real assignments)
             assigned_locs = info["assigned"] - info["referenced"]
-            if sum(1 for loc in assigned_locs if any(lines[ln][0] <= loc <= lines[ln][1] for ln in scope_lns)) != 1:
+            if sum(1 for loc in assigned_locs if self.line_at(lines, line_starts, loc) in scopes[assign_ln]) != 1:
                 continue
 
             call_endpoint = call_end + 1
-            if self.check_paired_iterator(original, lines, scope_lns, name, builtin, call_loc, call_endpoint):
+            # the lines in the same scope that have the name in them
+            name_lns = sorted(scopes[assign_ln].intersection(self.line_at(lines, line_starts, loc) for loc in find_name(name, original)))
+            if self.check_paired_iterator(original, lines, name_lns, name, builtin, call_loc, call_endpoint):
                 continue
             uses = []
-            for ln in scope_lns:
+            for ln in name_lns:
                 line_start, line_end, _, content = lines[ln]
                 for loc in find_name(name, original, max(line_start, call_end), line_end, or_attr=False):
                     uses.append((loc, ln, self.kind_of_iteration(original[line_end - len(content):line_end], loc - line_end + len(content), name)))
@@ -24274,11 +24410,12 @@ else:
             suggestion=(call, "iter(" + call + ")") if "\n" not in call and non_syntactic_newline not in original[call_loc:call_endpoint] else None,
         )
 
-    def check_paired_iterator(self, original, lines, scope_lns, name, builtin, call_loc, call_endpoint):
+    def check_paired_iterator(self, original, lines, name_lns, name, builtin, call_loc, call_endpoint):
         """Warn when the given name, whose only value is the call of the given built-in from call_loc to call_endpoint, is zipped with
         itself, as in 'zip(it, it)' or 'zip_longest(*[it] * 2)', which gives the items next to each other in Python, where both are the
-        same iterator, but every item together with itself in Coconut. Returns whether it is."""
-        for ln in scope_lns:
+        same iterator, but every item together with itself in Coconut. Returns whether it is. name_lns has the indices of the lines in
+        its scope with the name in them."""
+        for ln in name_lns:
             line_start, line_end = lines[ln][:2]
             for zip_match in self.same_zip_regex.finditer(original, line_start, line_end):
                 if (zip_match.group("repeated") or zip_match.group("given")) != name or zip_match.start() < call_endpoint:
@@ -24349,6 +24486,12 @@ else:
             if not (self.iterator_arg_regex.match(value_match.group(1)) if value_match else self.opened_as_regex.search(original[line_start:loc])):
                 return False
         return True
+
+    def line_at(self, lines, line_starts, loc):
+        """Get which of the given lines of code (see lines_with_depths), which start at the given line_starts, the given location is on, or
+        None."""
+        ln = bisect_right(line_starts, loc) - 1
+        return ln if ln >= 0 and loc <= lines[ln][1] else None
 
     def header_ln_of(self, lines, ln):
         """Get which of the given lines of code (see lines_with_depths) is the header of the block that the one with the given index is
@@ -25552,7 +25695,7 @@ else:
             return None
         new_arrow = "=>" if arrow == "->" else "\u21d2"
         # (after another operator, as in 'f(key=-> _)', it needs a space, since '==>' would be something else)
-        needs_space = arrow == "->" and re.search(r"[^\w\s()\[\]{},;]\Z", original[:loc]) is not None
+        needs_space = arrow == "->" and re.match(r"[^\w\s()\[\]{},;]", original[max(0, loc - 1):loc]) is not None
         if needs_space:
             new_arrow = " " + new_arrow
         kwargs = {"endpoint": arrow_end, "suggestion": (arrow, new_arrow), "keeps_meaning": True}

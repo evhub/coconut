@@ -4022,7 +4022,9 @@ def expr_bound_names(line):
             bound_code.append(params_match.group(1) or params_match.group(2))
             continue
         # find the parentheses before the arrow
-        params_end = len(line[:params_match.start()].rstrip())
+        params_end = params_match.start()
+        while params_end > 0 and line[params_end - 1].isspace():
+            params_end -= 1
         depth = 0
         for i in range(params_end - 1, -1, -1):
             if line[i] in close_chars:
@@ -4731,6 +4733,53 @@ def move_endpt_to_non_whitespace(original, loc, backwards=False):
 #  statement on that line continues onto, is followed by the indices of the first and last of those (see Compiler.wrap_line_number)
 ln_marker_pattern = re.escape(lnwrapper) + r"[0-9]+(?:\.[0-9]+\.[0-9]+)?" + re.escape(unwrapper)
 
+indent_or_dedent_regex = lazy_compile_regex("[" + openindent + closeindent + "]")
+blank_code_pattern = r"(?:[ \t]|" + ln_marker_pattern + r"|\#[0-9]+" + re.escape(unwrapper) + ")*"
+blank_line_end_regex = lazy_compile_regex(blank_code_pattern + r"\n")
+# what goes on with the block or the compound statement right before it
+continues_statement_regex = lazy_compile_regex(
+    r"(?:" + blank_code_pattern + r"\n)*" + blank_code_pattern + r"(?:" + openindent + r"|(?:else|elif|except|finally)\b)",
+)
+
+
+def split_top_level_blocks(code):
+    """Split compiled code that still has indentation markers in it into pieces that each have one statement with a block that isn't
+    in any other block, and everything between that and the one before it. All of the clauses of a statement are in the same piece,
+    and what goes on for one piece is on lines of its own.
+
+    Most of the time, only a few of these have what a pass over the compiled code is looking for, which is easy to find out, so
+    that the pass can leave all the other ones as they are."""
+    if closeindent not in code:
+        return [code]
+    pieces = []
+    start = 0
+    depth = 0
+    for match in indent_or_dedent_regex.finditer(code):
+        if match.group() == openindent:
+            depth += 1
+            continue
+        depth = max(0, depth - 1)
+        if depth:
+            continue
+        # what comes next is either on the next line or, if this is at the start of a line, right after this
+        line_end = blank_line_end_regex.match(code, match.end())
+        if line_end is not None:
+            end = line_end.end()
+        elif not code[code.rfind("\n", 0, match.start()) + 1:match.start()].strip(closeindent + " \t"):
+            end = match.end()
+        else:
+            continue
+        if continues_statement_regex.match(code, end) is not None:
+            continue
+        # (never splitting up what's in brackets)
+        piece = code[start:end]
+        if all(piece.count(open_char) == piece.count(close_char) for open_char, close_char in zip(open_chars, close_chars)):
+            pieces.append(piece)
+            start = end
+    if start < len(code):
+        pieces.append(code[start:])
+    return pieces
+
 
 def move_endpt_before_comments(original, endpoint):
     """Move the given endpoint (which comes after the last character of the text it ends)
@@ -5161,6 +5210,13 @@ def split_def_annotations(def_stmt):
 def get_annotation_names(annotation, private_attrs=False):
     """Get the names that the given annotation (as Python source) looks up in its scope, as well as, if private_attrs, the
     private attributes that it uses, each with a dot before it (as in A.__attr, which gets the name .__attr)."""
+    return list(find_annotation_names(annotation, private_attrs))
+
+
+# (the same few annotations usually get used many times)
+@memoize(512)
+def find_annotation_names(annotation, private_attrs):
+    """get_annotation_names, but returns a tuple."""
     import io
     import keyword
     import tokenize
@@ -5173,7 +5229,7 @@ def get_annotation_names(annotation, private_attrs=False):
             if tok[0] not in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER)
         ]
     except (tokenize.TokenError, IndentationError, SyntaxError):
-        return []
+        return ()
     names = []
     for i, tok in enumerate(tokens):
         if (
@@ -5188,7 +5244,7 @@ def get_annotation_names(annotation, private_attrs=False):
             name = "." + tok[1] if is_attr else tok[1]
             if (not is_attr or private_attrs and is_private_name(tok[1])) and name not in names:
                 names.append(name)
-    return names
+    return tuple(names)
 
 
 def replace_names(code, replacements):

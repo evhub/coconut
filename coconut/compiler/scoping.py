@@ -697,11 +697,17 @@ class SuperFinder(Renamer):
         #  ("lambda", "function", or "generator"), the first parameter of that) for each super() that can never work
         self.wrong_supers = []
 
-    def add_super_args(self, code):
-        """Get the given compiled code of a module with what super_code gives for the name of the class, that of the first
-        parameter of the function, whether the function is a method, and whether it's in something that Coconut makes in place
-        of each super() that needs that."""
-        all_toks = self.go_through(code, Scope("root"))
+    def add_super_args(self, code_pieces, might_have_super):
+        """Get the given compiled code of a module (in pieces from split_top_level_blocks) with what super_code gives for the name of
+        the class, that of the first parameter of the function, whether the function is a method, and whether it's in something
+        that Coconut makes in place of each super() that needs that. might_have_super gets whether a piece might have any in it."""
+        new_pieces = list(code_pieces)
+        # {the index of each piece with a super() in it: all of its tokens}
+        found_toks = OrderedDict()
+        scope = Scope("root")
+        for i, piece in enumerate(code_pieces):
+            if might_have_super(piece):
+                found_toks[i] = self.go_through(piece, scope)
         super_uses = {use.tok: use for use in self.uses if use.kind == "name"}
         outer_toks = {}
         for tok, pieces, _ in self.nested_code:
@@ -709,7 +715,7 @@ class SuperFinder(Renamer):
                 outer_toks.update(dict.fromkeys(piece_toks, outer_toks.get(tok, tok)))
 
         changed = False
-        for toks in [all_toks] + [piece_toks for _, pieces, _ in self.nested_code for _, piece_toks in pieces]:
+        for toks in list(found_toks.values()) + [piece_toks for _, pieces, _ in self.nested_code for _, piece_toks in pieces]:
             for i, tok in enumerate(toks):
                 if tok in super_uses and [next_tok.text for next_tok in toks[i + 1:i + 3]] == ["(", ")"]:
                     scope = super_uses[tok].scope
@@ -719,24 +725,26 @@ class SuperFinder(Renamer):
                         toks[i + 1].text = toks[i + 2].text = ""
                         changed = True
                     else:
-                        wrong_super = self.check_super(scope, toks[i + 3:])
+                        wrong_super = self.check_super(scope, toks, i + 3)
                         if wrong_super is not None:
                             self.wrong_supers.append((outer_toks.get(tok, tok),) + wrong_super)
 
         if self.wrong_supers:
             markers = {}
             marker = None
-            for tok in reversed(all_toks):
-                if tok.text == "\n":
-                    marker = None
-                elif tok.kind == OTHER and tok.text.startswith(lnwrapper):
-                    marker = tok.text
-                markers[tok] = marker
+            for toks in reversed(list(found_toks.values())):
+                for tok in reversed(toks):
+                    if tok.text == "\n":
+                        marker = None
+                    elif tok.kind == OTHER and tok.text.startswith(lnwrapper):
+                        marker = tok.text
+                    markers[tok] = marker
             self.wrong_supers = [(markers[wrong_super[0]],) + wrong_super[1:] for wrong_super in self.wrong_supers]
-        if not changed:
-            return code
-        self.update_nested_code()
-        return join_toks(all_toks)
+        if changed:
+            self.update_nested_code()
+            for i, toks in found_toks.items():
+                new_pieces[i] = join_toks(toks)
+        return "".join(new_pieces)
 
     def get_func_scope(self, scope):
         """Get (the scope of the innermost lambda, function, or generator expression that the given scope is that of or in, other
@@ -787,8 +795,8 @@ class SuperFinder(Renamer):
         is_method = func_scope.def_scope is not None and func_scope.def_scope.kind == "class"
         return self.get_class_name(cls_scope), param, is_method, bool(made_scopes)
 
-    def check_super(self, scope, later_toks):
-        """Get what wrong_supers needs for a super() in the given scope, with the given tokens after it, if it can never work because
+    def check_super(self, scope, toks, end_ind):
+        """Get what wrong_supers needs for a super() in the given scope that ends before toks[end_ind], if it can never work because
         it's in a lambda, function, or generator expression in a method, otherwise None. That's only if it's certain, since what
         it's in can be a method itself, such as one that a decorator adds to a class."""
         func_scope, _, _ = self.get_func_scope(scope)
@@ -810,7 +818,7 @@ class SuperFinder(Renamer):
                 param == method.first_param
                 or param in self.usual_self_names
                 or param.startswith(reserved_prefix)
-                or param != wildcard and not self.is_super_given(param, later_toks)
+                or param != wildcard and not self.is_super_given(param, toks, end_ind)
             ):
                 return None
         method_param = method.first_param
@@ -819,10 +827,11 @@ class SuperFinder(Renamer):
             method_param = next((name for name in self.usual_self_names if name in method.bound), None)
         return self.get_class_name(cls_scope), method_param, kind, param
 
-    def is_super_given(self, name, later_toks):
-        """Whether anything that's called on a super() with the given tokens after it is given the variable with the given name, or
+    def is_super_given(self, name, toks, end_ind):
+        """Whether anything that's called on a super() that ends before toks[end_ind] is given the variable with the given name, or
         something made from it, other than its attributes."""
-        toks = [tok for tok in later_toks if tok.kind != OTHER]
+        stmt_end = next((i for i in range(end_ind, len(toks)) if toks[i].kind in (NEWLINE, INDENT, DEDENT)), len(toks))
+        toks = [tok for tok in toks[end_ind:stmt_end + 1] if tok.kind != OTHER]
         depth = 0
         for i, tok in enumerate(toks):
             if tok.text in open_brackets:
