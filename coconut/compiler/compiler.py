@@ -4179,6 +4179,7 @@ class Compiler(Grammar, CompilerSettings):
         self.check_annotation_typing_forms(original)
         self.check_reused_iterators(original)
         self.check_item_functions(original)
+        self.check_defaults_of_expected(original)
         self.check_all_from_namespace(original)
         for index_original, index_loc, indexed in self.possible_sequence_types:
             self.check_sequence_type(index_original, index_loc, indexed, done_parsing=True)
@@ -24316,6 +24317,30 @@ else:
                 noqa_able=True,
                 endpoint=args_loc + len(args[0].rstrip()),
                 suggestion=(func, alternative) if alternative else None,
+            )
+
+    makes_expected_regex = lazy_compile_regex(r"(?<![\w.$])(safe_call|Expected)\s*\(", re.U)
+    none_coalesce_after_regex = lazy_compile_regex(r"\s*\?\?(?!=)")
+
+    def check_defaults_of_expected(self, original):
+        """Warn about '??' after a call that always gives an Expected, which is never None, as in 'safe_call(int, s) ?? 0'."""
+        if self.shadowing_star_import_locs:
+            return
+        for call_match in self.makes_expected_regex.finditer(original):
+            name, call_loc = call_match.group(1), call_match.start(1)
+            close_index = closing_bracket(original, call_match.end(), len(original))
+            if close_index is None:
+                continue
+            op_match = self.none_coalesce_after_regex.match(original, close_index + 1)
+            # (what's piped into has another warning)
+            if op_match is None or self.pipe_before_regex.search(original[:call_loc].rstrip()) or self.is_shadowed_builtin(name):
+                continue
+            self.strict_err_or_warn(
+                "'{name}' always gives an 'Expected', which is never None, so the default after this '??' is never used (for a default for when there's an error, use '{name}(...).result_or(<default>)')".format(name=name),
+                original,
+                call_loc,
+                noqa_able=True,
+                endpoint=op_match.end(),
             )
 
     def check_reused_iterators(self, original):

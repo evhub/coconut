@@ -12247,6 +12247,8 @@ def test_one_warning_per_mistake() -> bool:
         ("x = f = abs\nz = x |?> f ?? 1", "put parentheses around the pipe, as in '(... |?> f) ?? 1', since"),
         ("x = f = abs\nz = x |> f ?? 1", "for a default for the result of the whole pipe, wrap the pipe instead, as in '(x |> f) ?? default'"),
         ("x = {}\nz = x |> .get(\"a??\") ?? 1 ?? 2", "put parentheses around the pipe, as in '(... |> .get(\"a??\")) ?? 1 ?? 2', since"),
+        ("z = safe_call(int, \"a??)\") ?? 0", "'safe_call' always gives an 'Expected', which is never None, so the default after this '??' is never used (for a default for when there's an error, use 'safe_call(...).result_or(<default>)')"),
+        ("z = (Expected(1) ?? 0)", "'Expected' always gives an 'Expected'"),
         ("xs = f = [str]\nz = \"\".join $ xs", "(to call 'f' with what comes after it, use '<|', as in 'f <| xs', or, for a partial, use 'f$(xs)')"),
         ("z = Some\nprint(Nothing)", "found undefined name 'Some' (use explicit", "did you mean 'None'?"),
         ("data Shape:\n    '''doc'''\n    data Circle(r)\n\n    data Square(s)\n    data Empty", "use 'union Shape:' instead"),
@@ -12418,7 +12420,7 @@ def test_item_functions() -> bool:
             with collect_warnings(strict_errors=True) as collected:
                 parse("xs = {}\n" + code.replace("\n", "  # NOQA\n") + "  # NOQA\n", "file")
             assert not collected, (code, collected)
-    # (but not where the function could be called with several arguments, or isn't that built-in's)
+    # (but not where the function could be called with several arguments, or isn't given to that built-in)
     setup(target="sys", strict=True)
     for code in (
         "z = xs |> starmap$((a, b) => a + b)",
@@ -12441,6 +12443,12 @@ def test_item_functions() -> bool:
         "z = dict(key=(a, b) => a)",
         "key = (a, b) => a\nz = key(1, 2)",
         "z = xs.map((a, b) => a, xs)",
+        # (or for '??' where there could be a None)
+        "z = safe_call(xs.get, 1).result ?? 0",
+        "z = xs.safe_call(1) ?? 0",
+        "z = safe_call(int, xs[0] ?? '') or (xs ?? 0)",
+        "z = {safe_call(int): None} ?? 0",
+        "def safe_call(x) = x\nz = safe_call(None) ?? 0",
         "def \\map(f, xs) = f(1, xs)\nz = xs |> map$((a, b) => a)",
     ):
         with collect_warnings(strict_errors=True) as collected:
