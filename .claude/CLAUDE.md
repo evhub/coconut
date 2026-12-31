@@ -42,6 +42,7 @@ Don't propose these again:
 - New syntax for chained destructuring like `x = [a] + rest = xs` (an `and` pattern already does it).
 - Making top-level `case` blocks `--strict` errors.
 - A lambda with several cases (use `addpattern((def (0) => 1), (def (n) => n * 2))`).
+- Making `=>` lambdas in comprehensions keep the values that the comprehension's variables have when they're made (they see the latest ones, as in Python; statement lambdas keep them, and `copyclosure` does so everywhere).
 - Repeated `_` parameters in ordinary functions and lambdas, as in `(_, x, _) => x` (it conflicts with Python's lambdas, and `_` can be a real parameter; pattern-matching functions already allow it).
 - Name elision in dictionary displays and patterns, as in `{name=}` (use `dict(name=)`).
 - A way to register `fmap` implementations for types you don't own ("too magical"; add support for standard types that lack it instead).
@@ -83,6 +84,7 @@ These have broken CI repeatedly after `make test` passed:
 Keep these in sync with every feature change:
 - `DOCS.md`, and then `docs.json` as above.
 - `coconut/command/resources/llms.txt`, the AI guide that `coconut --ai-docs` prints, which must always describe Coconut as it is on `develop`: update it in the same change as anything that changes syntax, built-ins, warnings, or the recommended way to do something. For the most important features only, also `HELP.md`, the tutorial. Use current idioms in both (e.g. `case def` rather than `addpattern def`).
+- **DOCS.md is the specification, so never change what it says to match what the code does.** Where the two disagree, either could be wrong: ask the maintainer which one to fix. When rewording or shortening it, keep every rule that it states, including the corner cases.
 - **DOCS.md should read well from front to back.** Order sections by how much they matter to someone reading all of it, not by when they were added. The language comes before the tooling, and details that few people need (tracebacks, running modules, how each feature is backported) go in Integrations or Working on Projects, after the built-ins.
 - **Deprecated features and behaviors (such as `case data`) appear only as deprecation notices in DOCS.md.** The tutorial and the AI guide teach only current Coconut: they never mention deprecated syntax or behavior, not even to warn against it.
 - **Type stubs.** `__coconut__/__init__.pyi` declares every built-in (`target_sys/builtins_typing_test.coco` checks that the types are precise). `coconut/__coconut__.pyi` re-exports what the header imports. `_coconut/__init__.pyi` declares the `_coconut` namespace that compiled code uses. Fix the stubs rather than adding `# type: ignore`s.

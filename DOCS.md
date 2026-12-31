@@ -461,7 +461,7 @@ The issues which will cause `--strict` to throw an error are below. Coconut also
 - mixing of tabs and spaces
 - use of `"hello" "world"` implicit string concatenation (use explicit `+` instead)
 - [implicit function application or coefficient syntax](#implicit-function-application-and-coefficients) between items on separate lines in brackets (which is likely a missing `,`)
-- use of `from __future__` imports (Coconut does these automatically)
+- use of `from __future__` imports (Coconut does these automatically), other than `from __future__ import annotations`, which [keeps annotations as strings](#enhanced-type-annotation)
 - inheriting from `object` in classes (Coconut does this automatically)
 - use of `u` to denote Unicode strings (all Coconut strings are Unicode strings)
 - `f`-strings with no format expressions in them
