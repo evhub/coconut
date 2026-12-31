@@ -794,8 +794,7 @@ def is_link_to(link_path, linked_dir):
 
 def move_onto(path, new_path):
     """Move the given file or symbolic link to new_path, replacing the one that's there (if any) in one step where possible."""
-    if WINDOWS and (PY2 or os.path.islink(new_path)):
-        # (on Windows, what's there can't always be replaced: not on Python 2, nor if it's a link to a directory)
+    if WINDOWS and PY2:
         try:
             os.unlink(new_path)
         except OSError:
@@ -833,7 +832,16 @@ def link_stubs(stub_dir, installed_dir, temp_path):
                     if not os.path.exists(old_dir):
                         break
                     time.sleep(install_stubs_retry_interval)
-        move_onto(temp_path, installed_dir)
+        if WINDOWS:
+            # (a link to a directory can't be replaced in one step there, so one that another process already made stays, since that
+            #  process could be using it, and if one's made right after this, renaming fails, and install_stubs tries again)
+            if is_link_to(installed_dir, stub_dir):
+                return True
+            if os.path.islink(installed_dir):
+                os.unlink(installed_dir)
+            os.rename(temp_path, installed_dir)
+        else:
+            move_onto(temp_path, installed_dir)
     finally:
         if os.path.islink(temp_path):
             os.unlink(temp_path)
@@ -843,6 +851,9 @@ def link_stubs(stub_dir, installed_dir, temp_path):
 def copy_stubs(stub_dir, installed_dir, temp_path):
     """Make installed_dir a copy of stub_dir by copying only the files that have changed, each to temp_path first, and removing the
     ones that aren't in stub_dir anymore, so that what another process is reading or copying is always there."""
+    if is_link_to(installed_dir, stub_dir):
+        # (another process that can make links made it one)
+        return
     if os.path.islink(installed_dir):
         os.unlink(installed_dir)
     for dirpath, dirnames, filenames in os.walk(stub_dir):
