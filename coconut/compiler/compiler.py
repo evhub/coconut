@@ -9001,7 +9001,8 @@ if TYPE_CHECKING:
             return inputstring
         return convert_eager_calls(self, inputstring)
 
-    super_call_regex = lazy_compile_regex(any_name_pattern("super") + r"\s*\(\s*\)")
+    # (including in a default; see SuperFinder.is_class_var_super)
+    super_call_regex = lazy_compile_regex(any_name_pattern("super") + r"\s*(?:\(\s*\)|if _coconut_match_default_super_)")
 
     def refs_with_super(self):
         """Get what refers to any code with a super() in it that isn't in the compiled code itself (such as what's in an f-string), or
@@ -17257,7 +17258,7 @@ if TYPE_CHECKING:
                 if class_var.startswith("__") and not class_var.endswith("__"):
                     params.append(param + "=" + class_var)
                     return param
-                # (CodeWalker.string expects exactly this)
+                # (CodeWalker.string and SuperFinder.is_class_var_super expect exactly this)
                 params.append(param + '=_coconut.locals().get("' + class_var + '", _coconut_sentinel)')
                 return "(" + class_var + " if " + param + " is _coconut_sentinel else " + param + ")"
             (default_expr,), _ = ClassBodyRenamer(self, maybe_class_vars).rename([default_expr], get_class_var)

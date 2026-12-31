@@ -13031,6 +13031,8 @@ def test_wrong_super_warnings() -> bool:
         ("def g(self):\n        data C(x, y: int = super().f(1), *z) from A\n        return C(1)", in_class_msg),
         ("def g(self):\n        class C:\n            y = super().f(1)\n        return C()", in_class_msg),
         ("def g(self):\n        class C:\n            def h(self, y=super().f(1)) = y\n        return C()", in_class_msg),
+        ("def g(self):\n        class C:\n            match def h(self, y=super().f(1)) = y\n        return C()", in_class_msg),
+        ("def g(self):\n        class C:\n            case def h:\n                case(self, y=super().f(1)) = y\n        return C()", in_class_msg),
         ("def g(self, xs) = xs |> map$(x => super().f(x)) |> list", lambda_msg),
         ("def g(self, xs) = [(x => super().f(y=[x])) for _ in xs]", lambda_msg),
         ("def g(self, xs) = (| (x => [super().f(x)]) |)", lambda_msg),
