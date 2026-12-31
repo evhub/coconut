@@ -2667,6 +2667,33 @@ def early_super_test() -> bool:
     assert SubNamed().is_cls(Named) and not SubNamed().is_cls(SubNamed)
     assert SubNamed().in_lambda() == "base"
 
+    # (things that Coconut compiles to functions and generator expressions of their own)
+    class InMade(HasLabel):
+        def label(self) = "made"
+        def in_lazy_list(self) = (| super().label(), *super().label(), (| super().label() |) |)
+        def in_lazy_comp(self) = (| super().label() + c for c in super().label() if super().label() |)
+        def in_chain(self) = super().label() :: "|" :: super().label()
+        def in_matches(self, x) = x matches ==(super().label())
+        def in_match_comp(self, xs) = [x for [==(super().label()), x] in xs]
+        def in_default(self) = (match def (x=super().label()) => x)()
+        def in_coalesced(self) = (| ident(None) ?? super().label(), ident(super().label()) ?? None |)
+        def in_multiset(self) = m{super().label() for _ in range(2)}
+        match def in_match_def(self, [x]) = (| super().label() + x |)
+        @classmethod
+        def of_cls(cls) = (| super().__new__(cls) |)
+    in_made = InMade()
+    assert (in_made.in_lazy_list() |> list)[:5] == ["base", "b", "a", "s", "e"]
+    assert (in_made.in_lazy_list() |> list)[5] |> list == ["base"]
+    assert in_made.in_lazy_comp() |> list == ["baseb", "basea", "bases", "basee"]
+    assert in_made.in_chain() |> "".join == "base|base"
+    assert in_made.in_matches("base") and not in_made.in_matches("made")
+    assert in_made.in_match_comp([("base", 1), ("base", 2)]) == [1, 2]
+    assert in_made.in_default() == "base"
+    assert in_made.in_coalesced() |> list == ["base", "base"]
+    assert in_made.in_multiset() == m{"base", "base"}
+    assert in_made.in_match_def(["!"]) |> list == ["base!"]
+    assert [type(obj) for obj in InMade.of_cls()] == [InMade]
+
     # (since CPython 3.12, comprehensions, including those of dicts and sets, are in the same scope as what's around them, which
     #  Coconut only has to make super() work the same as if they were in below that)
     if sys.version_info < (3, 12) or platform.python_implementation() == "CPython":

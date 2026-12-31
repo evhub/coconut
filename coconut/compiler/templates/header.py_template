@@ -269,7 +269,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     at_runtime = True{COMMENT.which_type_checkers_see_as_False}
     @staticmethod
     def get_class(get_cell, get_by_name):
-        """Get what __class__ is in a method, which is given both as Python 3 has it and as what the method's class is called, for Python 2."""
+        """Get what __class__ is in a method, which is given both as Python 3 has it and as what the method's class is called, for Python 2 and for type checkers."""
         return (get_cell if _coconut_sys.version_info >= (3,) else get_by_name)()
     @staticmethod
     def super_class(get_cell, get_by_name):

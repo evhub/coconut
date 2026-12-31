@@ -5970,6 +5970,29 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
             assert "super().f(" in parse(super_code, "block"), (super_target, super_code)
     setup(line_numbers=False, target="3.12")
     assert "return [super().f(y) for y in x]" in parse("class A(B):\n    def f(me, x) = [super().f(y) for y in x]", "block")
+    # and so does what Coconut compiles to a function or generator expression of its own, on every target
+    for super_target in ("", "2.7", "3.7", "3.11", "3.14"):
+        setup(line_numbers=False, target=super_target)
+        for super_code in (
+            "(| 0, super().f(x), *super().f(x) |)",
+            "(| super().f(y) for y in x |)",
+            "(| y for y in super().f(x) if super().f(y) |)",
+            "[(| super().f(y) |) for y in x]",
+            "x :: super().f(x)",
+            "(| super().f(x) ?? 1 |)",
+            "x matches ==(super().f(1))",
+            "[y for [==(super().f(1)), y] in x]",
+            "(match def (y=super().f(1)) => y)()",
+            "f{super().f(y) for y in x}",
+            "m{super().f(y) for y in x}",
+            "f'{(| super().f(x) |)}'",
+        ):
+            super_compiled = parse("class A(B):\n    def f(me, x) = " + super_code, "block")
+            # (what matches a pattern can also have its source in a string)
+            assert super_compiled.count("_class(lambda: TYPE_CHECKING or __class__, lambda: A), me).f(") >= super_code.count("super()"), (super_target, super_code)
+        # (but not what's in a function or generator expression in that)
+        for super_code in ("(| (y => super().f(y)) |)", "(| super().f(y) for z in (super().g(y) for y in x) |)"):
+            assert "super()." in parse("class A(B):\n    def f(me, x) = " + super_code, "block"), (super_target, super_code)
 
     # global and nonlocal statements in except clauses are only moved if the else clause uses the same names, and only where Python
     #  3.13 allows what's there
@@ -12721,6 +12744,82 @@ def test_interpreter_input() -> bool:
     return True
 
 
+def test_wrong_super_warnings() -> bool:
+    """Test the warning for a super() that can never work."""
+    lambda_msg = "'super()' in a lambda uses the lambda's own first argument (here 'x') rather than 'self' (give it its arguments, as in 'super(B, self)') (add '# NOQA' to suppress)"
+    no_params_msg = "'super()' always fails in a {kind} without any positional parameters, since it uses the {kind}'s own first argument rather than 'self' (give it its arguments, as in 'super(B, self)')"
+    generator_msg = "'super()' always fails in a generator expression, since it only knows what the object is directly in a method (use a list comprehension, or give it its arguments, as in 'super(B, self)')"
+    for method, expected in (
+        ("def g(self, xs) = xs |> map$(x => super().f(x)) |> list", lambda_msg),
+        ("def g(self, xs) = [(x => super().f(y=[x])) for _ in xs]", lambda_msg),
+        ("def g(self, xs) = (| (x => [super().f(x)]) |)", lambda_msg),
+        ("def g(self, xs) = xs |> map$(def (x) => super().f(x + 1))", lambda_msg),
+        ("def g(self, xs) = xs |> map$(def (x) =>\n        y = super().f(x);\n        y)", lambda_msg),
+        ("def g(self, xs) = [\n        1,\n        *(xs |> map$(x => super().f(x))),\n    ]", lambda_msg),
+        ("match def g(self, [y]) = [y] |> map$(x => super().f(x))", lambda_msg),
+        ("def g(self, xs) = xs |> map$(=> super().f(1))", lambda_msg.replace("here 'x'", "here '_'")),
+        ("@classmethod\n    def g(cls, xs) = xs |> map$(x => super().f(x))", lambda_msg.replace("self", "cls")),
+        ("def g(self) = (() => super().f(1))()", no_params_msg.format(kind="lambda")),
+        ("def g(self) = ((*xs) => super().f(*xs))(1)", no_params_msg.format(kind="lambda")),
+        ("def g(self):\n        def h():\n            return super().f(1)\n        return h()", no_params_msg.format(kind="function")),
+        ("def g(self, xs) = h(xs) where:\n        def h(x) = super().f(x)", lambda_msg.replace("lambda", "function")),
+        ("def g(self, xs) = sum(super().f(x) for x in xs)", generator_msg),
+        ("def g(self, xs) = list([super().f(y) for y in x] for x in xs)", generator_msg),
+        ("def g(self, xs) = f'{sum(super().f(x) for x in xs)}'", generator_msg),
+    ):
+        code = "from a import A\nclass B(A):\n    " + method
+        for target in ("2.7", "3.11", "3.14"):
+            for strict in (False, True):
+                setup(target=target, strict=strict)
+                with collect_warnings() as collected:
+                    try:
+                        parse(code + "\n", "file")
+                    except CoconutStyleError as err:
+                        collected += [err, *err.other_errors]
+                assert len(collected) == 1, (code, target, strict, collected)
+                warning, = collected
+                assert expected in warning.bare_message, (code, target, strict, warning.bare_message)
+                # (it points at the super(), and what it suggests works)
+                assert "^~~~~~~/" in str(warning), (code, target, strict, str(warning))
+                old, new = warning.suggestion
+                with collect_warnings() as fixed_collected:
+                    parse(code.replace(old, new) + "\n", "file")
+                    parse("\n".join(line + "  # NOQA" for line in code.split("\n")) + "\n", "file")
+                assert not fixed_collected, (code, target, strict, fixed_collected)
+    setup(target="sys", strict=True)
+    for method in (
+        # where the first parameter is, or could be, the object
+        "g = property(def (self) => super().f(1))",
+        "g = property(obj => super().f(1))",
+        "g = staticmethod(x => super().f(x))",
+        "def g(self) = property(self => super().f(self))",
+        "def g(this) = property(self => super().f(self))",
+        "def g(me) = property(me => super().f(me))",
+        "def g(self) = property(obj => super().f(obj.x))",
+        "def g(self) = property(obj => super().f(self))",
+        "def g(self):\n        def h(obj, x) = super().f(x)\n        return h",
+        "def g(self):\n        def h(self, x) = super().f(x)\n        return h",
+        "def g(self) = sum(super().f(1) for _ in self)",
+        # where it's directly in the method
+        "def g(self, xs) = [super().f(x) for x in xs]",
+        "def g(self, xs) = sum(x for x in super().f(xs))",
+        "def g(self, xs) = xs |> map$(super().f)",
+        "def g(self, xs) = (| super().f(x) for x in xs |)",
+        "def g(self, xs) = xs :: super().f(xs) if xs matches ==(super().f(1)) else xs",
+        # where it has its arguments, or it's something else
+        "def g(self, xs) = xs |> map$(x => super(B, self).f(x))",
+        "def g(self, \\super) = [1] |> map$(x => \\super().f(x))",
+    ):
+        code = "from a import A\nclass B(A):\n    " + method + "\n"
+        with collect_warnings() as collected:
+            assert parse(code, "file"), code
+        assert not collected, (code, collected)
+    with collect_warnings() as collected:
+        assert parse("from a import B\ndef f(self) = [1] |> map$(x => super().f(x)) |> list$(self, B)\n", "file")
+    assert not collected, collected
+    return True
+
+
 def test_interpreter_warnings() -> bool:
     from coconut.command import Command
     command = Command()
@@ -17545,6 +17644,7 @@ def test_extras() -> bool:
     assert test_reused_iterators() is True
     assert test_non_sequences_taken() is True
     assert test_interpreter_input() is True
+    assert test_wrong_super_warnings() is True
     assert test_interpreter_warnings() is True
     assert test_parse_in_threads() is True
     assert test_first_match_closes() is True

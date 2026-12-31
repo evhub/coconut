@@ -49,6 +49,7 @@ from coconut.constants import (
     openindent,
     closeindent,
     reserved_prefix,
+    lambda_func_start,
     max_match_nesting,
     max_nested_call_checks,
     max_nested_call_checks_in_loop,
@@ -144,7 +145,6 @@ variable_index_regex = lazy_compile_regex(r"\[[^\W\d]")
 # a name and the first of its attributes, which is as much of what's assigned to as we look at to see what depends on it
 ref_regex = lazy_compile_regex(r"(?<![\w.])(" + name_regex_str + r")(\." + name_regex_str + ")?")
 stage_regex = lazy_compile_regex(r"\b" + reserved_prefix + r"_stage_\w+")
-lambda_func_start = reserved_prefix + "_lambda_"
 
 # -----------------------------------------------------------------------------------------------------------------------
 # PARSING:

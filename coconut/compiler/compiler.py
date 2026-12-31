@@ -1167,7 +1167,7 @@ class Compiler(Grammar, CompilerSettings):
         lambda self: self.class_temp_vars_proc,
         lambda self: self.narrowing_assert_proc,
         lambda self: self.eager_calls_proc,
-        lambda self: self.super_in_comps_proc,
+        lambda self: self.super_calls_proc,
         lambda self: self.handler_declarations_proc,
         lambda self: self.nested_calls_proc,
     ] + reformatprocs[2:-2] + [
@@ -8871,32 +8871,56 @@ if TYPE_CHECKING:
         return convert_eager_calls(self, inputstring)
 
     super_call_regex = lazy_compile_regex(r"(?<![\w.])super\s*\(\s*\)")
-    # (by now, whatever is in brackets is all on one line)
-    super_and_for_regex = lazy_compile_regex(r"^(?=[^\n]*\bfor\b)[^\n]*(?<![\w.])super\s*\(\s*\)", re.M)
 
-    def super_in_comps_proc(self, inputstring, **kwargs):
-        """Make super() work in list, set, and dict comprehensions below Python 3.12 (see SuperFinder)."""
+    def super_calls_proc(self, inputstring, **kwargs):
+        """Make super() work in what's compiled to a function of its own, and below Python 3.12 in list, set, and dict comprehensions,
+        and warn about where it can't work (see SuperFinder)."""
         # (inner code, like the expressions of f-strings, is processed before everything has been parsed)
         if (
-            self.target_info >= (3, 12)
-            or self.outer_ln is not None
-            or self.super_and_for_regex.search(inputstring) is None and not any(
+            self.outer_ln is not None
+            or self.super_call_regex.search(inputstring) is None and not any(
                 self.super_call_regex.search(expr) for exprs in list(self.f_str_exprs.values()) + [self.passthrough_exprs.values()] for expr in exprs
             )
             or self.is_shadowed_builtin("super")
         ):
             return inputstring
 
-        def super_code(cls_name, param, is_method):
-            """Get the code for super(), given what the class and the first parameter of the function that it's in are called, and
-            whether that function is a method."""
+        def super_code(cls_name, param, is_method, in_made_func):
+            """Get the code for super(), given what the class and the first parameter of the function that it's in are called,
+            whether that function is a method, and whether it's in something that Coconut makes in that function."""
             # (MyPy doesn't know __class__, and only checks what's called on super() if it's called directly by that name; type
             #  checkers don't know that the first argument of a pattern-matching function, or of a function in a method, is an
             #  instance of the class)
             if param == match_first_arg_var or not is_method:
                 param = "_coconut.super_obj(" + param + ", lambda: " + cls_name + ")"
-            return "super(_coconut.super_class(lambda: TYPE_CHECKING or __class__, lambda: " + cls_name + "), " + param + ")"
-        return SuperFinder(self, super_code).add_super_args(inputstring)
+            # (Python 2's super() can find the class itself in a comprehension, but not in something that might only run later)
+            get_class = "get_class" if in_made_func else "super_class"
+            return "super(_coconut." + get_class + "(lambda: TYPE_CHECKING or __class__, lambda: " + cls_name + "), " + param + ")"
+
+        finder = SuperFinder(self, self.target_info < (3, 12), super_code)
+        inputstring = finder.add_super_args(inputstring)
+        for wrong_super in finder.wrong_supers:
+            self.wrong_super_err_or_warn(*wrong_super)
+        return inputstring
+
+    def wrong_super_err_or_warn(self, ln_marker, cls_name, method_param, kind, param):
+        """Warn about a super() that can't work, given what SuperFinder.wrong_supers has for it."""
+        ln_match = None if ln_marker is None else self.ln_number_regex.match(ln_marker)
+        ln = None if ln_match is None else self.adjust(int(ln_match.group(1)))
+        # (interpreter input and the like might not have any lines)
+        if ln is None or not 1 <= ln <= len(self.original_lines):
+            return
+        fix = "'super(" + cls_name + ", " + (method_param or "<object>") + ")'"
+        if kind == "generator":
+            msg = "'super()' always fails in a generator expression, since it only knows what the object is directly in a method (use a list comprehension, or give it its arguments, as in " + fix + ")"
+        else:
+            instead_of = " rather than " + ("'" + method_param + "'" if method_param else "the method's")
+            if param is None:
+                msg = "'super()' always fails in a " + kind + " without any positional parameters, since it uses the " + kind + "'s own first argument" + instead_of
+            else:
+                msg = "'super()' in a " + kind + " uses the " + kind + "'s own first argument (here '" + param + "')" + instead_of
+            msg += " (give it its arguments, as in " + fix + ")"
+        self.strict_err_or_warn_on_ln(msg, ln, "super()", "super(" + cls_name + ", " + method_param + ")" if method_param else None)
 
     declaration_stmt_regex = lazy_compile_regex(r"\b(?:global|nonlocal)[ \t]")
     except_regex = lazy_compile_regex(r"\bexcept\b")
@@ -9144,14 +9168,16 @@ if TYPE_CHECKING:
     def python_err_source_loc(self, ln, text="", code_lines=None):
         """Get (original source, start, end, line number) of text in source line ln, if text is there just once,
         or else of the whole line (also looking for text in the lines after ln that don't have compiled lines of their own,
-        like the rest of a statement in brackets, if code_lines, the lines of the compiled code, are given, and then in the
-        rest of the statement that ln is part of, if it spans several lines)."""
+        like the rest of a statement in brackets, if code_lines, the lines of the compiled code, are given (which are only ever
+        left out while the source is being compiled), and then in the rest of the statement that ln is part of, if it spans
+        several lines)."""
         original = "\n".join(self.original_lines)
         # [(first line, last line), ...] of what to look for text in
         line_ranges = [(ln, ln)]
         if text and code_lines is not None and (self.line_numbers or self.keep_lines):
             later_lns = [src_ln for src_ln in (self.compiled_line_src_ln(line) for line in code_lines) if src_ln is not None and src_ln > ln]
             line_ranges = [(ln, min(later_lns) - 1 if later_lns else len(self.original_lines))]
+        if text and (code_lines is None or self.line_numbers or self.keep_lines):
             line_ranges += sorted(
                 (first_ln, continued_lines[-1][0])
                 for first_ln, continued_lines in self.continued_lines.items()
@@ -9258,21 +9284,26 @@ if TYPE_CHECKING:
             return
         # (pointing at an invalid escape sequence, if the warning is about one, and suggesting escaping its backslash,
         #  which gives the string the same value, except for octal escapes, which mean a character)
-        text = suggestion = escape_match = None
+        text = fixed_text = None
         for escape_regex in self.invalid_escape_warning_regexes:
             escape_match = escape_regex.match(message)
             if escape_match:
                 text = "\\" + escape_match.group("escape")
+                if not escape_match.group("octal"):
+                    fixed_text = "\\" + text
                 break
-        message += " (add '# NOQA' to suppress)"
+        self.strict_err_or_warn_on_ln(message, ln, text, fixed_text, code_lines)
+
+    def strict_err_or_warn_on_ln(self, message, ln, text="", fixed_text=None, code_lines=None):
+        """Like strict_err_or_warn, but for once everything has been parsed, about the given text, which fixed_text would fix, in
+        source line ln or in the rest of its statement (see python_err_source_loc)."""
         original, loc, endpoint, text_ln = self.python_err_source_loc(ln, text, code_lines)
         # (warnings with a NOQA comment on the line they're about, or on the first line of its statement, are left out too)
         if self.noqa_regex.search(self.original_lines[ln - 1]) or self.noqa_regex.search(self.original_lines[text_ln - 1]):
             return
-        ln = text_ln
-        if escape_match and not escape_match.group("octal") and original[loc:endpoint] == text:
-            suggestion = (text, "\\" + text)
-        kwargs = dict(ln=ln, reformat=False, endpoint=endpoint, suggestion=suggestion)
+        message += " (add '# NOQA' to suppress)"
+        suggestion = (text, fixed_text) if fixed_text is not None and original[loc:endpoint] == text else None
+        kwargs = dict(ln=text_ln, reformat=False, endpoint=endpoint, suggestion=suggestion)
         if self.strict:
             self.style_err(message, original, loc, extra="remove --strict to downgrade to a warning", **kwargs)
         else:

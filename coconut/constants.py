@@ -351,6 +351,8 @@ reserved_prefix = "_coconut"
 none_coalesce_var = reserved_prefix + "_x"
 func_var = reserved_prefix + "_func"
 lazy_item_var = reserved_prefix + "_lazy_item"
+# what the names of the functions that statement lambdas are compiled to start with
+lambda_func_start = reserved_prefix + "_lambda_"
 is_data_var = reserved_prefix + "_is_data"
 starred_data_var = reserved_prefix + "_data_starred"
 # (a variable of a comprehension that needed a new name has this before its name, with a number and an underscore in between if
