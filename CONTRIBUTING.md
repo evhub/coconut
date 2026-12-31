@@ -94,7 +94,7 @@ Top level:
 - `xontrib/coconut.py`: the xonsh xontrib.
 - `editors/claude-code/`, `.claude-plugin/marketplace.json`: the Claude Code plugin.
 - `.claude/CLAUDE.md`: instructions for AI coding assistants.
-- `.github/workflows/`, `.appveyor.yml`: CI (see [What CI Covers](#what-ci-covers)).
+- `.github/workflows/`: CI (see [What CI Covers](#what-ci-covers)).
 
 `coconut/`:
 
@@ -302,7 +302,6 @@ CI covers every Python version on Linux (and one on Windows and macOS), so passi
 - **`.github/workflows/website.yml`** builds the website from `website/` and publishes it to the `gh-pages` branch (which GitHub Pages serves at coconut-lang.org) on each push to `master`, or by hand.
 - **`.github/workflows/codeql-analysis.yml`** runs CodeQL on pushes and pull requests to `master` and `gh-pages`, and weekly.
 - **`.github/workflows/claude.yml`** and **`claude-code-review.yml`** run Claude Code on `@claude` mentions and review pull requests.
-- **`.appveyor.yml`** would run `make test-all` on Windows with older Pythons (2.6, 2.7, 3.5, 3.9, 3.10, and 3.11), but the AppVeyor project hasn't built since March 2024.
 - **readthedocs** builds the documentation from `.readthedocs.yaml` (Python 3.11, `.[docs]`).
 
 To read CI logs from the command line, use the GitHub API (`gh run view --log-failed` doesn't work until the whole run has finished):
