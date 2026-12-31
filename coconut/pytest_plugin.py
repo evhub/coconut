@@ -337,6 +337,8 @@ def pytest_ignore_collect(collection_path, config):
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     """Show failures in terms of the Coconut source."""
+    if call.excinfo is not None:
+        hide_headers()
     outcome = yield
     report = outcome.get_result()
     if call.excinfo is not None:
@@ -367,6 +369,14 @@ fixture_error_loc_regex = re.compile(r"file (.+), line (\d+)$")
 local_var_regex = re.compile(r"(\w+) +=")
 # matches a line with nothing but closing brackets
 closing_line_regex = re.compile(r"\s*[)\]}|]+,?\s*$")
+
+
+def hide_headers():
+    """Have pytest leave functions in __coconut__.py files out of tracebacks (as it does for any module that sets __tracebackhide__),
+    since before show_coconut_source can take them out, it goes through all of the header's code for each one, which takes a while."""
+    for name, module in list(sys.modules.items()):
+        if name.rpartition(".")[-1] == "__coconut__" and module is not None:
+            module.__tracebackhide__ = True
 
 
 def show_coconut_source(report, config):

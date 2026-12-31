@@ -9666,6 +9666,12 @@ assert not imported, imported
                     # (where a Python test file that imports Coconut code gets an error from is shown in terms of the source too)
                     assert "\nmixed_pkg/a.coco:1: in <module>\n    from .sub.b import id_\n" in output, output
 
+                # Coconut's own functions aren't in tracebacks, so it's the function that called one that's shown in full
+                write("sub/b.coco", "def id_(x) = (raise)(ValueError(x))\n")
+                output = run_pytest(1).replace(os.sep, "/")
+                assert "\nx = 4\n\n>   def id_(x) = (raise)(ValueError(x))\nE   ValueError: 4\n\nmixed_pkg/sub/b.coco:1: ValueError\n" in output, output
+                assert "__coconut__" not in output, output
+
         def test_pytest_plugin_fixtures(self):
             # conftest.py (which can use Coconut modules, compiled in-place like any others) and fixtures that can't be found
             with using_temp_files({
