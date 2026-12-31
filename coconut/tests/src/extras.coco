@@ -3764,6 +3764,85 @@ def test_misspelled_names() -> bool:
     return True
 
 
+def test_misspelled_constants() -> bool:
+    """Test the warning for a misspelled None, True, or False in a pattern, where it's a name that matches anything."""
+    def pattern_warnings(code) =
+        """Get [(message, the code it points to, suggestion, whether that's a guess), ...] for each warning about a name in a pattern in code."""
+        with collect_warnings() as collected:
+            parse(code + "\n", "file")
+        [
+            (warning.bare_message, code.split("\n")[line][col:end_col], warning.suggestion, warning.is_guess)
+            for warning in collected
+            for line, col, _, end_col in (warning.location,)
+            if "matches anything" in warning.bare_message or "have to start with '_'" in warning.bare_message or "has to start with '_'" in warning.bare_message
+        ]
+    in_match = "def f(x):\n    match x:\n        case {}:\n            return 1\n    return 2".format
+    setup(target="sys")
+    for code, name, meant in (
+        (in_match("Noen"), "Noen", "None"),
+        (in_match("[Ture, _]"), "Ture", "True"),
+        (in_match("[Flase] | [1]"), "Flase", "False"),
+        (in_match("{'a': none}"), "none", "None"),
+        (in_match("(true, 1)"), "true", "True"),
+        (in_match("[null]"), "null", "None"),
+        (in_match("[NONE]"), "NONE", "None"),
+        (in_match("[Nonee]"), "Nonee", "None"),
+        (in_match("[Fase]"), "Fase", "False"),
+        (in_match("int(Trur)"), "Trur", "True"),
+        ("data Some(x)\ndef f(Some(ture)) = 1", "ture", "True"),
+        ("case def f:\n    case(0) = 1\n    case(Noen) = 2", "Noen", "None"),
+        ("def f(x) =\n    match x:\n        case 1 = 2\n        case Noen = 3", "Noen", "None"),
+        ("match [1, Noen] in [1, 2]:\n    print(1)", "Noen", "None"),
+        ("f = def ((x, Noen)) => x", "Noen", "None"),
+    ):
+        assert pattern_warnings(code) == [(
+            f"the name '{name}' in a pattern matches anything and gets assigned to it, and nothing uses it (did you mean '{meant}'?) (add '# NOQA' to suppress)",
+            name,
+            (name, meant),
+            True,
+        )], (code, pattern_warnings(code))
+    # (each time that it's there)
+    assert len(pattern_warnings(in_match("[Ture, 1] | [1, Ture]"))) == 2
+    # what already gets a warning for matching anything says so there
+    [(message, found, suggestion, is_guess)] = pattern_warnings("def f(x):\n    match x:\n        case Noen:\n            return 1\n        case _:\n            return 2")
+    assert "irrefutable pattern makes the remaining cases unreachable" in message and "(did you mean 'None'?)" in message, message
+    assert (found, suggestion, is_guess) == ("Noen", ("Noen", "None"), True)
+    for code, hint in (
+        ("def f(x) = x matches Noen", "'matches Noen' is always True, since a bare name in a pattern matches anything"),
+        ("def f(x) = x matches Noen", "(or did you mean 'matches None'?)"),
+        ("match not true in 1: pass", "(or did you mean 'not True'?)"),
+        ("def f(x) = x matches [Noen, 1]", "(did you mean '[None, 1]'?)"),
+        ("def f(x) = x matches [none, a]", "(did you mean '[None, _]'?)"),
+    ):
+        [(message, _, _, _)] = pattern_warnings(code)
+        assert hint in message, (code, message)
+    # there's nothing wrong with names that get used, or that could be used somewhere else, or that could easily be something else
+    for code in (
+        "def f([x, none]) = none",
+        in_match("[Noen] if Noen"),
+        "def f([x, Ture]) = f'{Ture}'",
+        "def f([x, none]) = 1\nnone = 1",
+        "from m import none\ndef f([x, none]) = 1",
+        "class A:\n    match [none] = [1]\nprint(A.none)",
+        "match def f(x, 1, true) = 1\nf(x=1, true=1)",
+        "match [none, 1] = [1, 1]\n__all__ = ['none']",
+        "def f():\n    global none\n    match [none, 1] = [1, 1]",
+        in_match("[*none]"),
+        in_match("[1 as none]"),
+        in_match("[Noen]").replace("[Noen]:", "[Noen]:  # NOQA"),
+        "def f(xs):\n    x, none = xs\n    for y, null in xs: print(x, y)",
+        "none = None\ntrue = 1",
+        *(in_match(f"[{name}, 1]") for name in ("Tue", "Nine", "one", "Non", "Nonce", "node", "tree", "Trie", "Trues", "Falls", "neon", "None_", "_none", "nones", "Tru", "x")),
+    ):
+        assert pattern_warnings(code) == [], (code, pattern_warnings(code))
+    # (which is an error with --strict)
+    setup(target="sys", strict=True)
+    assert_raises(=> parse(in_match("[Noen]") + "\n", "file"), CoconutStyleError, err_has="(did you mean 'None'?)")
+    assert parse(in_match("[Tue]") + "\n", "file")
+    setup(line_numbers=False)
+    return True
+
+
 def test_deferred_mistake_errors() -> bool:
     """Test the errors for mistakes that aren't what parsing stops at, and that those for mistakes don't affect valid code or
     hide or add other errors."""
@@ -18332,6 +18411,7 @@ def test_extras() -> bool:
         assert test_one_token_errors() is True
         assert test_f_string_errors() is True
         assert test_misspelled_names() is True
+        assert test_misspelled_constants() is True
         assert test_deferred_mistake_errors() is True
         assert test_data_pattern_fields() is True
         assert test_same_named_data_types() is True

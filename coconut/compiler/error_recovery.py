@@ -37,6 +37,7 @@ from coconut.constants import (
     python_exceptions,
     coconut_specific_builtins,
     coconut_exceptions,
+    other_language_constants,
     max_reparsed_lines_factor,
     min_reparsed_lines,
     open_chars,
@@ -1021,6 +1022,31 @@ def closest_keywords(name):
             continue
         ranked.append((rank, i, kwd))
     return [kwd for _, _, kwd in sorted(ranked)]
+
+
+# what looks like a misspelled constant, but is just as likely to be something else
+not_misspelled_constants = ("Nine", "Nome", "Trie")
+
+
+def meant_constant(name, source=""):
+    """Get which of None, True, and False the given name that a pattern in the given source binds, and that nothing uses, was probably
+    meant to be, if any. This is a lot stricter than closest_keywords, since there's nothing wrong with names like 'one', 'Tue', or 'Nonce'."""
+    meant = other_language_constants.get(name)
+    if meant is None and len(name) >= 4 and name not in not_misspelled_constants:
+        for const in ("None", "True", "False"):
+            if name == const or name.lower() != const.lower() and not is_typo_of(name.lower(), const.lower()):
+                continue
+            if (
+                # the same letters, as in 'NONE' or 'ture'
+                sorted(name.lower()) == sorted(const.lower())
+                or name[0] == const[0] and is_near_typo_of(name, const) and (len(name) <= len(const) or has_doubled_letter(name, const))
+            ):
+                meant = const
+                break
+    # (what comes after an 'as' or a '*' can only be a name)
+    if meant is None or re.search(r"(?:(?<![\w.])as[ \t]+|\*[ \t]*)" + name + r"\b", source, re.U):
+        return None
+    return meant
 
 
 class Fix(object):

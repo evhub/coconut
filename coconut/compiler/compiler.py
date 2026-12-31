@@ -234,7 +234,7 @@ from coconut.terminal import (
 from coconut.compiler.match_iterators import (
     share_iterators,
 )
-from coconut.compiler.error_recovery import SourceRepairer, Fix, FixFinder, get_fix_finders, closest_names, closest_keywords
+from coconut.compiler.error_recovery import SourceRepairer, Fix, FixFinder, get_fix_finders, closest_names, closest_keywords, meant_constant
 from coconut.compiler.nested_calls import (
     Loop,
     split_nested_calls,
@@ -1387,8 +1387,9 @@ class Compiler(Grammar, CompilerSettings):
         #  'from a import b as b' that mark b as explicitly re-exported (PEP 484), and of imports in class bodies, which make
         #  class attributes), and "imported_relatively" the locs of imports like 'from .a import b', which re-export b in an
         #  __init__ file)
-        #  (with (the location of the f-string, the location in its expression) in f_str_expr_assigned)
-        self.name_info = defaultdict(lambda: {"imported": set(), "imported_not_as_module": set(), "set_to_module": set(), "reexported": set(), "imported_relatively": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "f_str_expr_assigned": set(), "handled": set()})
+        #  (with (the location of the f-string, the location in its expression) in f_str_expr_assigned), and "pattern_assigned" the
+        #  locs of the ones in patterns
+        self.name_info = defaultdict(lambda: {"imported": set(), "imported_not_as_module": set(), "set_to_module": set(), "reexported": set(), "imported_relatively": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "pattern_assigned": set(), "f_str_expr_assigned": set(), "handled": set()})
         # {each name that a not pattern or the pattern of a matches test binds: (the text that the pattern is in (see inner_text_key),
         #  where in it the pattern starts, where it ends, which of the two it is) for each such pattern}
         self.matches_pattern_spans = defaultdict(set)
@@ -4336,6 +4337,31 @@ class Compiler(Grammar, CompilerSettings):
                     self.warn_pipe_into_call(original, call_loc, name, call_source, composed, endpoint=call_endpoint)
         self.pipe_into_calls = []
         self.check_data_pattern_fields(original)
+        # (later input to the interpreter can use what this input binds)
+        if not keep_state and self.interpreter_names is None:
+            self.check_misspelled_constants(original)
+
+    def check_misspelled_constants(self, original):
+        """Warn about names that patterns bind that are never used and that were probably meant to be a constant, as in 'case Noen:',
+        which matches anything, once everything has been parsed."""
+        for name, info in self.name_info.items():
+            meant = meant_constant(name, original) if info["pattern_assigned"] and not info["referenced"] else None
+            if meant is None or name in self.explained_mistakes or name in self.get_all_names(original):
+                continue
+            # (if it's anywhere else, such as in 'global none', 'f(none=1)', or 'self.none', then it could be meant to be a name)
+            name_locs = [name_match.start() for name_match in compile_regex(r"\b" + name + r"\b", re.U).finditer(original)]
+            if any(loc not in info["pattern_assigned"] for loc in name_locs):
+                continue
+            for loc in name_locs:
+                self.strict_err_or_warn(
+                    "the name '{name}' in a pattern matches anything and gets assigned to it, and nothing uses it (did you mean '{meant}'?)".format(name=name, meant=meant),
+                    original,
+                    loc,
+                    noqa_able=True,
+                    endpoint=loc + len(name),
+                    suggestion=(name, meant),
+                    is_guess=True,
+                )
 
     def check_other_language_operators(self, original):
         """Warn on operators from other languages that are valid Coconut with a different meaning: a '.' with spaces
@@ -19167,12 +19193,18 @@ def {builder_name}({params}):
         source_names = re.findall(r"[^\W\d]\w*", source, re.U)
         bad_names.sort(key=lambda name: source_names.index(name) if name in source_names else len(source_names))
         is_fixable = non_syntactic_newline not in source
+        is_guess = False
         for name in bad_names:
             num_uses = uses.get(name, 0)
-            new_name = "_" + name if num_uses > 1 else wildcard
+            # (as in 'x matches [Noen]')
+            meant = meant_constant(name, source) if num_uses <= 1 else None
+            if meant is not None:
+                is_guess = True
+                self.explained_mistakes.add(name)
+            new_name = meant or ("_" + name if num_uses > 1 else wildcard)
             fixed, num_replaced = self.underscore_pattern_name(fixed, name, new_name)
             # (other uses could be in f-strings)
-            is_fixable = is_fixable and num_replaced >= max(num_uses, 1) and (new_name == wildcard or new_name not in source_names)
+            is_fixable = is_fixable and num_replaced >= max(num_uses, 1) and (new_name == (meant or wildcard) or new_name not in source_names)
             # (and a class or a dotted name is what it was before the pattern bound anything)
             if num_replaced > num_uses and re.search(r"(?<![\w.])" + name + r"\s*[.(]", source, re.U):
                 is_fixable = False
@@ -19181,7 +19213,7 @@ def {builder_name}({params}):
             names=shown_names[0] if len(shown_names) == 1 else ", ".join(shown_names[:-1]) + " and " + shown_names[-1],
             have="has" if len(shown_names) == 1 else "have",
             kind=kind,
-            fix=" (use '" + self.reformat(fixed, ignore_errors=True, for_display=True) + "')" if is_fixable else "",
+            fix=(" (did you mean '{fixed}'?)" if is_guess else " (use '{fixed}')").format(fixed=self.reformat(fixed, ignore_errors=True, for_display=True)) if is_fixable else "",
         )
         callbacks = self.root_scope(self.current_parsing_context("scope"))["callbacks"]
         callbacks.append(partial(
@@ -19195,6 +19227,7 @@ def {builder_name}({params}):
             noqa_able=True,
             endpoint=start + len(source),
             suggestion=tuple(self.reformat(text, ignore_errors=True) for text in (source, fixed)) if is_fixable else None,
+            is_guess=is_guess and is_fixable,
         ))
 
     def warn_inner_pattern_names(self, callbacks, span, msg, *args, **kwargs):
@@ -19252,13 +19285,22 @@ def {builder_name}({params}):
             if "var" in inner and inner[0] != wildcard:
                 msg = (
                     "'not {name}' never matches, since a bare name in a pattern matches anything;"
-                    " to check that the value isn't equal to {name}, use 'not =={name}', or to check that it isn't an instance of {name}, use 'not {name}()'"
-                ).format(name=inner[0])
+                    " to check that the value isn't equal to {name}, use 'not =={name}', or to check that it isn't an instance of {name}, use 'not {name}()'{hint}"
+                ).format(name=inner[0], hint=self.meant_constant_hint(inner[0], "not "))
             else:
                 msg = "the pattern after this 'not' always matches, so the 'not' pattern never does"
             self.strict_err_or_warn(msg, original, int(start), noqa_able=True, endpoint=int(end))
             return
         self.check_inner_pattern_names(matcher, original, start, pattern, end, names, "not")
+
+    def meant_constant_hint(self, name, before):
+        """Get what to add to a message about a pattern after before that's just the given name if that's probably a misspelled constant."""
+        meant = meant_constant(name)
+        if meant is None:
+            return ""
+        # (see check_misspelled_constants)
+        self.explained_mistakes.add(name)
+        return " (or did you mean '" + before + meant + "'?)"
 
     def matches_test_handle(self, original, loc, tokens):
         """Process <item> [not] matches <pattern> boolean pattern tests (#253).
@@ -19303,8 +19345,8 @@ def {builder_name}({params}):
             if "var" in pattern and pattern[0] != wildcard:
                 msg = (
                     "'{matches_kwd} {name}' is always {result}, since a bare name in a pattern matches anything (and assigns to it);"
-                    " to check for equality with {name}, use '{matches_kwd} =={name}', or to check that the value is an instance of {name}, use '{matches_kwd} {name}()'"
-                ).format(matches_kwd=matches_kwd, name=pattern[0], result=result)
+                    " to check for equality with {name}, use '{matches_kwd} =={name}', or to check that the value is an instance of {name}, use '{matches_kwd} {name}()'{hint}"
+                ).format(matches_kwd=matches_kwd, name=pattern[0], result=result, hint=self.meant_constant_hint(pattern[0], matches_kwd + " "))
             else:
                 msg = "'{matches_kwd}' pattern always matches, so the test is always {result}".format(matches_kwd=matches_kwd, result=result)
             self.strict_err_or_warn(msg, original, loc, noqa_able=True)
@@ -20271,15 +20313,23 @@ if not TYPE_CHECKING:
                 # (that one gets a warning about the name, as in 'case int:')
                 if misread_type_message(original, pattern_loc, original[pattern_loc:pattern_endpoint].strip(), self.outer_data_type_fields) is not None:
                     break
+                name, = matches if "var" in matches else (wildcard,)
+                meant = meant_constant(name) if original.startswith(name, pattern_loc) else None
                 self.strict_err_or_warn(
-                    "irrefutable pattern makes the remaining {what} unreachable (Python makes this a syntax error)".format(
+                    "irrefutable pattern makes the remaining {what} unreachable (Python makes this a syntax error){hint}".format(
                         what="else" if is_last else "cases",
+                        hint="" if meant is None else "; the name '" + name + "' matches anything and gets assigned to it (did you mean '" + meant + "'?)",
                     ),
                     original,
                     pattern_loc,
                     noqa_able=True,
                     endpoint=pattern_endpoint,
+                    suggestion=None if meant is None else (name, meant),
+                    is_guess=meant is not None,
                 )
+                # (see check_misspelled_constants)
+                if meant is not None:
+                    self.explained_mistakes.add(name)
                 break
         self.check_covered_cases(
             original,
@@ -24232,6 +24282,8 @@ else:
             name_info["expr_assigned" if is_expr_assigned else "stmt_assigned"].add(outer_loc)
             if is_expr_assigned and outer_original is not original:
                 name_info["f_str_expr_assigned"].add((outer_loc, loc))
+            if not expr_setname and not outer_setname and current_pattern_start() is not None:
+                name_info["pattern_assigned"].add(outer_loc)
             # (assignments in the module's own scope, rather than to, say, the parameters of a function or lambda defined
             #  in it or the variables of a comprehension in it)
             assigned_scope = scope["parent"] if outer_setname else self.scope_assigned_to(scope)
