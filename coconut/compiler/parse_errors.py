@@ -2151,8 +2151,9 @@ def closing_bracket(text, start, end):
     return None
 
 
-def unclosed_bracket(text, end):
-    """Get the index of the innermost bracket in text[:end] that isn't closed before end, or None."""
+def unclosed_bracket(text, end, stop_at=None):
+    """Get the index of the innermost bracket in text[:end] that isn't closed before end, or None (including, if stop_at is given, if
+    that character comes after it)."""
     depth = 0
     for i in range(end - 1, -1, -1):
         if text[i] in ")]}":
@@ -2161,6 +2162,8 @@ def unclosed_bracket(text, end):
             if depth == 0:
                 return i
             depth -= 1
+        elif text[i] == stop_at:
+            return None
     return None
 
 

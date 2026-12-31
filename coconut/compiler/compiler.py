@@ -24361,33 +24361,31 @@ else:
         "collectby": None,
         "mapreduce": None,
     }
-    # (as in 'xs |> map$(...)', 'map(..., xs)', and 'sorted(xs, key=...)')
-    item_func_start_regex = lazy_compile_regex(
-        r"(?:(?P<pipe>\|\??>|\.\.\??>)\s*(?P<piped_into>" + "|".join(sorted(item_func_alternatives)) + r")\s*\$"
-        + r"|(?<![\w.$])(?P<called>" + "|".join(sorted(item_func_alternatives)) + r"))\s*\("
-        + r"|(?<!\w)(?P<key>key)\s*=(?!=)",
-        re.U,
-    )
+    # (as in 'xs |> map$(...)', 'map(..., xs)', and 'sorted(xs, key=...)', where all of these only get matched where one of the names is
+    #  used or where there's a key, which is much faster than looking for all of them everywhere)
+    item_func_args_regex = lazy_compile_regex(r"\s*(?P<partial>\$)?\s*\((?=\s*(?:\(|(?:def|lambda)\b))", re.U)
+    lambda_key_regex = lazy_compile_regex(r"key\s*=\s*(?=\(|(?:def|lambda)\b)", re.U)
     key_func_before_regex = lazy_compile_regex(r"(?<![\w.])(sorted|min|max)\s*\$?\s*\Z", re.U)
+    before_piped_into = ("|>", "|?>", "..>", "..?>")
     after_piped_partial_regex = lazy_compile_regex(r"\s*(?:[)\]},;#" + lnwrapper + openindent + closeindent + r"]|\|\??>|\.\.\??>|\Z)|[ \t]*\n")
     item_lambda_start_regex = lazy_compile_regex(r"\s*(?:(?P<def_kwd>def)\s*)?\(|\s*lambda\s+(?P<old_params>[^():]*):", re.U)
     item_lambda_arrow_regex = lazy_compile_regex(r"\s*(?:=>|->|\u21d2|\u2192)", re.U)
     item_def_lambda_arrow_regex = lazy_compile_regex(r"\s*(?:if\b[^:;]*?|->[^:;]*?)?(?:=>|\u21d2)", re.U)
 
-    def get_required_lambda_params(self, code):
-        """Get (how to show the parameters of the lambda that the given code is, how many arguments it can't be called without,
-        whether it's a statement lambda), or None if it isn't a lambda."""
-        start_match = self.item_lambda_start_regex.match(code)
+    def get_required_lambda_params(self, original, loc):
+        """Get (the parameters of the lambda at loc, how many arguments it can't be called without, whether it's a statement lambda),
+        or None if there isn't one."""
+        start_match = self.item_lambda_start_regex.match(original, loc)
         if start_match is None:
             return None
-        params, params_end = start_match.group("old_params"), start_match.end()
+        params = start_match.group("old_params")
         if params is None:
-            close_index = closing_bracket(code, params_end, len(code))
+            close_index = closing_bracket(original, start_match.end(), len(original))
             if close_index is None:
                 return None
-            params, params_end = code[params_end:close_index], close_index + 1
+            params = original[start_match.end():close_index]
             arrow_regex = self.item_def_lambda_arrow_regex if start_match.group("def_kwd") else self.item_lambda_arrow_regex
-            if not arrow_regex.match(code, params_end):
+            if not arrow_regex.match(original, close_index + 1):
                 return None
         required = 0
         for param in split_top_level(params, ","):
@@ -24396,78 +24394,102 @@ else:
                 break
             if param and param != "/" and not re.search(r"(?<![=!<>])=(?!=)", top_level_text(param)):
                 required += 1
-        return self.shown_lambda_params("(" + params.strip().rstrip(",") + ")"), required, bool(start_match.group("def_kwd"))
+        return params, required, bool(start_match.group("def_kwd"))
+
+    def used_builtin_locs(self, original, names):
+        """Yield (name, where it is) for everywhere that one of the given names of built-ins is used in original, other than as an
+        attribute, for the ones that aren't defined as anything else."""
+        if self.shadowing_star_import_locs:
+            return
+        for name in names:
+            if name not in self.name_info or self.is_shadowed_builtin(name):
+                continue
+            for loc in sorted(self.name_info[name]["referenced"]):
+                # (what's in an f-string is recorded as being where the f-string is)
+                if original.startswith(name, loc) and original[loc - 1:loc] not in (".", "$"):
+                    yield name, loc
 
     def check_item_functions(self, original):
         """Warn when a built-in that calls its function with one item at a time is given a lambda that needs more arguments, as in
         'xs.items() |> map$((k, v) => ...)', which raises a TypeError for the first item."""
-        if self.shadowing_star_import_locs:
-            return
-        for start_match in self.item_func_start_regex.finditer(original):
-            args_loc = start_match.end()
-            close_index = closing_bracket(original, args_loc, len(original))
-            if close_index is None:
+        for func, loc in self.used_builtin_locs(original, sorted(self.item_func_alternatives)):
+            start_match = self.item_func_args_regex.match(original, loc + len(func))
+            if start_match is None:
                 continue
-            args = split_top_level(original[args_loc:close_index], ",")
-            func = start_match.group("piped_into") or start_match.group("called")
-            if start_match.group("key"):
-                open_index = unclosed_bracket(original, start_match.start())
-                func_match = None if open_index is None else self.key_func_before_regex.search(original, max(0, open_index - 20), open_index)
-                if func_match is None:
-                    continue
-                func = func_match.group(1)
-            else:
-                if len(args) > 1 and not args[-1].strip():
-                    args.pop()
-                # (which could be given other iterables too)
-                if start_match.group("piped_into"):
-                    if len(args) != 1 or not self.after_piped_partial_regex.match(original, close_index + 1):
-                        continue
-                elif len(args) != 2 or re.match(r"\s*(?:\*|\w+\s*=(?!=))", args[1], re.U):
-                    continue
-            lambda_params = self.get_required_lambda_params(args[0])
-            if lambda_params is None:
-                continue
-            shown_params, required, is_stmt_lambda = lambda_params
-            # (the commas after a statement lambda are part of it)
-            if required < 2 or is_stmt_lambda and len(args) > 1 or self.is_shadowed_builtin(func):
-                continue
-            alternative = self.item_func_alternatives.get(func)
-            self.strict_err_or_warn(
-                "'{func}' calls {its_func} with one item at a time, so '{lambda_kwd}{params} => ...' raises a TypeError (to unpack each item, use {alternative}'def ({params}) => ...')".format(
-                    func=func,
-                    its_func="its key" if start_match.group("key") else "its function",
-                    lambda_kwd="def " if is_stmt_lambda else "",
-                    params=shown_params,
-                    alternative="'" + alternative + "' instead, or " if alternative else "",
-                ),
-                original,
-                move_loc_to_non_whitespace(original, args_loc),
-                noqa_able=True,
-                endpoint=args_loc + len(args[0].rstrip()),
-                suggestion=(func, alternative) if alternative else None,
-            )
+            before = self.last_non_space_before(original, loc) + 1
+            is_partial = bool(start_match.group("partial"))
+            if not is_partial or original[max(0, before - 4):before].endswith(self.before_piped_into):
+                self.check_item_function(original, func, start_match.end(), is_partial)
+        if any(name in self.name_info for name in ("sorted", "min", "max")) and not self.shadowing_star_import_locs:
+            for key_match in self.lambda_key_regex.finditer(original):
+                key_loc = key_match.start()
+                if original[key_loc - 1:key_loc] in ("(", ",", " ", "\t", non_syntactic_newline):
+                    # (only looking on the same line, for something that's not in any brackets)
+                    open_index = unclosed_bracket(original, key_loc, stop_at="\n")
+                    func_match = None if open_index is None else self.key_func_before_regex.search(original, max(0, open_index - 20), open_index)
+                    if func_match is not None and not self.is_shadowed_builtin(func_match.group(1)):
+                        self.check_item_function(original, func_match.group(1), key_match.end(), is_key=True)
 
-    makes_expected_regex = lazy_compile_regex(r"(?<![\w.$])(safe_call|Expected)\s*\(", re.U)
+    def check_item_function(self, original, func, lambda_loc, is_partial=False, is_key=False):
+        """Warn if the lambda at lambda_loc, which is the first argument of a call of func, or of a partial of it that's piped into, or
+        else its key, needs more than one argument, if func would call it with only one."""
+        lambda_params = self.get_required_lambda_params(original, lambda_loc)
+        if lambda_params is None or lambda_params[1] < 2:
+            return
+        params, _, is_stmt_lambda = lambda_params
+        close_index = closing_bracket(original, lambda_loc, len(original))
+        if close_index is None:
+            return
+        args = split_top_level(original[lambda_loc:close_index], ",")
+        # (the commas after a statement lambda are part of it)
+        if is_stmt_lambda and len(args) > 1:
+            return
+        if not is_key:
+            if len(args) > 1 and not args[-1].strip():
+                args.pop()
+            # (which could be given other iterables too)
+            if is_partial:
+                if len(args) != 1 or not self.after_piped_partial_regex.match(original, close_index + 1):
+                    return
+            elif len(args) != 2 or re.match(r"\s*(?:\*|\w+\s*=(?!=))", args[1], re.U):
+                return
+        alternative = self.item_func_alternatives.get(func)
+        self.strict_err_or_warn(
+            "'{func}' calls {its_func} with one item at a time, so '{lambda_kwd}{params} => ...' raises a TypeError (to unpack each item, use {alternative}'def ({params}) => ...')".format(
+                func=func,
+                its_func="its key" if is_key else "its function",
+                lambda_kwd="def " if is_stmt_lambda else "",
+                params=self.shown_lambda_params("(" + params.strip().rstrip(",") + ")"),
+                alternative="'" + alternative + "' instead, or " if alternative else "",
+            ),
+            original,
+            move_loc_to_non_whitespace(original, lambda_loc),
+            noqa_able=True,
+            endpoint=lambda_loc + len(args[0].rstrip()),
+            suggestion=(func, alternative) if alternative else None,
+        )
+
+    call_start_after_name_regex = lazy_compile_regex(r"\s*\(")
     none_coalesce_after_regex = lazy_compile_regex(r"\s*\?\?(?!=)")
 
     def check_defaults_of_expected(self, original):
         """Warn about '??' after a call that always gives an Expected, which is never None, as in 'safe_call(int, s) ?? 0'."""
-        if self.shadowing_star_import_locs:
+        if "??" not in original:
             return
-        for call_match in self.makes_expected_regex.finditer(original):
-            name, call_loc = call_match.group(1), call_match.start(1)
-            close_index = closing_bracket(original, call_match.end(), len(original))
-            if close_index is None:
+        for name, loc in self.used_builtin_locs(original, ("Expected", "safe_call")):
+            call_match = self.call_start_after_name_regex.match(original, loc + len(name))
+            close_index = None if call_match is None else closing_bracket(original, call_match.end(), len(original))
+            op_match = None if close_index is None else self.none_coalesce_after_regex.match(original, close_index + 1)
+            if op_match is None:
                 continue
-            op_match = self.none_coalesce_after_regex.match(original, close_index + 1)
             # (what's piped into has another warning)
-            if op_match is None or self.pipe_before_regex.search(original[:call_loc].rstrip()) or self.is_shadowed_builtin(name):
+            before = self.last_non_space_before(original, loc) + 1
+            if self.pipe_before_regex.search(original, max(0, before - len("|**>")), before):
                 continue
             self.strict_err_or_warn(
                 "'{name}' always gives an 'Expected', which is never None, so the default after this '??' is never used (for a default for when there's an error, use '{name}(...).result_or(<default>)')".format(name=name),
                 original,
-                call_loc,
+                loc,
                 noqa_able=True,
                 endpoint=op_match.end(),
             )
