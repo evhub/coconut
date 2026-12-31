@@ -5392,6 +5392,12 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     setup(line_numbers=False, target="3.5")
     assert "_coconut_anon_namedtuple_1a" not in parse("x = (a=1, bc=2)", "sys")
 
+    # code that's compiled with a sys header can redefine built-ins
+    setup(line_numbers=False, target="sys")
+    redefined_vars: dict = {}
+    exec(parse("def \\call(f) = f()\nx = call(=> 1)", "sys"), redefined_vars)
+    assert redefined_vars["x"] == 1
+
     # pure tests
     setup(line_numbers=False, strict=True, pure=True, target="sys")
     # under --pure, multi-case matches and case defs must be total, but one-line matches don't have to be

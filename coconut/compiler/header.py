@@ -1981,7 +1981,7 @@ else:
     import_os = "import os as _coconut_os\n"
     if which in ("__coconut__", "code"):
         header += import_os
-    elif which != "sys":
+    elif which != "sys" or redefined_builtins or redefining_modules:
         header += "TYPE_CHECKING = False\n"
 
     if which == "__coconut__":
