@@ -68,6 +68,7 @@ from coconut.compiler.matching import (
     get_match_names,
     get_all_match_names,
     matches_as_sequence,
+    shadow_subject,
     text_check,
     python_str_pattern_regex,
 )
@@ -2136,7 +2137,8 @@ def add_python_match(code, matcher, match, item, old_names, new_names, hidden_na
     if len(cases) == 1:
         (pattern, _, _, _), = cases
         bound = bound[len(old_names):]
-        shadow = "".join("assert " + cond + "\n" for cond in matcher.case_name_checks[0])
+        shadow = matcher.case_binds[0] + "".join("assert " + cond + "\n" for cond in matcher.case_name_checks[0])
+        item = shadow_subject(match, item)
     else:
         # (all of the alternatives have to be in one pattern, which can't bind anything, so another match does)
         class_vars = {}

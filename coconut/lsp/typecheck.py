@@ -41,6 +41,7 @@ from coconut.typecheck_messages import (
     CopiedErrors,
     add_fall_through_hint,
     clean_message,
+    drop_covered_overload_errors,
     find_fall_through,
     get_unchecked_lines,
     is_internal_note,
@@ -323,7 +324,10 @@ def parse_pyright_output(data, target, source, compiled):
     diagnostics = []
     seen = set()
     copied_errors = CopiedErrors()
-    pyright_diags = [pyright_diag for pyright_diag in data.get("generalDiagnostics", []) if _canonical(pyright_diag.get("file", "")) == target_norm]
+    pyright_diags = [
+        pyright_diag for pyright_diag in drop_covered_overload_errors(data.get("generalDiagnostics", []))
+        if _canonical(pyright_diag.get("file", "")) == target_norm
+    ]
     skip = unneeded_ignore_reports_to_skip(doc, [
         (pyright_diag.get("range", {}).get("start", {}).get("line", 0), pyright_diag.get("message", ""), pyright_diag)
         for pyright_diag in pyright_diags

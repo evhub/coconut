@@ -2707,7 +2707,7 @@ def first_x_and_rest(pts: List[Pt]) -> Tuple[str, List[str]]:
 '''
 
 pyright_match_cases_snip = '''
-from typing import Tuple
+from typing import List, NamedTuple, Tuple
 data Pair(x: int, y: int)
 data Triple(x: int, y: int, z: int)
 def total(xs: Tuple[int, ...]) -> int:
@@ -2743,6 +2743,13 @@ case def pair_or_seq_total:
     case((a, b, c)) = a + b + c
     case((a, b, c, d)) = a + b + c + d
     case(_) = 0
+class Token(NamedTuple):
+    kind: str
+    pos: int
+def number(tokens: List[Token]) -> int = match tokens:
+    case [Token("num", pos), *_] = pos.end  # ERR
+    case [Token(kind, pos=pos)] = pos + kind  # ERR
+    case _ = 0
 '''
 
 # (type checkers' errors about these should be in terms of the Coconut code)
@@ -6173,6 +6180,26 @@ def run_cpython_tests(modules):
     )
 
 
+# runs pytest in another process, but if that takes over 20 minutes, shows where it is and stops it, along with the processes that the
+#  tests started, which would otherwise keep the pipes for its output open, so that whatever is reading those would wait for them forever
+#  (this doesn't use a thread for that since coconut-prelude's tests count how many there are)
+run_external_tests_code = """
+import os, signal, subprocess, sys, time
+pytest_code = "import sys; sys.path.pop(0); import faulthandler, pytest; faulthandler.enable(); faulthandler.dump_traceback_later(20 * 60); sys.exit(pytest.main(sys.argv[1:]))"
+proc = subprocess.Popen([sys.executable, "-c", pytest_code] + sys.argv[1:], preexec_fn=getattr(os, "setsid", None))
+end_time = time.time() + 21 * 60
+while proc.poll() is None and time.time() < end_time:
+    time.sleep(0.5)
+if proc.poll() is None:
+    if hasattr(os, "killpg"):
+        os.killpg(proc.pid, signal.SIGKILL)
+    else:
+        subprocess.call(["taskkill", "/F", "/T", "/PID", str(proc.pid)])
+    sys.exit("the tests took over 20 minutes")
+sys.exit(proc.returncode)
+"""
+
+
 def run_external_tests(path, **kwargs):
     """Runs the pytest tests of another project, showing where they are and failing if they take over 20 minutes (since they'd
     otherwise only stop when CI does, hours later, if they got stuck).
@@ -6185,11 +6212,14 @@ def run_external_tests(path, **kwargs):
     call([
         sys.executable,
         "-c",
-        "import sys; sys.path.pop(0); import faulthandler, pytest; faulthandler.dump_traceback_later(20 * 60, exit=True); sys.exit(pytest.main(sys.argv[1:]))",
+        run_external_tests_code,
         "--strict-markers",
         "-s",
         "-p",
         "no:xonsh",
+        # (which would cancel faulthandler's timer as soon as any test fails)
+        "-p",
+        "no:faulthandler",
         path,
     ], assert_output=(" passed in ", " passed, "), assert_output_only_at_end=False, check_errors=False, **kwargs)
 
@@ -11088,7 +11118,7 @@ import mixed_pkg
 from mixed_pkg import plain
 assert mixed_pkg.x == 2 and plain.helper(2) == 4 and plain.helper_mod is sys.modules["mixed_pkg.helper"]
 package_dir = os.path.join(os.path.realpath(os.getcwd()), "mixed_pkg")
-assert mixed_pkg.__file__.replace(".pyc", ".py") == os.path.join(package_dir, "__init__.py"), mixed_pkg.__file__  # (Python 2 gives the .pyc the second time)
+assert os.path.realpath(mixed_pkg.__file__.replace(".pyc", ".py")) == os.path.join(package_dir, "__init__.py"), mixed_pkg.__file__  # (Python 2 gives the .pyc the second time)
 assert os.path.realpath(mixed_pkg.__path__[0]) == package_dir, mixed_pkg.__path__
 import mixed_pkg.python_only.mod
 assert mixed_pkg.python_only.mod.z == 12

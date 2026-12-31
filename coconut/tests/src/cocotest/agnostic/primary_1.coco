@@ -1325,13 +1325,13 @@ def primary_test_1_part_4() -> bool:
     assert x == 10
     match "abc" + x + "bcd" in "abcd":
         assert False
-    match (| a, b, *c |) in (|1, 2, 3, 4|):
-        assert (a, b, c) == (1, 2, [3, 4])
-        assert c `isinstance` list
+    match (| fst, snd, *rest |) in (|1, 2, 3, 4|):
+        assert (fst, snd, rest) == (1, 2, [3, 4])
+        assert rest `isinstance` list
     else:
         assert False
-    match (| a, b |) in (|1, 2|):
-        assert (a, b) == (1, 2)
+    match (| fst, snd |) in (|1, 2|):
+        assert (fst, snd) == (1, 2)
     else:
         assert False
     init :: (3,) = (|1, 2, 3|)
