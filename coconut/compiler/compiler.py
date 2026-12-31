@@ -666,6 +666,7 @@ arg_padding_end_regex = lazy_regex(r"(?:\s|#\d+" + unwrapper + r")*\Z")
 # anything at the top level of a compiled expression that means that it isn't just the operands of its '|' operators
 looser_than_bitor_regex = lazy_regex(r"[()\[\]{},:!=]|(?<!<)<(?!<)|(?<!>)>(?!>)|\b(?:if|else|lambda|not|and|or|in|is|for|yield)\b", re.U)
 # (with the brackets that find_at_top_level needs)
+none_coalesce_op_regex = lazy_regex(r"[()\[\]{}]|\?\?")
 comprehension_for_regex = lazy_regex(r"[()\[\]{}]|\bfor\b", re.U)
 # the (possibly dotted) name at the start of an expression, if there's one
 subscripted_name_regex = lazy_regex(r"[\w.]*", re.U)
@@ -9601,17 +9602,38 @@ if TYPE_CHECKING:
                 tokens[j] for j in (i - 1, i + 1)
                 if 0 <= j < len(tokens) and isinstance(tokens[j], str) and not isinstance(tokens[j], NoneCoalesceResult)
             ]
-            self.warn_none_coalesce_operand(original, tok.loc, neighbor_ops[0].strip() if neighbor_ops else None)
+            self.warn_none_coalesce_operand(original, tok.loc, neighbor_ops[0].strip() if neighbor_ops else None, i > 0)
 
-    def warn_none_coalesce_operand(self, original, loc, op):
+    def warn_none_coalesce_operand(self, original, loc, op, is_after_op=False):
         """Warn about the unparenthesized ?? expression at loc, which is an operand of op (or of an operator that isn't known, if
         None), suggesting parentheses around it."""
         _, stop = parse_where(StartOfStrGrammar(self.none_coalesce_expr), original[loc:])
+        is_piped_into = is_after_op and op in ("|>", "|?>", "|*>", "|?*>", "|**>", "|?**>")
+        # what's piped into is a function, and so never None, unless it's a name for something that could be (which a None-aware
+        #  pipe is never used with a default for), so the default is meant for the result, and the formatter leaves the mistake
+        if is_piped_into and stop is not None:
+            source = original[loc:loc + stop]
+            coalesce_op = find_at_top_level(none_coalesce_op_regex, source)[0]
+            func, default = source[:coalesce_op.start()], source[coalesce_op.end():]
+            if ("?" in op or not dotted_name_regex.match(func.strip())):
+                func, default = (self.reformat(code, ignore_errors=True).strip() for code in (func, default))
+                self.strict_err_or_warn(
+                    "for a default for the result of a pipe, put parentheses around the pipe, as in '(... {op} {func}) ?? {default}', since '??' currently binds more tightly than '{op}', so this pipes into '({func} ?? {default})' (which Coconut v4 will change to follow Python 3.16)".format(
+                        op=op,
+                        func=func,
+                        default=default,
+                    ),
+                    original,
+                    loc,
+                    noqa_able=True,
+                    endpoint=loc + stop,
+                )
+                return
         self.strict_err_or_warn(
             "unparenthesized None-coalescing operator '??' next to '{op}' will group differently in Coconut v4, which, like Python 3.16, gives '??' a lower precedence than 'or' (wrap the '??' expression in parentheses to keep its current meaning, which 'coconut --format' does for you{for_pipe})".format(
                 op=op or "an operator",
                 # (which is what's usually meant, but not what it currently means)
-                for_pipe="; for a default for the result of the whole pipe, wrap the pipe instead, as in '(x " + op + " f) ?? default'" if op in ("|>", "|?>", "|*>", "|?*>", "|**>", "|?**>") else "",
+                for_pipe="; for a default for the result of the whole pipe, wrap the pipe instead, as in '(x " + op + " f) ?? default'" if is_piped_into else "",
             ),
             original,
             loc,
@@ -26006,7 +26028,7 @@ else:
             if isinstance(arg, NoneCoalesceResult) and (
                 op_func in self.partial_op_comparison_funcs or self.looser_than_none_coalesce_regex.match(op_func)
             ):
-                self.warn_none_coalesce_operand(original, arg_start, raw_op.strip())
+                self.warn_none_coalesce_operand(original, arg_start, raw_op.strip(), is_after_op="right partial" in tok_grp)
             return
         partial, explicit = (self.reformat(code, ignore_errors=True).strip() for code in (raw_partial, raw_explicit))
         in_backticks = original[:partial_loc].rstrip(" \t").endswith("`")

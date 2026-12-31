@@ -12226,7 +12226,9 @@ def test_one_warning_per_mistake() -> bool:
         ("def f[A](xs: list[A]): list[A] = xs", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(...) -> list[A] = ...'"),
         ("def f(x: (int, str)): dict[str, list[int]] = x", "as in 'def f(...) -> dict[str, list[int]] = ...'"),
         ("x = 1\nz = [x * 2 | x <- [1, 2]]", "to loop over a list, use 'for x in [...]'"),
-        ("x = f = abs\nz = x |?> f ?? 1", "for a default for the result of the whole pipe, wrap the pipe instead, as in '(x |?> f) ?? default'"),
+        ("x = f = abs\nz = x |?> f ?? 1", "put parentheses around the pipe, as in '(... |?> f) ?? 1', since"),
+        ("x = f = abs\nz = x |> f ?? 1", "for a default for the result of the whole pipe, wrap the pipe instead, as in '(x |> f) ?? default'"),
+        ("x = {}\nz = x |> .get(\"a??\") ?? 1 ?? 2", "put parentheses around the pipe, as in '(... |> .get(\"a??\")) ?? 1 ?? 2', since"),
         ("xs = f = [str]\nz = \"\".join $ xs", "(to call 'f' with what comes after it, use '<|', as in 'f <| xs', or, for a partial, use 'f$(xs)')"),
         ("z = Some\nprint(Nothing)", "found undefined name 'Some' (use explicit", "did you mean 'None'?"),
         ("data Shape:\n    '''doc'''\n    data Circle(r)\n\n    data Square(s)\n    data Empty", "use 'union Shape:' instead"),
@@ -17098,6 +17100,8 @@ def test_formatter() -> bool:
         #  (?? next to an operator that it'll bind less tightly than in v4 gets parentheses)
         ("x = d ?? 1 == 1\n", "x = (d ?? 1) == 1\n"),
         ("x = a ?? b |> f |> g ?? h\n", "x = (\n    (a ?? b)\n    |> f\n    |> (g ?? h)\n)\n"),
+        #   (unless it looks like it was meant to be a default for the result of a pipe)
+        ("x = a |> .b ?? 1\ny = a |?> f ?? 1\n", "x = a |> .b ?? 1\ny = a |?> f ?? 1\n"),
         ("if not a ?? b and (. == a ?? 1)(c): pass\n", "if not (a ?? b) and (. == (a ?? 1))(c): pass\n"),
         ("x = [(a ??\n  (b ?? c in d)), 2] < y\n", "x = [(a ??\n  ((b ?? c) in d)), 2] < y\n"),
         ("x = a ?? b + 1 if a ?? b else (a ?? b) == 1\nx ??= a ?? b\n", "x = a ?? b + 1 if a ?? b else (a ?? b) == 1\nx ??= a ?? b\n"),
