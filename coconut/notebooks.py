@@ -45,10 +45,11 @@ magic_assign_regex = re.compile(r"\s*(?:[\w\s.,*:]|\[[^\[\]=]*\])+=\s*(?=!(?!=)|
 special_char_regex = re.compile(r"'''|\"\"\"|['\"#()\[\]{}]|\\$")
 closing_brackets = {"(": ")", "[": "]", "{": "}"}
 
-# custom operators being declared, as in 'operator <op>', and imported, as in 'from <module> import operator <op>'
-operator_regex = re.compile(r"^:?operator[ \t]+([^\s,;()\\#=][^\s,;()\\#]*)[ \t]*(?:#.*)?$", re.M)
-from_import_regex = re.compile(r"^(?:lazy[ \t]+)?from\b[^\n;#]*?[\s.]import\b[ \t]*(\([^)]*\)?|[^\n;#]*)", re.M)
-imported_operator_regex = re.compile(r"(?<![\w.]):?operator[ \t]+(?!as\b)([^\s,;()\\#]+)")
+# custom operators being declared, as in 'operator <op>', and imported, as in 'from <module> import operator <op>' (which can have a '\'
+#  in them, but not at the end, where it continues the line)
+operator_regex = re.compile(r"^:?operator[ \t]+((?!=)(?:[^\s,;()\\#]|\\(?=[^\s,;()#]))+)[ \t]*(?:#.*)?$", re.M)
+from_import_regex = re.compile(r"^(?:lazy[ \t]+)?from\b[^\n;#]*?[\s.]import\b(?:[ \t]|\\\n)*(\([^)]*\)?|(?:[^\n;#\\]|\\\n?)*)", re.M)
+imported_operator_regex = re.compile(r"(?<![\w.]):?operator[ \t]+(?!as\b)((?:[^\s,;()\\#]|\\(?=[^\s,;()#]))+)")
 
 json_token_regex = re.compile(r'([{}\[\],:])|("[^"\\]*(?:\\.[^"\\]*)*")|([^\s{}\[\],:"]+)', re.S)
 json_string_regex = re.compile(r'"([^"\\]*(?:\\.[^"\\]*)*)"', re.S)

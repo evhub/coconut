@@ -10903,6 +10903,9 @@ if __name__ == "__main__":
                 code_cell(["x = 1"]),
                 code_cell(["await f( )"]),
                 code_cell(["  !ls\r\n", "  x=1\r\n", "  x"]),
+                # (custom operators can have a backslash in them, and be imported on several lines)
+                code_cell(["operator <\\>\n", "from ops import (f,\n", "  operator \\/)"]),
+                code_cell(["1<\\>2\\/3"]),
             ],
             "metadata": {"kernelspec": {"display_name": "Coconut", "language": "coconut", "name": "coconut"}, "x=1": 1.50},
             "nbformat": 4,
@@ -10917,6 +10920,7 @@ if __name__ == "__main__":
             11: ["await f()"],
             # (IPython lets all of a cell be indented)
             12: ["!ls\r\n", "x = 1\r\n", "x"],
+            14: ["1 <\\> 2 \\/ 3"],
         }
         python_notebook = {
             "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}},
