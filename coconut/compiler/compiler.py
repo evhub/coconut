@@ -14331,9 +14331,11 @@ def __hash__(self) -> _coconut.int: ...
         a name that isn't one of them, once everything has been parsed."""
         data_patterns = self.data_patterns
         self.data_patterns = []
-        # (first, since most code doesn't have any of these)
+
         def get_fields(cls_name):
             return self.data_type_fields.get(cls_name, self.expected_fields if cls_name == "Expected" else None)
+
+        # (first, since most code doesn't have any of these)
         data_patterns = [
             data_pattern for data_pattern in OrderedDict.fromkeys(data_patterns)
             if get_fields(data_pattern[2]) and (

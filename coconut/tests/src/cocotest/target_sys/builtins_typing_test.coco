@@ -675,7 +675,7 @@ def not_pattern_nums(fig: Fig, num: int | str | None, maybe: MaybeNum, pair: (in
     return [total, size, found, pair_sum]
 
 # names that patterns for strings, for any iterable, and for finding something bind, and starred names in tuple patterns
-def bound_types(line: str, data_: bytes, figs: Iterable[Fig], nums: List[int]?, pair: Tuple[int, int, int]) -> List[object]:
+def bound_types(line: str, data_: bytes, figs: Fig$[], nums: List[int]?, pair: (int; int; int)) -> List[object]:
     found: List[object] = []
     match line:
         case "#" + name + "=" + value:
@@ -730,7 +730,7 @@ def bound_types(line: str, data_: bytes, figs: Iterable[Fig], nums: List[int]?, 
     return found + [one, others]
 
 case def bound_case_types:
-    type (figs: Iterable[Fig], line: str, nums: Tuple[int, ...]) -> List[object]
+    type (figs: Fig$[], line: str, nums: (int; ...)) -> List[object]
     case([fst] :: figs_left, "a" + after, (num,) + others) =
         if TYPE_CHECKING:
             assert_type(fst, Circ | Rect | Dot)
@@ -1973,7 +1973,7 @@ def match_narrowing_test() -> bool:
     assert not_pattern_nums(Circ(4), 1, MaybeNum(None), (1, "a")) == [11, 4, -1, 0]
     assert bound_types("#a=b", b"abc", [Circ(1), Dot(), Dot()], [1, 0, -1, 2], (1, 2, 3)) == ["a", "b", b"bc", 1, Dot(), [Dot()], [1], -1, 1, (2, 3)]
     rect_and_dot: List[Fig] = [Rect(1, 2), Dot()]
-    assert bound_types("1.", b"", iter(rect_and_dot), None, (1, 2, 3)) == [".", 1, [Dot()], None, 1, (2, 3)]
+    assert bound_types("2.", b"", iter(rect_and_dot), None, (1, 2, 3)) == [".", 1, [Dot()], None, 1, (2, 3)]
     assert bound_types("", b"", [Dot(), Dot(), Dot()], [0, 1], (1, 2, 3)) == [(Dot(),), 1, (2, 3)]
     assert bound_types("", b"", (Dot(),), [], (1, 2, 3)) == [Dot(), 1, (2, 3)]
     assert bound_case_types([Dot(), Circ(1)], "abc", (1, 2)) == [Dot(), [Circ(1)], "bc", 1, (2,)]
