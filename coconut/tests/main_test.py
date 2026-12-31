@@ -9736,7 +9736,8 @@ assert not imported, imported
                 for code, expected in (
                     ("import nope\ndef double(x) = x * 2\n", "fix_mod.coco:1: in <module>\n    import nope\nE   ModuleNotFoundError: No module named 'nope'\n"),
                     ("x = (1\n", "conftest.py:2: in <module>\n    from fix_mod import double\nE     File \"{path}\", line 1\n".format(
-                        path=os.path.join(os.path.dirname(test_path), "fix_mod.coco"),
+                        # (which, unlike pytest's own paths, is the real path on Windows too)
+                        path=os.path.join(os.path.realpath(temp_dir), "fix_mod.coco"),
                     )),
                 ):
                     with univ_open(os.path.join(temp_dir, "fix_mod.coco"), "w") as opened:
