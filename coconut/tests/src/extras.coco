@@ -3579,6 +3579,14 @@ def test_data_pattern_fields() -> bool:
         ("def f(x) = x matches Atom(1, 2)\ndata Atom(value)", "never matches"),
         ("data Atom(value)\ncase def f:\n    case([Atom(a, b), *_]) = 1", "never matches"),
         ("union Tree:\n    data Leaf(n)\n    data Node(l, r)\nmatch Leaf(_, _) in input(): pass", "never matches"),
+        # (including in a file with a case def whose signature has several parameters)
+        ("data Atom(value)\ncase def f:\n    type(a: Atom, b: int) -> int\n    case(Atom(1, 2), 1) = 1", ["since it has 2 positional patterns", "(line 4)"]),
+        # (or where something takes and returns values of the data type)
+        ("data Atom(value)\ndef f(a: Atom, xs: list[Atom], g: Atom -> int) -> Atom:\n    match Atom(1, 2) in a: pass\n    return a", ["since it has 2 positional patterns", "(line 3)"]),
+        # (and pointing at that pattern rather than at another one with the same names in it)
+        ("data Pair(a, b)\nmatch input():\n    case Pair(1): pass\n    case Pair(1, 2): pass\n    case class Pair(): pass", ["leaves out the required field 'b'", "(line 3)", "\n       ^~~~~~~/"]),
+        ("data Pair(a, b)\nmatch input():\n    case class Pair(1): pass\n    case Pair(1): pass", ["leaves out the required field 'b'", "(line 4)"]),
+        ("data Pair(a, b)\nmatch input():\n    case Pair([1, 2]): pass\n    case Pair(1, 2): pass\n    case Pair(): pass", ["leaves out the required field 'b'", "(line 3)"]),
     ):
         assert_raises(=> parse(bad_code), CoconutStyleError, err_has=expected)
         noqa_code = "\n".join(line + "  # NOQA" for line in bad_code.split("\n"))
@@ -3602,9 +3610,13 @@ def test_data_pattern_fields() -> bool:
         "data Atom(value)\ndef f(base):\n    class Sub(base):\n        pass\nmatch Atom(1, 2) in input(): pass",
         "data Atom(value):\n    def __new__(cls, *args) = makedata(cls, *args)\nmatch Atom(1, 2) in input(): pass",
         "data Atom(value)\nsetattr(Atom, 'other', 1)\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value)\nSub = type('Sub', (Atom,), {'other': 1})\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value)\nSub = type(input(), (Atom,), {'other': 1})\nmatch Atom(1, other=1) in input(): pass",
         # (what might not be the data type)
         "data Atom(value)\ndef f(x, Atom) = x matches Atom(1, 2)",
         "data Atom(value)\nf = Atom => (x => x matches Atom(1, 2))",
+        "data Atom(value)\nf = def (Atom: type) => (x => x matches Atom(1, 2))",
+        "data Atom(value)\nf = match def ([Atom, b]) => (x => x matches Atom(1, 2))",
         "@ident\ndata Atom(value)\nmatch Atom(1, 2) in input(): pass",
         "if input():\n    data Atom(value)\nelse:\n    data Atom(a, b)\nmatch Atom(1, 2) in input(): pass",
         "from q import Atom\nmatch Atom(1, 2) in input(): pass",
