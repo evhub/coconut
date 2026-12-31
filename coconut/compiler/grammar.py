@@ -728,7 +728,7 @@ def make_lazy_list(loc, tokens, show_code, eager_names=False, unpack=False):
             items = func_var + "() for " + func_var + " in " + funcs_expr
         if has_temp_var:
             items = "(lambda " + func_var + "s: (" + items + "))(" + funcs + ")"
-        return "_coconut_reiterable(" + items + ")"
+        return "_coconut_lazy_list(" + items + ")"
 
 
 def make_lazy_comp(loc, comp, show_code):
@@ -746,7 +746,7 @@ def make_lazy_comp(loc, comp, show_code):
     first_for = next(loc for kwd, _, loc in own_clauses if kwd == "for")
     # (the generator expression has its own parentheses since otherwise Pyright, which doesn't support native unpacking in
     #  comprehensions, can't tell that it's a generator expression at all when elem is unpacked on --target 3.15)
-    return "_coconut_reiterable(({elem}for {func_var} in ({iterable_lambda},) {target} {func_var}(){rest}))".format(
+    return "_coconut_lazy_list(({elem}for {func_var} in ({iterable_lambda},) {target} {func_var}(){rest}))".format(
         func_var=func_var,
         elem=comp[:first_for],
         target=comp[first_for:start],

@@ -6823,6 +6823,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert "_coconut_stage_0 = (starmap)(lambda x, y: (list)((map)(f, y)), (map)(g, xs))" in parse(
         "while a:\n    xs = xs |> map$(g) |> starmap$((x, y) => y |> map$(f) |> list) |> list", "block"
     )
+    # (and in the start of a block, what shows its calls to type checkers in the lambda has to run the original ones)
+    in_lambda = split_block(f"for y in g((| ({loop_expr}) |)):")
+    assert in_lambda.startswith("while a:\nfor y in g(") and in_lambda.count(" if TYPE_CHECKING else ") == 1, in_lambda
+    assert in_lambda.split(" if TYPE_CHECKING else ")[1].startswith(orig_expr), in_lambda
     setup(line_numbers=False, target="3.5")
     assert "        xs = (list)(_coconut_stage_3)  # type: T" in parse("while a:\n    " + loop_pipe.replace("xs =", "xs: T ="), "block").splitlines()
     setup(line_numbers=False, target="3.8")
@@ -10539,17 +10543,19 @@ def f[T](x):
     ):
         for comp_format in ("[{} for x in xs]", "({} for (x, z) in xs if x)", "(| {} for x in xs |)", "[*{} for x in xs]", "{{x: {} for x in xs}}"):
             lazy_list_marker = "_lazy_list_"
+            # (what's unpacked is only iterated over once)
+            compiled_lazy_list = parse(f"list({lazy_list})", "lenient")[len("list("):-1] if "*" in comp_format else parse(lazy_list, "lenient")
             assert (
                 parse(comp_format.format(lazy_list), "lenient")
-                == parse(comp_format.format(lazy_list_marker), "lenient").replace(lazy_list_marker, parse(lazy_list, "lenient"))
+                == parse(comp_format.format(lazy_list_marker), "lenient").replace(lazy_list_marker, compiled_lazy_list)
             ), (comp_format, lazy_list)
     for lazy_code in ("for x in xs:\n    f((| x |))", "x => (| x |)", "[x for x in (| x |)]", "[1 for y in ys if (| x |) for x in xs]"):
         assert "_coconut.next(" not in parse(lazy_code, "block"), lazy_code
     assert parse("[(| x, y |) for x in xs]", "lenient") == (
-        "[_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in (lambda: x, lambda: y)) for x in (x,)) for x in xs]"
+        "[_coconut.next(_coconut_lazy_list(_coconut_func() for _coconut_func in (lambda: x, lambda: y)) for x in (x,)) for x in xs]"
     )
     assert parse("[(| x, *y, *f(x) |) for x in xs]", "lenient") == (
-        "[_coconut.next(_coconut_reiterable(_coconut_lazy_item for _coconut_func in (lambda: (x,), lambda: y, lambda: f(x))"
+        "[_coconut.next(_coconut_lazy_list(_coconut_lazy_item for _coconut_func in (lambda: (x,), lambda: y, lambda: f(x))"
         + " for _coconut_lazy_item in _coconut_func()) for x in (x,)) for x in xs]"
     )
     # (None-aware operators' temporary variables can't be assigned in what a comprehension iterates over, and what they're in isn't
@@ -10561,17 +10567,17 @@ def f[T](x):
         "((((X := f()), None if X is None else X.x)[1]) if TYPE_CHECKING else None if (X := f()) is None else X.x)"
     ).replace("X", "__coconut_none_coalesce_0__")
     assert parse("(| f()?.x, *y |)", "lenient") == (
-        "_coconut_reiterable((lambda _coconut_funcs: (_coconut_lazy_item for _coconut_func in _coconut_funcs for _coconut_lazy_item in _coconut_func()))"
+        "_coconut_lazy_list((lambda _coconut_funcs: (_coconut_lazy_item for _coconut_func in _coconut_funcs for _coconut_lazy_item in _coconut_func()))"
         + "((lambda: (" + shown_attr + ",), lambda: y)))"
     )
     assert parse("[1] :: (f()?.x,)", "lenient") == (
-        "_coconut_flatten(_coconut_reiterable((lambda _coconut_funcs: (_coconut_func() for _coconut_func in _coconut_funcs))"
+        "_coconut_chain(_coconut_lazy_list((lambda _coconut_funcs: (_coconut_func() for _coconut_func in _coconut_funcs))"
         + "((lambda: [1,], lambda: (" + shown_attr + ",)))))"
     )
     setup(line_numbers=False)
     # (once for all the comprehensions around them)
     assert parse("[[(| x, y, (| x, z |) |) for x in xs] for y in ys]", "lenient") == (
-        "[[_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in (lambda: x, lambda: y, lambda: _coconut_reiterable("
+        "[[_coconut.next(_coconut_lazy_list(_coconut_func() for _coconut_func in (lambda: x, lambda: y, lambda: _coconut_lazy_list("
         + "_coconut_func() for _coconut_func in (lambda: x, lambda: z)))) for x, y in ((x, y),)) for x in xs] for y in ys]"
     )
 
@@ -12483,7 +12489,7 @@ def test_reused_iterators() -> bool:
                 with collect_warnings(strict_errors=True) as collected_fixed:
                     parse("xs = ys = [1]\nf = print\n" + fixed + "\n", "file")
                 assert not collected_fixed, (fixed, collected_fixed)
-    assert_raises(=> next(reversed(range(5))), TypeError)  # NOQA  # type: ignore
+    assert_raises(=> next(reversed(range(5))), TypeError)  # type: ignore  # NOQA
     # what to use for groups of items
     for code, hint in (
         ("f(zip(items, items))", "(use 'groupsof(2, items)' for that, 'iter(map(...))' to also leave out a last group that's shorter, or 'list("),
@@ -14428,6 +14434,45 @@ def test_eager_generator_expressions() -> bool:
     return True
 
 
+def test_eager_lazy_lists() -> bool:
+    """Test that lazy lists and :: chains only compile to plain iterators where they're only iterated over once."""
+    setup(target="3.13", line_numbers=False)
+    def compiled(line) = parse("def h(f, xs, ys, y):\n    a = " + line + "\n", "block").split("    a = ", 1)[1].rstrip()
+    from_iterable = "_coconut.itertools.chain.from_iterable(_coconut_func() for _coconut_func in ({}))".format
+    chain = from_iterable("_coconut_eager_thunk(lambda: xs), _coconut_eager_thunk(lambda: ys)")
+    lazy = "(_coconut_func() for _coconut_func in (lambda: 1, lambda: f(y)))"
+    for line, out in (
+        ("list(xs :: ys)", f"list({chain})"),
+        ("xs :: ys |> list", f"(list)({chain})"),
+        ("','.join(xs :: ys)", f"','.join({chain})"),
+        ("sum(xs :: ys, 1)", f"sum({chain}, 1)"),
+        ("max(xs :: ys, key=f)", f"max({chain}, key=f)"),
+        ("tuple((| 1, f(y) |))", f"tuple({lazy})"),
+        ("[x for x in (xs :: ys) if x]", f"[x for x in ({chain}) if x]"),
+        ("[x + z for x in xs :: ys for z in ys]", f"[x + z for x in {chain} for z in ys]"),
+        ("[x for x in (| 1, f(y) |)]", f"[x for x in {lazy}]"),
+        ("xs :: ys |> map$(x => x + 1) |> list", f"[x + 1 for x in {chain}]"),
+        ("xs :: ys |> map$(f) |> list", f"(list)((map)(f, {chain}))"),
+        # (each part is still only evaluated once it's needed)
+        ("list((| y |) :: f(xs))", "list(" + from_iterable("lambda: (y,), lambda: f(xs)") + ")"),
+        ("list((| f(1), y |) :: f(xs))", "list(" + from_iterable("lambda: (_coconut_func() for _coconut_func in (lambda: f(1), lambda: y)), lambda: f(xs)") + ")"),
+        ("list((| next(xs) |) :: ys)", "list(" + from_iterable("lambda: (_coconut_func() for _coconut_func in (lambda: next(xs),)), _coconut_eager_thunk(lambda: ys)") + ")"),
+        ("list([y] :: map(x => x + 1, xs))", "list(" + from_iterable("lambda: [y,], lambda: _coconut.map(lambda x: x + 1, xs)") + ")"),
+    ):
+        assert compiled(line) == out, (line, compiled(line), out)
+    for line in (
+        "xs :: ys", "f(xs :: ys)", "xs.list(xs :: ys)", "f(list)(xs :: ys)", "max(xs :: ys, ys)", "[x for x in (xs :: ys, y)]", "[x for x in (xs :: ys)$[1:]]",
+        "[x for x in xs if x in (xs :: ys)]", "[x for x in (xs :: ys if y else ys)]", "(list => list(xs :: ys))", "iter(xs :: ys)", "reversed(xs :: ys)",
+        "[x for x in f(xs :: ys)]",
+    ):
+        assert "_coconut_chain(_coconut_lazy_list(" in compiled(line) and "from_iterable" not in compiled(line), (line, compiled(line))
+    for before, loop in (("for x in ", ": pass"), ("for x, *y in (", "): pass")):
+        assert parse(before + "xs :: ys" + loop, "block").startswith(before + from_iterable("_coconut_eager_thunk(lambda: xs), _coconut_eager_thunk(lambda: ys)")), before
+    assert "from_iterable" not in parse("async def f(xs):\n    async for x in xs :: xs:\n        pass", "block")
+    setup()
+    return True
+
+
 def test_direct_calls() -> bool:
     """Test that calling a partial, section, or composition where it's written doesn't make one."""
     setup(target="3.13", line_numbers=False)
@@ -14627,7 +14672,7 @@ z = 1  #6
     for y in z
 ]
 """,
-            """x = [_coconut_flatten(_coconut.next(_coconut_reiterable(_coconut_func() for _coconut_func in  #1
+            """x = [_coconut_chain(_coconut.next(_coconut_lazy_list(_coconut_func() for _coconut_func in  #1
     (lambda: [y,], lambda:  #2
     [f(y),],  #3
     lambda: [  #4
@@ -17659,6 +17704,7 @@ def test_extras() -> bool:
         assert test_match_explanations() is True
         assert test_eager_calls() is True
         assert test_eager_generator_expressions() is True
+        assert test_eager_lazy_lists() is True
         assert test_direct_calls() is True
         assert test_expression_lines() is True
         assert test_line_numbers() is True

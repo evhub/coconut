@@ -359,7 +359,7 @@ class reiterable(_coconut_has_iter[_Tco]):
         ...
 # (for the iterators in compiled lazy lists and :: chains, which are only checked once here, since what's in them is checked
 #  again for every overload of what they're passed to, which takes exponentially long when they're nested)
-def _coconut_reiterable(iterable: _t.Iterable[_T]) -> reiterable[_T]: ...
+def _coconut_lazy_list(items: _t.Iterable[_T]) -> reiterable[_T]: ...
 
 
 # map.using_processes is process_map and map.using_threads is thread_map
@@ -1150,8 +1150,9 @@ class flatten(_coconut_has_iter[_Tco]):
         """Find the index of elem in the flattened iterable."""
         ...
     def __fmap__(self, func: _t.Callable[[_Tco], _U]) -> _t.Union[flatten[_U], map[_U]]: ...  # type: ignore[override]
-# (see _coconut_reiterable)
+# (see _coconut_lazy_list)
 def _coconut_flatten(iterable: _t.Iterable[_t.Iterable[_T]]) -> flatten[_T]: ...
+def _coconut_chain(iterables: _t.Iterable[_t.Iterable[_T]]) -> flatten[_T]: ...
 
 
 class cartesian_product(_t.Iterable[_Tco]):

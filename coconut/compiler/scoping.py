@@ -925,7 +925,7 @@ class LazyListCapturer(Renamer):
 
     def __init__(self, comp):
         super(LazyListCapturer, self).__init__(comp, None)
-        # (its CodeWalker, the index of its _coconut_reiterable, its scope, how many uses of names came before those in it, how
+        # (its CodeWalker, the index of its _coconut_lazy_list, its scope, how many uses of names came before those in it, how
         #  many came before the end of it) for each lazy list, where those in others come before them
         self.lazy_lists = []
 
@@ -1425,7 +1425,7 @@ class CodeWalker(object):
             elif tok.text in open_brackets and tok.close is not None:
                 uses_start = len(self.renamer.uses)
                 self.brackets(i, scope, in_annotation)
-                if i > 0 and toks[i - 1].text == "_coconut_reiterable":
+                if i > 0 and toks[i - 1].text == "_coconut_lazy_list":
                     self.renamer.add_lazy_list(self, i - 1, scope, uses_start)
             elif tok.kind in (STR, RAW_STR):
                 self.string(i, scope, in_annotation)

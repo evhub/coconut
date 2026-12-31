@@ -10295,7 +10295,7 @@ if TYPE_CHECKING:
                     if matches_section:
                         func = matches_section.group(1)
                     self.check_pipe_into_call(loc, func)
-                    if func.startswith("_coconut_flatten("):
+                    if func.startswith("_coconut_chain("):
                         self.warn_pipe_into_chain(original, loc)
                     # (a partial with a ?, as in x |> f$(?, y), which would evaluate y before x)
                     if isinstance(func, PlaceholderPartialResult) and not stars and self.can_swap_evaluation(original, subexpr, func.values_after):
@@ -11435,7 +11435,7 @@ for {item} in {delegator}:
             # this is necessary to prevent a segfault caused by self-reference
             return (
                 ichain_var + " = " + name + "\n"
-                + name + " = _coconut_flatten(" + make_lazy_list(loc, [ichain_var, "(" + item + ")"], self.with_f_str_exprs) + ")"
+                + name + " = _coconut_chain(" + make_lazy_list(loc, [ichain_var, "(" + item + ")"], self.with_f_str_exprs) + ")"
             )
         elif op == "@=" and self.target_info < (3, 5):
             setup, target = self.split_augassign_target(loc, name)
@@ -15719,7 +15719,7 @@ if TYPE_CHECKING:
     def capture_in_lazy_lists(self, elems, comp):
         """Make the lazy lists in the comprehension with the given (compiled) elements and clauses capture its variables (see
         LazyListCapturer), returning (the elements, the clauses)."""
-        if "_coconut_reiterable" not in self.with_f_str_exprs(" ".join(elems) + " " + comp):
+        if "_coconut_lazy_list" not in self.with_f_str_exprs(" ".join(elems) + " " + comp):
             return elems, comp
         return LazyListCapturer(self).capture(elems, comp)
 
@@ -17788,7 +17788,7 @@ if TYPE_CHECKING:
         if len(tokens) == 1:
             return tokens[0]
         else:
-            return "_coconut_flatten(" + make_lazy_list(loc, tokens, self.with_f_str_exprs, eager_names=True) + ")"
+            return "_coconut_chain(" + make_lazy_list(loc, tokens, self.with_f_str_exprs, eager_names=True) + ")"
 
     starts_with_namedexpr_regex = lazy_compile_regex(r"\w+\s*:=")
 
