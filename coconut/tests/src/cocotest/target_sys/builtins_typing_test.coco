@@ -235,6 +235,11 @@ class BySize:
 
 def smallest[T <: (<)](xs: T[]) -> T = min(xs)
 def largest[T <: (>)](xs: T[]) -> T = max(xs)
+# (indexes of tuples whose items' types are type variables)
+def pass_second[A, B](pair: (A; B), use: ((A; B) -> B) -> B) -> B = use(.[1])
+def firsts_of[A, B, C](xs: List[(A; B; C)]) -> List[A] = xs |> map$(.[0]) |> list
+def lasts_of[A, B, C](xs: List[(A; B; C)]) -> List[C] = xs |> map$(.[-1]) |> list
+def sorted_by_second[A](xs: List[(A; int)]) -> List[(A; int)] = sorted(xs, key=.[1])
 def largest_by_lt[T <: (<)](xs: T[]) -> T = xs |> sorted$(reverse=True) |> .[0]
 def sort_on[T, K <: (<)](xs: T$[], func: T -> K) -> List[T] = sorted(xs, key=func)
 def clamped[T <: (<=) &: (>=)](x: T, lo: T, hi: T) -> T = lo if x <= lo else hi if x >= hi else x
@@ -2476,6 +2481,8 @@ def syntax_typing_test() -> bool:
     assert (.[0])([1, 2]) == 1 and (.["a"])({"a": 1.5}) == 1.5 and (.[1:])([1, 2]) == [2]
     assert [[1], [2]] |> map$(.[0]) |> list == [1, 2] and (.[1])((1, "a")) == "a"
     assert (.[-1])((1, "a", 2.5)) == 2.5 and enumerate(["a"]) |> map$(.[1]) |> list == ["a"]
+    assert pass_second((1, "a"), (f) => f((1, "b"))) == "b" and sorted_by_second([("a", 2), ("b", 1)]) == [("b", 1), ("a", 2)]
+    assert firsts_of([(1, "a", None)]) == [1] and lasts_of([(1, "a", 2.5)]) == [2.5]
     assert {"a": 1}.items() |> map$(.[0]) |> list == ["a"] and sorted([(1, "b"), (2, "a")], key=.[1]) == [(2, "a"), (1, "b")]
     # (and ones with an attribute, multiple indices, or iterator indexing are seen as the equivalent lambdas)
     nested = [[[1, 2]], [[3]]]
