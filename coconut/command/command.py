@@ -2043,6 +2043,8 @@ class Command(object):
         # maps each compiled file to its diagnostics the last time that they were shown, if it had any (see show_pyright_diagnostics),
         #  and, if the PyrightCache was used, to the key for them (see check_dependents)
         self.pyright_msgs = {}
+        # the compiled files that had errors the last time that their diagnostics were shown
+        self.paths_with_pyright_errs = set()
         self.pyright_keys = {}
 
     def run_type_checking(self, paths=(), code=None, project_paths=None):
@@ -2216,7 +2218,8 @@ class Command(object):
 
     def show_pyright_diagnostics(self, paths, diagnostics, only_new=False):
         """Show Pyright's diagnostics for the given compiled files. If only_new, leaves out any that the same file already had the last
-        time that this was called for it. Returns (the number of errors, the number of errors that were shown)."""
+        time that this was called for it, and otherwise, says so if the errors that a file had then are gone. Returns (the number of
+        errors, the number of errors that were shown)."""
         from coconut.typecheck_messages import CopiedErrors, drop_covered_overload_errors, unused_ignore_comment_regex
         diagnostics = drop_covered_overload_errors(diagnostics)
         compiled_lines_cache = {}
@@ -2227,8 +2230,13 @@ class Command(object):
         ]
         shown_unused_ignore_reports = self.filter_unused_ignore_reports(unused_ignore_reports, compiled_lines_cache)
         old_msgs = set()
+        paths_with_old_errs = {}
         for path in paths:
-            old_msgs |= self.pyright_msgs.pop(os.path.normcase(os.path.abspath(path)), set())
+            norm_path = os.path.normcase(os.path.abspath(path))
+            old_msgs |= self.pyright_msgs.pop(norm_path, set())
+            if norm_path in self.paths_with_pyright_errs:
+                self.paths_with_pyright_errs.remove(norm_path)
+                paths_with_old_errs[norm_path] = path
         # (Pyright reports an error in code that the compiled code has twice, such as the body of a statement
         #  lambda passed to a call (see stmt_lambdef_handle), twice, at the same Coconut line, so identical
         #  messages are only shown once)
@@ -2253,8 +2261,11 @@ class Command(object):
                 continue
             # (without the line of source code at the end, which is different if the source has been changed since it last compiled)
             msg_without_source = msg.rsplit("\n    ", 1)[0]
-            self.pyright_msgs.setdefault(os.path.normcase(os.path.normpath(compiled_path)), set()).add(msg_without_source)
-            num_errors += is_error
+            norm_path = os.path.normcase(os.path.normpath(compiled_path))
+            self.pyright_msgs.setdefault(norm_path, set()).add(msg_without_source)
+            if is_error:
+                num_errors += 1
+                self.paths_with_pyright_errs.add(norm_path)
             if only_new and msg_without_source in old_msgs:
                 continue
             if is_error:
@@ -2263,6 +2274,11 @@ class Command(object):
                 num_shown_errors += 1
             else:
                 logger.print(msg)
+        # (check_dependents says how many errors there are itself)
+        if not only_new:
+            for norm_path, path in sorted(paths_with_old_errs.items()):
+                if norm_path not in self.paths_with_pyright_errs:
+                    logger.show_tabulated("Checked", showpath(path), "(no errors).")
         return num_errors, num_shown_errors
 
     def get_pyright_diagnostics(self, paths, project_paths=None):

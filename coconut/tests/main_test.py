@@ -7943,6 +7943,15 @@ print('{"generalDiagnostics": ["no threads"]}')
                         write(src_dir, "watch_test_pkg/middle.coco", "def g(x: int) = b''\nh = 1\n")
                         output = get_output(1)
                         assert output == ([], ["2 other files (3 errors, none new)."]), (output, watch.read_log())
+                        # when all of a saved file's errors are gone, that's shown, once
+                        write(src_dir, "watch_test_pkg/unrelated.coco", "z: str = ''\n")
+                        errors, checked = get_output(1)
+                        assert errors == [] and len(checked) == 1 and checked[0].endswith("unrelated.py (no errors)."), (checked, watch.read_log())
+                        write(src_dir, "watch_test_pkg/unrelated.coco", "z: str = 'a'\n")
+                        watch.wait_for("a saved file to compile", lambda: "Compiled to" in watch.read_log()[seen[0]:])
+                        write(src_dir, "watch_test_pkg/unrelated.coco", "z: str = 1\n")
+                        watch.wait_for("a saved file's errors", lambda: "unrelated.coco:1: error:" in watch.read_log()[seen[0]:])
+                        assert "Checked" not in watch.read_log()[seen[0]:], watch.read_log()
 
                         watch.stop(retcode=1)
             finally:
