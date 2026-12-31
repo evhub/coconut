@@ -12749,6 +12749,8 @@ def test_reused_iterators() -> bool:
         "items = reiterable(enumerate(xs))\nfor x in items:\n    if x: break\nf(*items)",
         "items = map(f, iter(xs))\nnext(items)\nf(*items)",
         "items = map(f, iter(xs, stop_exception=ys))\nnext(items)\nf(*items)",
+        "items = map(f, xs |> iter)\nnext(items)\nf(*items)",
+        "items = map(f, xs |> iter$(stop_exception=ys))\nnext(items)\nf(*items)",
         "items = zip((x for x in xs), iter(ys))\nnext(items)\nf(*items)",
         "items = py_enumerate(xs)\nnext(items)\nf(*items)",
         "items = enumerate(xs) |> list\nfor x in items:\n    if x: break\nf(*items)",

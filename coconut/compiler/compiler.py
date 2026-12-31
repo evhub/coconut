@@ -24664,7 +24664,7 @@ else:
     leaves_block_regex = lazy_compile_regex(r"(return|raise|break|continue)\b")
     leaves_one_line_block_regex = lazy_compile_regex(r":\s*(return|raise|break|continue)\b")
     break_regex = lazy_compile_regex(r"(?:^|[:;]\s*)break\b")
-    iterator_arg_regex = lazy_compile_regex(r"\s*(?:(?:iter|(?:[\w.]+\.)?open)\s*\(.*\)|\(.*\bfor\b.*\)|(?:sys\.)?stdin)\s*\Z", re.S)
+    iterator_arg_regex = lazy_compile_regex(r"\s*(?:(?:iter|(?:[\w.]+\.)?open)\s*\(.*\)|\(.*\bfor\b.*\)|(?:sys\.)?stdin|.*\|>\s*iter(?:\$\((?:(?!\|>).)*\))?)\s*\Z", re.S)
     # what comes before a name that a with statement opens a file as
     opened_as_regex = lazy_compile_regex(r"\bwith\b[^\n]*\bopen\s*\([^\n]*\)\s*as\s+\Z")
     # which of the arguments of these functions they iterate over, as (the index of the first one, that of the last one plus one),
