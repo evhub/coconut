@@ -82,6 +82,7 @@ from coconut.constants import (
     closeindent,
     strwrapper,
     pipe_into_call_builtin_min_args,
+    pipe_into_call_str_methods,
     errwrapper,
     lnwrapper,
     unwrapper,
@@ -4260,7 +4261,23 @@ class Compiler(Grammar, CompilerSettings):
         if not keep_state or self.interpreter_names is not None:
             found_calls = defaultdict(int)
             for name, call, loc, composed in self.pipe_into_calls:
-                if not self.is_shadowed_builtin(name):
+                if strwrapper in name:
+                    # (likewise for a method of a string literal)
+                    call_loc = loc - 1
+                    for _ in range(found_calls[name, loc] + 1):
+                        call_loc = original.find(call, call_loc + 1)
+                        if call_loc < 0:
+                            break
+                    found_calls[name, loc] += 1
+                    self.warn_pipe_into_call(
+                        original,
+                        call_loc if call_loc >= 0 else loc,
+                        self.reformat(name, ignore_errors=True),
+                        self.reformat(call, ignore_errors=True),
+                        composed,
+                        endpoint=call_loc + len(call) if call_loc >= 0 else False,
+                    )
+                elif not self.is_shadowed_builtin(name):
                     # (the pipes in a pipeline, and the functions in a composition, are checked in order,
                     #  so this is the found_calls[name, loc]-th one)
                     call_loc, call_endpoint, call_source = self.find_pipe_into_call(original, loc, name, found_calls[name, loc])
@@ -9774,11 +9791,19 @@ if TYPE_CHECKING:
             keeps_meaning=True,
         )
 
+    # (strings are placeholders while parsing)
+    str_method_call_regex = lazy_compile_regex(r"([bBfFrRuU]{0,2}" + strwrapper + r"\d+" + unwrapper + r"\.(\w+))\(\)\Z")
+
     def check_pipe_into_call(self, loc, func, composed=False):
         """Note a pipe into a call of a built-in with too few arguments, like xs |> map(f) (where xs |> map$(f) is meant),
-        which calls what the built-in returns rather than the built-in, to warn about once the whole file has been parsed
-        (unless the built-in's name is assigned or imported somewhere in it); likewise for compositions of such calls,
-        like map(f) ..> list, if composed."""
+        or of a method of a string literal without its argument, like xs |> ", ".join(), which calls what the built-in returns
+        rather than the built-in, to warn about once the whole file has been parsed (unless the built-in's name is assigned or
+        imported somewhere in it); likewise for compositions of such calls, like map(f) ..> list, if composed."""
+        str_method_match = self.str_method_call_regex.match(func)
+        if str_method_match:
+            if str_method_match.group(2) in pipe_into_call_str_methods:
+                self.pipe_into_calls.append((str_method_match.group(1), func, loc, composed))
+            return
         name = func.split("(", 1)[0]
         min_args = pipe_into_call_builtin_min_args.get(name)
         if min_args is None or not func.endswith(")"):
@@ -9895,23 +9920,23 @@ if TYPE_CHECKING:
         return None, None, None
 
     def warn_pipe_into_call(self, original, loc, name, call, composed=False, endpoint=False):
-        """Warn about a pipe into a call of a built-in with too few arguments, like xs |> map(f),
+        """Warn about a pipe into a call of a built-in or string method with too few arguments, like xs |> map(f),
         or, if composed, a composition of one, like map(f) ..> list."""
+        # (the name can be a method of a string literal, which can have anything in it)
+        args = call[len(name):].split("(", 1)[1][:-1]
         # (fixed by replacing the call as it's written, or, if it spans several lines, by adding the '$')
-        if not call.split("(", 1)[1][:-1].strip():
-            suggestion = (call, name)
-        elif "\n" in call:
-            suggestion = (name + "(", name + "$(")
-        else:
-            suggestion = (call, name + "$" + call[len(name):])
-        # (on one line, for calls that span several)
-        # (a function rather than r"\1\2" as the replacement, since Python 2 can't fill in a group that didn't match)
-        call = re.sub(r"([(\[{]) | ([)\]}])", lambda match: match.group(1) or match.group(2), re.sub(r"\s*\n\s*", " ", call))
-        args = call.split("(", 1)[1][:-1]
         if not args.strip():
+            # (a call of a method of a string literal that isn't found isn't as it's written)
+            suggestion = (call, name) if endpoint is not False or plain_name_regex.match(name) else None
+            name = name.replace("\n", "\\n")
+            call = name + "()"
             fix = "leave off the parentheses ('" + name + "')"
         else:
-            fix = "use partial application ('" + name + "$(" + args + ")')"
+            suggestion = (name + "(", name + "$(") if "\n" in call else (call, name + "$" + call[len(name):])
+            # (on one line, for calls that span several)
+            # (a function rather than r"\1\2" as the replacement, since Python 2 can't fill in a group that didn't match)
+            call = re.sub(r"([(\[{]) | ([)\]}])", lambda match: match.group(1) or match.group(2), re.sub(r"\s*\n\s*", " ", call))
+            fix = "use partial application ('" + name + "$(" + call.split("(", 1)[1][:-1] + ")')"
         if composed:
             msg = "composing '{call}' composes what '{call}' returns, not '{name}' itself, which raises a TypeError; to compose '{name}', {fix}"
         else:

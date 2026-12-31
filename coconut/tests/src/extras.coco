@@ -11053,7 +11053,25 @@ def f[T](x):
         "x = 1\nprint() <| x",
     ):
         assert len(pipe_into_call_warnings(piping)) == 1, piping
+    # (and methods of string literals without the argument that they need)
+    assert pipe_into_call_warnings("xs = ['a']\ns = xs |> ', '.join()") == [
+        "piping into '', '.join()' calls what '', '.join()' returns with what's piped in, not '', '.join' itself, which raises a TypeError; to pipe into '', '.join', leave off the parentheses ('', '.join') (add '# NOQA' to suppress)",
+    ]
+    with collect_warnings() as collected:
+        parse("xs = ['a']\ns = xs |> map$(str) |> '('.join() |> '('.join()\nf = str ..> 'x'.join()\nt = ', '.join() <| xs\nb = xs |> b'(,'.join() |> print")
+    assert [(warn.suggestion, str(warn).split("\n")[-1].count(" ")) for warn in collected] == [
+        (("'('.join()", "'('.join"), 25),
+        (("'('.join()", "'('.join"), 39),
+        (("'x'.join()", "'x'.join"), 14),
+        (("', '.join()", "', '.join"), 6),
+        (("b'(,'.join()", "b'(,'.join"), 12),
+    ], [(warn.suggestion, str(warn)) for warn in collected]
     for not_piping in (
+        "xs = ['a']\ns = xs |> ', '.join",
+        "xs = ['a']\ns = xs |> ', '.join(xs).join",
+        "xs = ['a']\ns = xs |> ', '.join()  # NOQA",
+        "s = ', '.upper() |> str",
+        "s = '{}'.format() |> str",
         "xs = [1]\nys = xs |> map$(str)",
         "xs = [1]\nys = xs |> list",
         "xs = [1]\nys = xs |> zip(xs)",
@@ -11097,6 +11115,7 @@ def f[T](x):
     for not_composing in (
         "f = map$(str) ..> list",
         "f = list .. map$(str)",
+        "f = ''.join .. map$(str)",
         "f = list ..> map(str, [1]) |> len",
         "map = lambda f: f\nf = map(str) ..> list",
         "f = map(str) ..> list  # NOQA",
