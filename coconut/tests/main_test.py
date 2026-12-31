@@ -4656,6 +4656,79 @@ async def main() -> None:
     bad11: int = af(1)  # ERR
 '''
 
+composition_snip = '''
+import typing
+def show(x: int) -> str = str(x)
+def inc(x: int) -> int = x + 1
+def shout(x: str) -> str = x + "!"
+def find(x: int) -> int? = x or None
+def pair(x: int) -> (int; str) = (x, str(x))
+def add_len(x: int, y: str) -> int = x + len(y)
+def words(x: str) -> str[] = x.split()
+def join(xs: list[str]) -> str = " ".join(xs)
+class Num:
+    def __init__(self, x: int):
+        self.x = x
+    def plus(self, y: int) -> int = self.x + y
+class FromAny(typing.Any):
+    def __init__(self, x: int, y: int): ...
+
+# functions that don't go together
+f1 = show ..> inc  # ERR
+f2 = inc <.. show  # ERR
+f3 = show .. show  # ERR
+f4 = inc ..> show ..> inc  # ERR
+f5 = inc .. show .. inc  # ERR
+f6 = inc ..> inc ..> inc ..> shout ..> shout  # ERR
+f7 = inc ..> inc ..> show ..> show ..> shout ..> shout ..> shout ..> shout  # ERR
+f8 = (..>)(show, inc)  # ERR
+f9 = (<..)(inc, show)  # ERR
+f10 = show ..?> inc  # ERR
+f11 = Num ..> shout  # ERR
+f12 = show ..> Num  # ERR
+f13 = Num(1).plus ..> shout  # ERR
+f14 = show ..> (x => x + 1)  # ERR
+f15 = show ..> .no_such_method()  # ERR
+f16 = words ..> inc  # ERR
+f17 = words ..> len ..> shout  # ERR
+f18 = words ..> " ".join ..> inc  # ERR
+f19 = inc ..> shout ..*> add_len  # ERR
+f20 = [1, 2] |> map$(show ..> inc) |> list  # ERR
+f21 = ["a"] |> sorted$(key=(shout ..> inc))  # ERR
+f22 = ["a"] |> filter$(shout ..> inc) |> list  # ERR
+f23 = (
+    inc  # MYPY
+    ..> show
+    ..> words
+    ..> inc  # PYRIGHT
+)
+f24 = max ..> show ..> inc  # ERR
+f25 = 5 ..> inc  # ERR
+
+# functions that do
+g1: int -> str = inc ..> inc ..> show ..> shout
+g2: int -> str = show ..> words ..> map$(shout) ..> list ..> join
+g3: str -> str = words ..> max$(key=len) ..> shout
+g4: str -> str = words ..> sorted$(key=.lower()) ..> .[0] ..> shout
+g5: int -> int? = find ..?> inc
+g6: int -> int = pair ..*> add_len
+g7: str -> int = int ..> abs ..> inc
+g8: int -> int = Num ..> .plus(1) ..> inc
+g9: str -> dict[str, int] = words ..> zip$(?, [1, 2]) ..> dict
+g10: str -> int = words ..> lift(zip)(ident, map$(len)) ..> dict ..> .values() ..> sum
+g11 = [inc, inc] |> reduce$((..), ?, inc)
+g12: int -> str = inc ..> inc ..> inc ..> inc ..> inc ..> inc ..> inc ..> show
+g13 = max ..> inc
+g13(1, 2)
+g14 = min ..> str ..> shout
+g14([1, 2])
+g15: int -> typing.Any = pair ..> (.[1]) ..> words ..*> print ..> print
+g16: int -> int? = inc ..> find ..?> inc ..> ident
+g17: int -> FromAny = FromAny$(?, 1)  # (a class that inherits from an unknown one could be anything)
+g18: int -> str = FromAny$(?, 1) ..> str ..> shout
+g12("a")  # ERR
+'''
+
 data_ops_snip = '''
 data vector(*pts):
     """Immutable n-vector."""
@@ -8542,6 +8615,11 @@ from .missing import *
                         assert error_lines == expected_error_lines, (target_args, checker_args, error_lines, expected_error_lines, output)
             finally:
                 shutil.rmtree(data_snip_dir)
+
+        def test_composition_type_check(self):
+            # (every function in a composition has to take what the one before it returns, as far as type checkers can tell for
+            #  generic and overloaded functions, though MyPy only says which line the composition starts on)
+            self.check_data_snip_errors(composition_snip)
 
         def test_data_ops_type_check(self):
             # (data types replace tuple's +, *, and reversed *, so their own can take and return anything, though MyPy
