@@ -14955,10 +14955,22 @@ def test_typecheck_messages() -> bool:
         ('"_coconut_updater" and "_coconut_frozendict[str, int]" and "__coconut__._coconut_map[int]"', '"update section" and "frozendict[str, int]" and "map[int]"'),
         ('Argument 1 to "_coconut_base_compose" has incompatible type', "Argument 1 to function composition has incompatible type"),
         ('No overloads for "_coconut_base_compose" match the provided arguments', "No overloads for function composition match the provided arguments"),
+        (
+            'Incompatible types in capture pattern (pattern captures type "list[int]", variable has type "Iterator[int]")  [assignment]',
+            'Incompatible types in capture pattern (pattern captures type "list[int]", variable has type "Iterator[int]")  [assignment]',
+        ),
         ('No overloads for "_coconut_caught" match the provided arguments', 'No overloads for "except" match the provided arguments'),
         (
             'Class "tuple[Any | None, Any | None, fallback=_coconut_patterns.Expected[Any, Any]]" has no attribute "value"  [misc]',
             'Class "tuple[Any | None, Any | None, fallback=Expected[Any, Any]]" has no attribute "value"  [misc]',
+        ),
+        (
+            'No overload variant of "__call__" of "_coconut_collectby_func" matches argument types "str", "list[int]"  [call-overload]',
+            'No overload variant of "__call__" of "collectby" matches argument types "str", "list[int]"  [call-overload]',
+        ),
+        (
+            'Argument of type "int" cannot be assigned to parameter "index" of type "slice" in function "_coconut_iter_getitem"',
+            'Argument of type "int" cannot be assigned to parameter "index" of type "slice" in function "$[]"',
         ),
         ('Type "(_coconut_match_arg_0: Any, x: int, /) -> Any"', 'Type "(arg0: Any, x: int, /) -> Any"'),
         ('parameter "_func" of type "_coconut_right_section[Any] | _coconut_left_section[Any]"', 'parameter "_func" of type "operator section"'),

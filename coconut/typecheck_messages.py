@@ -56,6 +56,17 @@ op_func_symbols = {
     "bool_or": "or",
 }
 
+# the built-ins that Coconut's stubs give classes of their own (also _coconut_<name>_func)
+builtin_func_names = {
+    "ident": "ident",
+    "fmap": "fmap",
+    "memoize": "memoize",
+    "mapreduce": "mapreduce",
+    "collectby": "collectby",
+    "parallel_mapreduce": "mapreduce",
+    "parallel_collectby": "collectby",
+}
+
 # Coconut's stubs give these built-ins (and these exceptions, warnings, and protocols) the name _coconut_<name>
 builtin_names = (
     "map",
@@ -108,6 +119,7 @@ renamed_names = {
     "_coconut_is_not_none": "(. is not None)",
     "_coconut_lru_cache_wrapper": "_lru_cache_wrapper",
     "_coconut_base_compose": "compose",
+    "_coconut_iter_getitem": "$[]",
     # (what the types of an except clause with a guard get passed to)
     "_coconut_caught": "except",
     "_coconut_map_using_processes": "process_map",
@@ -994,6 +1006,9 @@ def rewrite_union_method_message(message):
 
 def add_iterator_hint(message):
     """Explain a type checker's message about using something that isn't an iterator, but can be iterated over, as one, if it's one."""
+    # (a name in a pattern that already has another type should get another name instead)
+    if message.startswith("Incompatible types in capture pattern"):
+        return message
     match = pyright_not_an_iterator_regex.search(message)
     if match:
         hint_ind = message.index("\n")
@@ -1136,6 +1151,7 @@ def clean_message(message):
     message = rewrite_anon_namedtuples(message)
     message = itemgetter_regex.sub(lambda m: "(.[" + ("-" if m.group(1) else "") + m.group(2) + "])", message)
     message = op_func_regex.sub(lambda m: "(" + op_func_symbols[m.group(1)] + ")" if m.group(1) in op_func_symbols else m.group(0), message)
+    message = op_func_regex.sub(lambda m: builtin_func_names.get(m.group(1), m.group(0)), message)
     message = quoted_compose_regex.sub("function composition", message)
     message = builtin_regex.sub(r"\1", message)
     message = renamed_regex.sub(lambda m: renamed_names[m.group(1)], message)
