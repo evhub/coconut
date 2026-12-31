@@ -419,6 +419,7 @@ from coconut.compiler.util import (
     has_assignment_expr,
     split_leading_comments,
     split_at_top_level,
+    split_top_level_blocks,
     find_top_level_assign,
     compile_regex,
     lazy_compile_regex,
@@ -8870,7 +8871,33 @@ if TYPE_CHECKING:
             return inputstring
         return convert_eager_calls(self, inputstring)
 
-    super_call_regex = lazy_compile_regex(r"(?<![\w.])super\s*\(\s*\)")
+    super_call_regex = lazy_compile_regex(any_name_pattern("super") + r"\s*\(\s*\)")
+
+    def refs_with_super(self):
+        """Get what refers to any code with a super() in it that isn't in the compiled code itself (such as what's in an f-string), or
+        to anything else that might be code with one."""
+        # {what refers to it: all the pieces of code in it}
+        nested_code = {}
+        for index, exprs in self.f_str_exprs.items():
+            nested_code[strwrapper + index + unwrapper] = exprs
+        for index, expr in self.passthrough_exprs.items():
+            nested_code["\\" + index + unwrapper] = [expr]
+        for index, code in self.exec_str_code.items():
+            nested_code[strwrapper + index + unwrapper] = [code]
+        for index, (reftype, data) in self.refs_by_index.items():
+            if reftype == "str" and "super" in data[0]:
+                nested_code.setdefault(strwrapper + index + unwrapper, [data[0]])
+            elif reftype == "comment" and "super" in data:
+                nested_code["#" + index + unwrapper] = [data]
+
+        found = []
+        to_find = [ref for ref, pieces in nested_code.items() if any(self.super_call_regex.search(piece) for piece in pieces)]
+        while to_find:
+            for ref in to_find:
+                found.append(ref)
+                del nested_code[ref]
+            to_find = [ref for ref, pieces in nested_code.items() if any(found_ref in piece for piece in pieces for found_ref in to_find)]
+        return found
 
     def super_calls_proc(self, inputstring, **kwargs):
         """Make super() work in what's compiled to a function of its own, and below Python 3.12 in list, set, and dict comprehensions,
@@ -8897,8 +8924,12 @@ if TYPE_CHECKING:
             get_class = "get_class" if in_made_func else "super_class"
             return "super(_coconut." + get_class + "(lambda: TYPE_CHECKING or __class__, lambda: " + cls_name + "), " + param + ")"
 
+        super_refs = self.refs_with_super()
         finder = SuperFinder(self, self.target_info < (3, 12), super_code)
-        inputstring = finder.add_super_args(inputstring)
+        inputstring = finder.add_super_args(
+            inputstring,
+            lambda code: self.super_call_regex.search(code) is not None or any(ref in code for ref in super_refs),
+        )
         for wrong_super in finder.wrong_supers:
             self.wrong_super_err_or_warn(*wrong_super)
         return inputstring
@@ -8936,7 +8967,14 @@ if TYPE_CHECKING:
             or self.except_regex.search(inputstring) is None
         ):
             return inputstring
-        return HandlerDeclarationMover(self).move_declarations(inputstring)
+        pieces = split_top_level_blocks(inputstring)
+        for i, piece in enumerate(pieces):
+            # (only what's between an except clause and an else clause ever gets moved)
+            except_match = self.except_regex.search(piece)
+            declaration_match = except_match and self.declaration_stmt_regex.search(piece, except_match.end())
+            if declaration_match and "else:" in piece[declaration_match.end():]:
+                pieces[i] = HandlerDeclarationMover(self).move_declarations(piece)
+        return "".join(pieces)
 
     def nested_calls_proc(self, inputstring, **kwargs):
         """Show type checkers what they can check in a reasonable amount of time where there are nested calls (see
