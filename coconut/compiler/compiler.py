@@ -15558,10 +15558,12 @@ def __hash__(self) -> _coconut.int: ...
         if defines("__eq__") and not defines("__hash__") and is_own("__eq__"):
             warn_loc, warn_endpoint = self.find_block_def(original, body_loc, "__eq__", loc)
             self.strict_err_or_warn(
-                "{kind} '{name}' defines __eq__ but not __hash__, so its hash still comes from the tuple of its fields, which breaks sets and dicts"
+                "{kind} '{name}' defines __eq__ but not __hash__, so {its} hash still comes from the tuple of its fields, which breaks sets and dicts"
                 " whenever instances that are equal have different fields; define __hash__ to match, or set __hash__ = None to make it unhashable".format(
                     kind=kind,
                     name=name,
+                    # (class variants follow Python's rule)
+                    its="each data variant's" if is_union else "its",
                 ),
                 original,
                 warn_loc,
