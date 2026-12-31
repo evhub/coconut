@@ -3595,10 +3595,22 @@ class const(_t.Generic[_Tco]):
 
 
 if MYPY:
-    _coconut_mypy_section = _t.Union[__coconut.operator._coconut_right_section[_t.Any], __coconut.operator._coconut_left_section[_t.Any]]
+    _coconut_mypy_section = _t.Union[
+        __coconut.operator._coconut_right_section[_t.Any],
+        __coconut.operator._coconut_left_section[_t.Any],
+        __coconut.operator._coconut_itemgetter[_t.Any],
+        __coconut.operator._coconut_itemgetter_0,
+        __coconut.operator._coconut_itemgetter_1,
+        __coconut.operator._coconut_itemgetter_2,
+        __coconut.operator._coconut_itemgetter_3,
+        __coconut.operator._coconut_itemgetter_neg_1,
+    ]
+    _coconut_mypy_overloaded = _t.Union[_coconut_bool_and_or, _coconut_generic_or_overloaded]
 else:
     class _coconut_mypy_section:
-        """Any operator section, but only to MyPy."""
+        """Any operator or item section, but only to MyPy."""
+    class _coconut_mypy_overloaded:
+        """Any function that could be overloaded, but only to MyPy."""
 
 class lift(_t.Generic[_Tfunc_co]):
     """Lift a function up so that all of its arguments are functions that all take the same arguments.
@@ -3617,6 +3629,16 @@ class lift(_t.Generic[_Tfunc_co]):
     def func(self) -> _Tfunc_co: ...
     @_t.overload
     def __new__(cls, func: _Tfunc_co) -> lift[_Tfunc_co]: ...
+    # (MyPy can't work out what a function lifted over operator sections, whose __call__s are overloaded, takes, or what an
+    #  overloaded one returns)
+    @_t.overload
+    def __new__(cls, func: _coconut_mypy_overloaded, _g: _coconut_mypy_section, /, *func_args: _coconut_mypy_section) -> _t.Callable[[_t.Any], _t.Any]: ...  # type: ignore[misc]
+    @_t.overload
+    def __new__(cls, func: _t.Callable[..., _W], _g: _coconut_mypy_section, /, *func_args: _coconut_mypy_section) -> _t.Callable[[_t.Any], _W]: ...  # type: ignore[misc]
+    @_t.overload
+    def __new__(cls, func: _coconut_mypy_overloaded, _g: _coconut_mypy_overloaded, /, *func_args: _Callable, **func_kwargs: _Callable) -> _t.Callable[..., _t.Any]: ...  # type: ignore[misc]
+    @_t.overload
+    def __new__(cls, func: _t.Callable[..., _W], _g: _coconut_mypy_overloaded, /, *func_args: _Callable, **func_kwargs: _Callable) -> _t.Callable[..., _W]: ...  # type: ignore[misc]
     @_t.overload
     def __new__(cls, func: _t.Callable[[_T], _W], _g: _t.Callable[_P, _T], /) -> _t.Callable[_P, _W]: ...  # type: ignore[misc]
     @_t.overload
@@ -3628,12 +3650,18 @@ class lift(_t.Generic[_Tfunc_co]):
     @_t.overload
     def __new__(cls, func: _t.Callable[[_T, _U, _V, _X, _Y], _W], _g: _t.Callable[_P, _T], _h: _t.Callable[_P, _U], _i: _t.Callable[_P, _V], _j: _t.Callable[_P, _X], _k: _t.Callable[_P, _Y], /) -> _t.Callable[_P, _W]: ...  # type: ignore[misc]
     @_t.overload
+    def __new__(cls, func: _t.Callable[[_T, _U], _W], _g: _t.Callable[_P, _T], _h: _t.Callable[..., _U], /) -> _t.Callable[_P, _W]: ...  # type: ignore[misc]
+    @_t.overload
+    def __new__(cls, func: _coconut_mypy_overloaded, *func_args: _Callable, **func_kwargs: _Callable) -> _t.Callable[..., _t.Any]: ...  # type: ignore[misc]
+    @_t.overload
     def __new__(cls, func: _t.Callable[..., _W], *func_args: _Callable, **func_kwargs: _Callable) -> _t.Callable[..., _W]: ...  # type: ignore[misc]
-    # (MyPy can't work out what a function lifted over operator sections, whose __call__s are overloaded, takes)
+    # (as above)
     @_t.overload
     def __call__(self, _g: _coconut_mypy_section, _h: _coconut_mypy_section, /) -> _t.Callable[[_t.Any], _t.Any]: ...  # type: ignore[overload-overlap]
     @_t.overload
     def __call__(self, _g: _coconut_mypy_section, _h: _t.Callable[_P, _t.Any], /) -> _t.Callable[_P, _t.Any]: ...
+    @_t.overload
+    def __call__(self, _g: _coconut_mypy_overloaded, /, *func_args: _Callable, **func_kwargs: _Callable) -> _t.Callable[..., _t.Any]: ...
     @_t.overload
     def __call__(self, _g: _t.Callable[_P, _t.Any], _h: _coconut_mypy_section, /) -> _t.Callable[_P, _t.Any]: ...
     @_t.overload

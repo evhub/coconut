@@ -2219,6 +2219,16 @@ def function_builtins_typing_test() -> bool:
     assert lift(add)(x=inc, y=inc)(1) == 4
     assert lift_apart(add)(inc, len)(1, "abc") == 5
     assert lift_apart(three, ident, show, float)(1, 2, 3) == (1, "2", 3.0)
+    # (all of these can be called with anything, since MyPy can't work out what they take, or what (,) returns)
+    in_range = lift((and), (.>1), (.<5))
+    increases = lift((<), .[0], .[1])
+    sum_ends = lift(add, .[0], .[-1])
+    spread = lift((-), max, min)
+    max_and_min = lift((,))(max, min)
+    is_pos_and_next = lift((,), is_pos, (.+1))
+    pos, next_num = is_pos_and_next(1)
+    assert in_range(2) and not in_range(5) and increases([1, 2]) and not increases((2, 1))
+    assert sum_ends([1, 2, 4]) == 5 and spread([1, 4]) == 3 and max_and_min([1, 4]) == (4, 1) and (pos, next_num) == (True, 2)
 
     # memoize
     @memoize
