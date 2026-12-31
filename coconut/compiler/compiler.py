@@ -1296,6 +1296,8 @@ class Compiler(Grammar, CompilerSettings):
         self.refs_by_index = {}
         # how many references came before each one identified by what it refers to (see add_ref)
         self.ref_ordinals = {}
+        # {the checksum of a reference: the last identifier given to one with that checksum} (which can be many if the same string is)
+        self.last_ref_indices = {}
         # the compiled expressions of the f-strings that are compiled to f-strings, by the reference to their string (see unhide_code)
         self.f_str_exprs = {}
         # and, for Renamer, the parts of their strings around those expressions, the compiled expressions that are passed
@@ -2522,8 +2524,11 @@ class Compiler(Grammar, CompilerSettings):
             index_num = checksum(ref_repr)
             # (a reference that would get the same identifier as one before it, such as an equal one, gets the next
             #  one that's free)
+            ref_checksum = index_num
+            index_num = self.last_ref_indices.get(ref_checksum, ref_checksum)
             while str(index_num) in refs_by_index:
                 index_num += 1
+            self.last_ref_indices[ref_checksum] = index_num
             index = str(index_num)
             self.ref_ordinals[index] = str(len(self.refs) - 1)
         else:
@@ -6085,7 +6090,10 @@ class Compiler(Grammar, CompilerSettings):
         out = []
         index = None
         is_line = False  # whether it's a passthrough of the rest of the line (which starts with two wrap_chars in the source)
-        for c in append_it(inputstring, None):
+        # (everything before the first wrap_char is kept as it is)
+        start = inputstring.index(wrap_char)
+        out.append(inputstring[:start])
+        for c in append_it(inputstring[start:], None):
             try:
 
                 if index is not None:
