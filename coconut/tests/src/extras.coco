@@ -2401,6 +2401,9 @@ bb = 6\x20
     unpickled = pickle.loads(pickle.dumps(err))
     assert summarize_all(unpickled) == summarize_all(err) and unpickled.__notes__ == err.__notes__
     assert get_error("x = lambda: 1\n").other_errors == ()
+    # (these commas would be a --strict error too if they weren't already an error)
+    err = get_error("xs = [1] |> reduce$(def (acc, x) => acc + x, ?, 0)\n")
+    assert err.bare_message.startswith("statement lambdas include any commas after them") and err.other_errors == (), summarize_all(err)
 
     # a syntax error matters more than the errors before it, and there's nothing to say about what comes after it
     assert summarize_all(get_error("x = lambda: 1\ny = 1 +* 2\nz = lambda: 3\n")) == [
