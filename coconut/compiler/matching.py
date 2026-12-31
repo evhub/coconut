@@ -105,10 +105,16 @@ from coconut.compiler.util import (
 # -----------------------------------------------------------------------------------------------------------------------
 
 
-def find_data_pattern(original, loc, cls_name, names, num_pos=None):
-    """Get (loc, endpoint) for the first data pattern of cls_name from loc on with exactly the given names as its keyword arguments,
-    and either nothing else or, if given, num_pos positional patterns (judged from the source), or (loc, None) if there isn't one."""
+class_keyword_regex = lazy_compile_regex(r"(?<![\w.])class[ \t]+\Z")
+
+
+def find_data_pattern(original, loc, cls_name, names, num_pos):
+    """Get (loc, endpoint) for the first data pattern of cls_name from loc on with exactly the given names as its keyword arguments
+    and num_pos positional patterns (judged from the source), or (loc, None) if there isn't one."""
     for pattern_match in re.compile(r"(?<![\w.])" + re.escape(cls_name) + r"[ \t]*\(").finditer(original, loc):
+        # ('class <name>(...)' is a class pattern instead, or a definition)
+        if class_keyword_regex.search(original[loc:pattern_match.start()]):
+            continue
         # (the contents of the brackets, up to the matching closing bracket)
         depth = 1
         end = pattern_match.end()
@@ -117,18 +123,12 @@ def find_data_pattern(original, loc, cls_name, names, num_pos=None):
             end += 1
         if depth:
             break
-        contents = original[pattern_match.end():end - 1]
-        if num_pos is None:
-            keywords = re.findall(r"(?:^|,)[ \t]*\.?([^\W\d]\w*)[ \t]*=(?!=)", contents, re.U)
-            is_match = set(keywords) == set(names) and (names or not contents.strip())
-        else:
-            args = [arg.strip() for arg in split_at_top_level(contents, ",")[0]]
-            keyword_matches = [re.match(r"\.?([^\W\d]\w*)[ \t]*=(?!=)", arg, re.U) for arg in args]
-            is_match = (
-                set(keyword_match.group(1) for keyword_match in keyword_matches if keyword_match) == set(names)
-                and len([arg for arg, keyword_match in zip(args, keyword_matches) if arg and not arg.startswith("*") and not keyword_match]) == num_pos
-            )
-        if is_match:
+        args = [arg.strip() for arg in split_at_top_level(original[pattern_match.end():end - 1], ",")[0]]
+        keyword_matches = [re.match(r"\.?([^\W\d]\w*)[ \t]*=(?!=)", arg, re.U) for arg in args]
+        if (
+            set(keyword_match.group(1) for keyword_match in keyword_matches if keyword_match) == set(names)
+            and len([arg for arg, keyword_match in zip(args, keyword_matches) if arg and not arg.startswith("*") and not keyword_match]) == num_pos
+        ):
             return pattern_match.start(), end
     return loc, None
 
@@ -439,6 +439,22 @@ def strip_match_parens(match):
     return match
 
 
+def is_iterable_match(match):
+    """Whether what the given match matches are the items of any iterable, or are found by searching for them, neither of which
+    Python's patterns can do, so that Matcher.python_cases gives a pattern for _coconut.matched_iterable of what it matches."""
+    match = strip_match_parens(match)
+    return (
+        "iter" in match or "lazy" in match or "lazy_star" in match
+        or ("sequence" in match or "star" in match) and len([group for group in match if "capture" in group]) > 1
+    )
+
+
+def shadow_subject(match, item):
+    """Get what type checkers should match against what Matcher.python_cases gives for the given match to see what the names in it
+    are bound to when it matches the given item."""
+    return "_coconut.matched_iterable(" + item + ")" if is_iterable_match(match) else item
+
+
 def get_match_class(match, data_type_names):
     """Get the name of a class that everything the given match matches is an instance of, or None if there isn't one.
 
@@ -716,8 +732,8 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
             undeclared.update(lost_names)
 
     def get_all_parts():
-        """Get, for each matcher, (what it matches, what its match statement matches, the definitions of its
-        class_vars, its cases) for each match statement of its shadow that binds any names that are declared.
+        """Get, for each matcher, (what it matches, what its match statement matches and what to set that to first or None, the
+        definitions of its class_vars, its cases) for each match statement of its shadow that binds any names that are declared.
         (These get temporary variables of their own, rather than those of the shadow, since temporary variables are
         numbered in the order they first appear (see renumber_temp_vars_proc), and these come before Coconut's matching
         code, whose temporary variables are thus numbered as they would be without them.)"""
@@ -739,8 +755,11 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
                         break
                     class_names = class_names + [cls for cls in class_vars if cls not in class_names]
                 if len(bound) > num_bound:
-                    subject = matcher.comp.get_temp_var("match_decl") if uses_copy else item
-                    parts.append((item, subject, class_var_defs, [(pattern, irrefutable) for pattern, _, irrefutable, _ in cases]))
+                    source = shadow_subject(tokens, item)
+                    subject = matcher.comp.get_temp_var("match_decl") if uses_copy or source != item else item
+                    parts.append((item, (subject, source), class_var_defs, [
+                        (pattern, irrefutable, names, matcher.case_binds[i]) for i, (pattern, names, irrefutable, _) in enumerate(cases)
+                    ]))
             all_parts.append(parts)
         return all_parts
     all_parts = get_all_parts()
@@ -751,7 +770,7 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
         rest_match.group(1)
         for parts in all_parts
         for _, _, _, cases in parts
-        for pattern, _ in cases
+        for pattern, _, _, _ in cases
         for rest_match in mapping_rest_regex.finditer(pattern)
     )
     if rest_names:
@@ -772,7 +791,23 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
         all_parts = get_all_parts()
         if not any(all_parts):
             return ""
-    default_cases = [[(" as ".join(default_names), True)]] if default_names else []
+
+    # names that cases whose patterns are for different things (see shadow_subject) bind can't be declared by one match statement
+    if same_subject:
+        source_of_names = dict((name, default_item) for name in default_names)
+        shared_names = set()
+        for parts in all_parts:
+            for _, (_, source), _, cases in parts:
+                for name in set(name for _, _, names, _ in cases for name in names):
+                    if source_of_names.setdefault(name, source) != source:
+                        shared_names.add(name)
+        if shared_names:
+            undeclared.update(shared_names)
+            default_names = [name for name in default_names if name not in shared_names]
+            all_parts = get_all_parts()
+            if not any(all_parts):
+                return ""
+    default_cases = [[(" as ".join(default_names), True, default_names, "")]] if default_names else []
 
     def declaration_match(subject, cases_by_matcher):
         """Get a match statement that matches subject against the given cases, for each matcher, in order.
@@ -781,14 +816,14 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
         case for Expected(res).)"""
         last = (len(cases_by_matcher) - 1, len(cases_by_matcher[-1]) - 1)
         last_named = max([
-            (i, j) for i, cases in enumerate(cases_by_matcher) for j, (pattern, _) in enumerate(cases) if named_field_prefix in pattern
+            (i, j) for i, cases in enumerate(cases_by_matcher) for j, (pattern, _, _, _) in enumerate(cases) if named_field_prefix in pattern
         ] or [(-1, -1)])
         code = mark_case("match " + subject + ":\n", 0) + openindent
         for i, cases in enumerate(cases_by_matcher):
             case_code = ""
-            for j, (pattern, irrefutable) in enumerate(cases):
+            for j, (pattern, irrefutable, _, binds) in enumerate(cases):
                 guard = " if TYPE_CHECKING" if irrefutable and (i, j) != last or (i, j) < last_named else ""
-                case_code += "case " + pattern + guard + ":\n" + openindent + "pass\n" + closeindent
+                case_code += "case " + pattern + guard + ":\n" + openindent + (binds or "pass\n") + closeindent
             code += mark_case(case_code, i)
         return code + closeindent
 
@@ -803,12 +838,12 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
     # one matcher (whose shadow's match statements bind different names)
     if len(matchers) == 1:
         code = ""
-        for item, subject, class_var_defs, cases in all_parts[0]:
+        for item, (subject, source), class_var_defs, cases in all_parts[0]:
             code += "".join(class_var_defs)
             if item.split("[", 1)[0] in unavailable:
                 subject = unknown_subject
-            elif subject != item:
-                code += subject + " = " + item + "\n"
+            elif subject != source:
+                code += subject + " = " + source + "\n"
             code += declaration_match(subject, [cases] + default_cases)
         return mark_case(code, 0)
 
@@ -824,16 +859,22 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
         and all(len(parts) == 1 for _, parts in used_parts)
         and not any(list(items)[0].split("[", 1)[0] in matcher.names_assigned_by_checks() for matcher in matchers)
     ):
-        item, subject, _, _ = used_parts[0][1][0]
-        if subject != item:
-            prelude += subject + " = " + item + "\n"
-        cases_by_matcher = [[] for _ in matchers]
-        for i, parts in used_parts:
-            cases_by_matcher[i] = parts[0][3]
-        cases_by_matcher += default_cases
-        while not cases_by_matcher[-1]:
-            cases_by_matcher.pop()
-        return mark_case(prelude, 0) + declaration_match(subject, cases_by_matcher)
+        # (usually, their patterns are also all for the same thing, so this is just one match statement)
+        cases_by_source = OrderedDict()
+        for i, ((_, (subject, source), _, cases),) in used_parts:
+            _, cases_by_matcher = cases_by_source.setdefault(source, (subject, [[] for _ in range(len(matchers) + len(default_cases))]))
+            cases_by_matcher[i] = cases
+        if default_cases:
+            _, cases_by_matcher = cases_by_source.setdefault(default_item, (default_item, [[] for _ in range(len(matchers) + 1)]))
+            cases_by_matcher[-1:] = default_cases
+        code = ""
+        for source, (subject, cases_by_matcher) in cases_by_source.items():
+            if subject != source:
+                prelude += subject + " = " + source + "\n"
+            while not cases_by_matcher[-1]:
+                cases_by_matcher.pop()
+            code += declaration_match(subject, cases_by_matcher)
+        return mark_case(prelude, 0) + code
 
     # the cases of a case def (each of which matches its own arguments), or of a match whose shadows match anything else
     cases_by_matcher = [[] for _ in matchers]
@@ -852,7 +893,12 @@ def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_su
                 cases_by_matcher[i].append(combination[0])
             else:
                 # (a sequence pattern never always matches)
-                cases_by_matcher[i].append(("[" + ", ".join(pattern for pattern, _ in combination) + "]", False))
+                cases_by_matcher[i].append((
+                    "[" + ", ".join(pattern for pattern, _, _, _ in combination) + "]",
+                    False,
+                    [name for _, _, names, _ in combination for name in names],
+                    "".join(binds for _, _, _, binds in combination),
+                ))
     while not cases_by_matcher[-1]:
         cases_by_matcher.pop()
     return mark_case(prelude, 0) + declaration_match(unknown_subject, cases_by_matcher)
@@ -913,6 +959,8 @@ class Matcher(object):
         "names_hidden",
         "name_checks",
         "case_name_checks",
+        "pattern_binds",
+        "case_binds",
         "nested_items",
         "root_sequences",
         "type_checking_shadow_info",
@@ -1082,6 +1130,11 @@ class Matcher(object):
         #  and, for each of the cases that it gives, the ones for the names that that binds)
         self.name_checks = []
         self.case_name_checks = []
+        # (also for python_cases: {a name that Python's patterns can't bind to what Coconut's do: the code for what type checkers
+        #  should see it bound to instead},
+        #  and, for each of the cases that it gives, the code that binds the ones that that binds)
+        self.pattern_binds = {}
+        self.case_binds = []
         # (for nested_text_checks: what the pattern that python_pattern is making for it binds what gets matched against the sequence
         #  patterns in it to, if it's making one, and the ones that aren't inside of anything, which that doesn't do that for)
         self.nested_items = None
@@ -3508,7 +3561,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         if not missing_fields or self.comp.might_redefine_type(self.original, self.loc, cls_name):
             self.comp.data_patterns.append(data_pattern)
         elif not pos_matches and not name_matches:
-            loc, endpoint = find_data_pattern(self.original, self.loc, cls_name, name_matches)
+            loc, endpoint = find_data_pattern(self.original, self.loc, cls_name, name_matches, len(pos_matches))
             self.comp.strict_err_or_warn(
                 "data pattern " + repr(cls_name + "()") + " never matches, since " + repr(cls_name) + " data types always have fields"
                 " (data patterns match the data type's fields; use " + repr("class " + cls_name + "()") + " or " + repr(cls_name + "(*_)") + " to only check the type)",
@@ -3518,7 +3571,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 endpoint=endpoint,
             )
         else:
-            loc, endpoint = find_data_pattern(self.original, self.loc, cls_name, name_matches)
+            loc, endpoint = find_data_pattern(self.original, self.loc, cls_name, name_matches, len(pos_matches))
             self.comp.strict_err_or_warn(
                 "data pattern " + repr(cls_name + "(...)") + " never matches, since it leaves out the required field"
                 + ("s " if len(missing_fields) > 1 else " ") + ", ".join(repr(field) for field in missing_fields)
@@ -3562,7 +3615,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             )
         else:
             return
-        loc, endpoint = find_data_pattern(self.original, self.loc, cls_name, name_matches)
+        loc, endpoint = find_data_pattern(self.original, self.loc, cls_name, name_matches, len(pos_matches))
         self.comp.strict_err_or_warn(message, self.original, loc, noqa_able=True, endpoint=endpoint)
 
     def match_data(self, tokens, item):
@@ -4143,7 +4196,9 @@ except _coconut.Exception as _coconut_view_func_exc:
         in suppress also become wildcards, and the names the pattern binds get added to bound.
         captured is whether the caller binds what matches to a name itself, and capture_names are names (already in bound) for a
         class pattern that can_be_mypy_pattern to bind it to (see python_captured_pattern).
-        See python_class_pattern for class_vars. Returns (pattern, irrefutable)."""
+        See python_class_pattern for class_vars. Returns (pattern, irrefutable).
+
+        The names in pattern_binds (which are in bound too) have to be bound by code of their own once the pattern matches."""
         if "var" in tokens:
             varname, = tokens
             if not self.can_bind(varname, bound, suppress):
@@ -4235,6 +4290,7 @@ except _coconut.Exception as _coconut_view_func_exc:
             #  irrefutable alternative as the last alternative
             nested_items, self.nested_items = self.nested_items, None
             num_name_checks = len(self.name_checks)
+            pattern_binds = self.pattern_binds.copy()
             alternatives = []
             new_suppress = set(suppress)
             for match in tokens:
@@ -4251,6 +4307,7 @@ except _coconut.Exception as _coconut_view_func_exc:
                 patterns.append("(" + pattern + ")")
                 any_irrefutable = any_irrefutable or irrefutable
             self.nested_items = nested_items
+            self.pattern_binds = pattern_binds
             del self.name_checks[num_name_checks:]
             return " | ".join(patterns), any_irrefutable
 
@@ -4269,38 +4326,19 @@ except _coconut.Exception as _coconut_view_func_exc:
             self.nested_items.append(self.get_temp_var())
             return self.nested_items[-1], True
 
-        if "sequence" in tokens or "star" in tokens:
-            # Python binds a starred capture to a list, which is also what Coconut binds one to in a starred pattern
-            #  and in a pattern made of list literals; in one made of tuple literals it's a tuple, so there it
-            #  becomes a wildcard, as does any capture that isn't just a name
-            num_bound = len(bound)
-            elems = []
-            captures = []
-            seq_types = set()
-            translatable = True
+        if "string_sequence" in tokens:
+            is_bytes = any("string" in group and group[0].startswith("b") for group in tokens)
+            str_type = "_coconut.bytes()" if is_bytes else "_coconut.str()"
             for group in tokens:
-                if "capture" in group and len(group) == 1:
-                    captures.append((len(elems), group[0]))
-                    elems.append("*" + wildcard)
-                elif "literal" in group:
-                    for seq_literal in group:
-                        seq_type, matches = seq_literal
-                        seq_types.add(seq_type)
-                        for match in matches:
-                            elems.append(self.python_pattern(match, bound, class_vars, suppress)[0])
-                elif "elem" in group:
-                    for match in group:
-                        elems.append(self.python_pattern(match, bound, class_vars, suppress)[0])
-                else:
-                    translatable = False
-            if not translatable or len(captures) > 1:
-                # (a wildcard doesn't bind any of the names in the patterns that could be translated)
-                del bound[num_bound:]
-                return wildcard, True
-            for capture_ind, capture_match in captures:
-                if "var" in capture_match and ("star" in tokens or seq_types == set(("[",))):
-                    elems[capture_ind] = "*" + self.python_pattern(capture_match, bound, class_vars, suppress)[0]
-            return "[" + ", ".join(elems) + "]", False
+                if "capture" in group:
+                    capture = strip_match_parens(group[0])
+                    if "var" in capture and self.can_bind(capture[0], bound, suppress):
+                        bound.append(capture[0])
+                        self.pattern_binds[capture[0]] = str_type
+            return str_type, False
+
+        if "sequence" in tokens or "star" in tokens:
+            return self.python_sequence_pattern(tokens, bound, class_vars, suppress)
 
         if "implicit_tuple" in tokens:
             return "[" + ", ".join(self.python_pattern(match, bound, class_vars, suppress)[0] for match in tokens) + "]", False
@@ -4365,19 +4403,99 @@ except _coconut.Exception as _coconut_view_func_exc:
 
         return wildcard, True
 
+    def python_sequence_pattern(self, tokens, bound, class_vars, suppress):
+        """Get what python_pattern does for a pattern for a sequence or a starred pattern."""
+        num_bound = len(bound)
+        elems = []
+        captures = []
+        seq_types = set()
+        translatable = True
+        for group in tokens:
+            if "capture" in group and len(group) == 1:
+                captures.append((len(elems), group[0]))
+                elems.append("*" + wildcard)
+            elif "literal" in group:
+                for seq_literal in group:
+                    seq_type, matches = seq_literal
+                    seq_types.add(seq_type)
+                    for match in matches:
+                        elems.append(self.python_pattern(match, bound, class_vars, suppress)[0])
+            elif "elem" in group:
+                for match in group:
+                    elems.append(self.python_pattern(match, bound, class_vars, suppress)[0])
+            else:
+                translatable = False
+        if not translatable or len(captures) > 1:
+            # (a wildcard doesn't bind any of the names in the patterns that could be translated)
+            del bound[num_bound:]
+            return wildcard, True
+        for capture_ind, capture_match in captures:
+            # Python binds a starred capture to a list, which is also what Coconut binds one to in a starred pattern
+            #  and in a pattern made of list literals; in one made of tuple literals it's a tuple; any capture
+            #  that isn't just a name becomes a wildcard
+            if "var" not in capture_match:
+                continue
+            name = self.python_pattern(capture_match, bound, class_vars, suppress)[0]
+            if name != wildcard and "star" not in tokens and seq_types != set(("[",)):
+                list_var = self.get_temp_var()
+                self.pattern_binds[name] = "_coconut.tuple(" + list_var + ")"
+                name = list_var
+            elems[capture_ind] = "*" + name
+        return "[" + ", ".join(elems) + "]", False
+
+    def python_iterable_pattern(self, tokens, bound, class_vars, suppress):
+        """Get what python_pattern does for a pattern that is_iterable_match is true for, but for what _coconut.matched_iterable
+        gives for what it's for: all of the items as a list, for what's an item of it to be matched against, and as an iterator,
+        a list, and a tuple, for what's captured to be bound to whichever of those it is."""
+        elem_matches = []
+        captures = []
+        if "lazy" in tokens:
+            (_, matches), = tokens
+            elem_matches.extend(matches)
+        else:
+            is_tuple = "iter" in tokens and "capture" not in tokens[-1] or (
+                "sequence" in tokens and any(seq_type == "(" for group in tokens if "literal" in group for seq_type, _ in group)
+            )
+            for i, group in enumerate(tokens):
+                if "elem" in group:
+                    elem_matches.extend(group)
+                elif "literal" in group:
+                    for _, matches in group:
+                        elem_matches.extend(matches)
+                elif "capture" in group and len(group) == 1:
+                    is_iterator = "iter" in tokens and "capture" in tokens[-1] and i == len(tokens) - 1
+                    captures.append((3 if is_tuple else 1 if is_iterator else 2, strip_match_parens(group[0])))
+                else:
+                    return wildcard, True
+        elems = [self.python_pattern(match, bound, class_vars, suppress)[0] for match in elem_matches]
+        parts = ["[" + ", ".join(elems + ["*" + wildcard]) + "]"] + [wildcard] * 3
+        for capture_type, capture in captures:
+            if "var" in capture:
+                name = self.python_pattern(capture, bound, class_vars, suppress)[0]
+                if name != wildcard:
+                    parts[capture_type] = name if parts[capture_type] == wildcard else "(" + parts[capture_type] + ") as " + name
+        return "[" + ", ".join(parts) + "]", False
+
     def python_cases(self, tokens, bound, class_vars, suppress=()):
         """Translate the given match tokens into Python patterns like python_pattern, but splitting
         top-level alternatives into separate cases. Returns a list of (pattern, names, irrefutable, other_names), where
         other_names are the names that Coconut's matching code can bind when the case matches but the pattern doesn't
         (when an alternative binds some of its names with patterns that python_pattern can't translate), or None if
-        it might be any of them."""
-        while "paren" in tokens:
-            tokens = tokens[0]
+        it might be any of them. (Also sets case_name_checks and case_binds, for what each case has to do with the names that
+        it binds, and the patterns are for the shadow_subject of the match.)"""
+        def binds_code(names):
+            """Get the code for a case that binds the given names that its pattern doesn't bind itself."""
+            return "".join(name + " = " + self.pattern_binds[name] + "\n" for name in names if name in self.pattern_binds)
+
+        tokens = strip_match_parens(tokens)
         if "or" not in tokens:
             num_bound = len(bound)
             self.names_hidden.clear()
             self.name_checks = []
-            pattern, irrefutable = self.python_pattern(tokens, bound, class_vars, suppress)
+            self.pattern_binds = {}
+            get_pattern = self.python_iterable_pattern if is_iterable_match(tokens) else self.python_pattern
+            pattern, irrefutable = get_pattern(tokens, bound, class_vars, suppress)
+            self.case_binds = [binds_code(bound[num_bound:])]
             self.case_name_checks = [[cond for name, cond in self.name_checks if name in bound[num_bound:]]]
             # (any names the pattern doesn't bind are ones that no case binds)
             return [(pattern, bound[num_bound:], irrefutable, [])]
@@ -4389,13 +4507,16 @@ except _coconut.Exception as _coconut_view_func_exc:
         cases = []
         all_bound = bound[:]
         self.case_name_checks = []
+        self.case_binds = []
         for i, match in enumerate(tokens):
             alt_bound = bound[:]
             self.names_hidden.clear()
             self.name_checks = []
+            self.pattern_binds = {}
             pattern, irrefutable = self.python_pattern(match, alt_bound, class_vars, suppress)
             alt_names = alt_bound[len(bound):]
             self.case_name_checks.append([cond for name, cond in self.name_checks if name in alt_names])
+            self.case_binds.append(binds_code(alt_names))
             if alt_matchers is None:
                 other_names = None
             else:
@@ -4501,6 +4622,7 @@ except _coconut.Exception as _coconut_view_func_exc:
                     code += " = ".join(any_names) + " = _coconut_sentinel\n"
                 return code
             match_stmt = ""
+            is_iterable = is_iterable_match(tokens)
             item_name = re.match(r"\w+", item, re.U).group()
             # (the checks for a pattern like (x, y), which can match any iterable, put the items in a list or tuple of their own,
             #  so Pyright only sees the union of all of their types there, which might not be assignable to a name that's been
@@ -4531,18 +4653,18 @@ except _coconut.Exception as _coconut_view_func_exc:
                 self.type_checking_decls.append(subject + " = " + item)
                 if hide_from_checks:
                     self.type_checking_decls.append(item + " = _coconut_sentinel")
-            elif self.shares_subject:
+            elif self.shares_subject and not is_iterable:
                 subject = self.get_temp_var()
                 match_stmt = subject + " = " + item + "\n"
             else:
                 subject = item
-            match_stmt += "match " + subject + ":\n" + openindent
+            match_stmt += "match " + shadow_subject(tokens, subject) + ":\n" + openindent
             lost_names = []
-            for (pattern, case_names, irrefutable, other_names), name_checks in zip(cases, self.case_name_checks):
+            for (pattern, case_names, irrefutable, other_names), name_checks, binds in zip(cases, self.case_name_checks, self.case_binds):
                 missing_names = [name for name in new_names if name not in case_names]
                 match_stmt += (
                     "case " + pattern + ":\n" + openindent
-                    + bind_others(missing_names, other_names) + "".join("assert " + cond + "\n" for cond in name_checks)
+                    + bind_others(missing_names, other_names) + binds + "".join("assert " + cond + "\n" for cond in name_checks)
                     + closeindent
                 )
                 lost_names.extend(name for name in missing_names if (other_names is None or name in other_names) and name not in lost_names)

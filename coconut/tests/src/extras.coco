@@ -3575,10 +3575,22 @@ def test_data_pattern_fields() -> bool:
         ("data Atom(value=1)\nmatch Atom(valeu=1) in input(): pass", "data pattern 'Atom(...)' never matches, since 'Atom' doesn't have a field 'valeu', only 'value'"),
         ("data Atom(value=1)\nmatch Atom(valeu=1, **_) in input(): pass", "since 'Atom' doesn't have a field 'valeu'"),
         ("data Atom(value)\nmatch Atom(valeu=1) in input(): pass", "leaves out the required field 'value' of 'Atom', which doesn't have a field 'valeu'"),
+        # (including for Expected)
+        ("match Expected(value=x) in input(): pass", ["data pattern 'Expected(...)' never matches, since 'Expected' doesn't have a field 'value', only 'result', 'error'", "\n        ^~~~~~~~~~~~~~~~~/"]),
+        ("match input():\n    case Expected(res): pass\n    case Expected(err=e, **_): pass", ["'Expected' doesn't have a field 'err'", "(line 3)"]),
+        ("match Expected(a, b, c) in input(): pass", "since it has 3 positional patterns, but 'Expected' only has 2 fields ('result', 'error')"),
         # (including one that comes before its data type, or that's in something else)
         ("def f(x) = x matches Atom(1, 2)\ndata Atom(value)", "never matches"),
         ("data Atom(value)\ncase def f:\n    case([Atom(a, b), *_]) = 1", "never matches"),
         ("union Tree:\n    data Leaf(n)\n    data Node(l, r)\nmatch Leaf(_, _) in input(): pass", "never matches"),
+        # (including in a file with a case def whose signature has several parameters)
+        ("data Atom(value)\ncase def f:\n    type(a: Atom, b: int) -> int\n    case(Atom(1, 2), 1) = 1", ["since it has 2 positional patterns", "(line 4)"]),
+        # (or where something takes and returns values of the data type)
+        ("data Atom(value)\ndef f(a: Atom, xs: list[Atom], g: Atom -> int) -> Atom:\n    match Atom(1, 2) in a: pass\n    return a", ["since it has 2 positional patterns", "(line 3)"]),
+        # (and pointing at that pattern rather than at another one with the same names in it)
+        ("data Pair(a, b)\nmatch input():\n    case Pair(1): pass\n    case Pair(1, 2): pass\n    case class Pair(): pass", ["leaves out the required field 'b'", "(line 3)", "\n       ^~~~~~~/"]),
+        ("data Pair(a, b)\nmatch input():\n    case class Pair(1): pass\n    case Pair(1): pass", ["leaves out the required field 'b'", "(line 4)"]),
+        ("data Pair(a, b)\nmatch input():\n    case Pair([1, 2]): pass\n    case Pair(1, 2): pass\n    case Pair(): pass", ["leaves out the required field 'b'", "(line 3)"]),
     ):
         assert_raises(=> parse(bad_code), CoconutStyleError, err_has=expected)
         noqa_code = "\n".join(line + "  # NOQA" for line in bad_code.split("\n"))
@@ -3602,15 +3614,32 @@ def test_data_pattern_fields() -> bool:
         "data Atom(value)\ndef f(base):\n    class Sub(base):\n        pass\nmatch Atom(1, 2) in input(): pass",
         "data Atom(value):\n    def __new__(cls, *args) = makedata(cls, *args)\nmatch Atom(1, 2) in input(): pass",
         "data Atom(value)\nsetattr(Atom, 'other', 1)\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value)\nSub = type('Sub', (Atom,), {'other': 1})\nmatch Atom(1, other=1) in input(): pass",
+        "data Atom(value)\nSub = type(input(), (Atom,), {'other': 1})\nmatch Atom(1, other=1) in input(): pass",
         # (what might not be the data type)
         "data Atom(value)\ndef f(x, Atom) = x matches Atom(1, 2)",
         "data Atom(value)\nf = Atom => (x => x matches Atom(1, 2))",
+        "data Atom(value)\nf = def (Atom: type) => (x => x matches Atom(1, 2))",
+        "data Atom(value)\nf = match def ([Atom, b]) => (x => x matches Atom(1, 2))",
         "@ident\ndata Atom(value)\nmatch Atom(1, 2) in input(): pass",
         "if input():\n    data Atom(value)\nelse:\n    data Atom(a, b)\nmatch Atom(1, 2) in input(): pass",
         "from q import Atom\nmatch Atom(1, 2) in input(): pass",
+        # (what an Expected has that isn't a field, and what might not be Coconut's)
+        "match Expected(join=_, **_) in input(): pass",
+        "match Expected(1, count=_) in input(): pass",
+        "match Expected(1, .value=_) in input(): pass",
+        "match class Expected(value=1) in input(): pass",
+        "from q import \\Expected\nmatch Expected(value=1) in input(): pass",
+        "data \\Expected(value)\nmatch Expected(value=1) in input(): pass",
+        "match Expected(value=1) in input(): pass\ndata \\Expected(value)",
+        "def f(x, \\Expected) = x matches Expected(value=1)",
+        "class Sub(Expected):\n    value = 1\nmatch Expected(1, value=1) in input(): pass",
+        "class Sub(q):\n    value = 1\nq = 1\nmatch Expected(1, value=1) in input(): pass",
     ):
         assert parse(good_code), good_code
     setup(line_numbers=False)
+    # (these have to be all of the attributes that Expected has)
+    assert [attr for attr in dir(Expected) if not attr.startswith("_") and not hasattr(tuple, attr)] |> set == Compiler.expected_fields + Compiler.expected_methods |> set
     return True
 
 
@@ -14849,7 +14878,7 @@ def test_line_numbers() -> bool:
 
 
 def test_typecheck_messages() -> bool:
-    from coconut.typecheck_messages import CopiedErrors, add_fall_through_hint, clean_message, find_fall_through, is_internal_note, mentions_internals
+    from coconut.typecheck_messages import CopiedErrors, add_fall_through_hint, clean_message, drop_covered_overload_errors, find_fall_through, is_internal_note, mentions_internals
     def no_match_args(cls) = (
         f' (positional arguments in a class pattern match the attributes that the class lists in "__match_args__", and "{cls}" doesn\'t list any,'
         + f' so match its attributes by name instead, as in "{cls}(attr=pattern)")'
@@ -14919,6 +14948,26 @@ def test_typecheck_messages() -> bool:
         ('"_coconut_anon_namedtuple_1a_4b_c2[int, list[str]]" and "_coconut_anon_namedtuple_1x"', '"(a: int, b_c2: list[str])" and "(x)"'),
         ('"_coconut_updater" and "_coconut_frozendict[str, int]" and "__coconut__._coconut_map[int]"', '"update section" and "frozendict[str, int]" and "map[int]"'),
         ('Argument 1 to "_coconut_base_compose" has incompatible type', "Argument 1 to function composition has incompatible type"),
+        ('No overloads for "_coconut_base_compose" match the provided arguments', "No overloads for function composition match the provided arguments"),
+        (
+            'Incompatible types in capture pattern (pattern captures type "list[int]", variable has type "Iterator[int]")  [assignment]',
+            'Incompatible types in capture pattern (pattern captures type "list[int]", variable has type "Iterator[int]")  [assignment]',
+        ),
+        ('No overloads for "_coconut_caught" match the provided arguments', 'No overloads for "except" match the provided arguments'),
+        (
+            'Class "tuple[Any | None, Any | None, fallback=_coconut_patterns.Expected[Any, Any]]" has no attribute "value"  [misc]',
+            'Class "tuple[Any | None, Any | None, fallback=Expected[Any, Any]]" has no attribute "value"  [misc]',
+        ),
+        (
+            'No overload variant of "__call__" of "_coconut_collectby_func" matches argument types "str", "list[int]"  [call-overload]',
+            'No overload variant of "__call__" of "collectby" matches argument types "str", "list[int]"  [call-overload]',
+        ),
+        (
+            'Argument of type "int" cannot be assigned to parameter "index" of type "slice" in function "_coconut_iter_getitem"',
+            'Argument of type "int" cannot be assigned to parameter "index" of type "slice" in function "$[]"',
+        ),
+        ('Type "(_coconut_match_arg_0: Any, x: int, /) -> Any"', 'Type "(arg0: Any, x: int, /) -> Any"'),
+        ('parameter "_func" of type "_coconut_right_section[Any] | _coconut_left_section[Any]"', 'parameter "_func" of type "operator section"'),
         ('Property "x" defined in "Point@base1" is read-only  [misc]', 'Property "x" defined in "Point" is read-only  [misc]'),
         # (the function of a custom operator is shown as the operator function it is in the Coconut code)
         (
@@ -15232,6 +15281,43 @@ def test_typecheck_messages() -> bool:
         )
     ] == [False, True, False, True]
     assert not copied_errors.is_copy(union_method_err("__iter__"), "other.coco", variant_lines, 0)
+    # (Pyright can report the same argument of a call of a class several times, with different explanations)
+    copied_errors = CopiedErrors()
+    def arg_err(explanation, arg="f") = f'Argument of type "{arg}" cannot be assigned to parameter "function" of type "(_T1@__new__) -> _T@map" in function "__new__"\n  {explanation}'
+    call_lines = ["map(f, xs); map(g, xs)  #1", "map(f, xs)  #2"]
+    assert [
+        copied_errors.is_copy(err, "c.coco", call_lines, i)
+        for err, i in (
+            (arg_err('Type "f" is not assignable to type "(int) -> str"'), 0),
+            (arg_err('Type "f" is not assignable to type "(_T1@__new__) -> _T@map"'), 0),
+            (arg_err('Type "g" is not assignable to type "(int) -> str"', arg="g"), 0),
+            (arg_err('Type "f" is not assignable to type "(int) -> str"'), 1),
+        )
+    ] == [False, True, False, False]
+    # (Pyright says both that no overload matches and what's wrong for the one that could have been meant)
+    def pyright_diag(message, start, end, file="c.py", rule="reportArgumentType") = {
+        "file": file,
+        "severity": "error",
+        "message": message,
+        "rule": rule,
+        "range": {"start": {"line": start, "character": 4}, "end": {"line": end, "character": 9}},
+    }
+    no_overloads = 'No overloads for "f" match the provided arguments'
+    covered = pyright_diag(no_overloads, 1, 3, rule="reportCallIssue")
+    explained = pyright_diag(no_overloads + "\n  Argument types: (int)", 1, 3, rule="reportCallIssue")
+    in_call = pyright_diag('Argument of type "int" cannot be assigned', 2, 2)
+    in_other_file = pyright_diag('Argument of type "int" cannot be assigned', 2, 2, file="d.py")
+    outside = pyright_diag('Argument of type "int" cannot be assigned', 4, 4)
+    assert drop_covered_overload_errors([covered, in_call]) == [in_call]
+    # (other than for fmap, where what could have been meant is always an array)
+    covered_fmap = pyright_diag('No overloads for "fmap" match the provided arguments', 1, 3, rule="reportCallIssue")
+    not_an_array = pyright_diag('Argument of type "int" cannot be assigned to parameter "obj" of type "_coconut_array" in function "fmap"', 2, 2)
+    assert drop_covered_overload_errors([covered_fmap, not_an_array]) == [covered_fmap]
+    assert drop_covered_overload_errors([covered_fmap, not_an_array, in_call]) == [in_call]
+    assert drop_covered_overload_errors([not_an_array]) == [not_an_array]
+    assert "one (key, value) tuple at a time" in clean_message(covered_fmap["message"])
+    for kept in ([explained, in_call], [covered, in_other_file], [covered, outside], [covered]):
+        assert drop_covered_overload_errors(kept) == kept
     # (which match a function falls off the end of, if that's certain, though not on Python 2, which can't parse the compiled code, and which no type checker runs on)
     if not PY2:
         setup(line_numbers=True, target="sys")

@@ -2199,7 +2199,8 @@ class Command(object):
     def show_pyright_diagnostics(self, paths, diagnostics, only_new=False):
         """Show Pyright's diagnostics for the given compiled files. If only_new, leaves out any that the same file already had the last
         time that this was called for it. Returns (the number of errors, the number of errors that were shown)."""
-        from coconut.typecheck_messages import CopiedErrors, unused_ignore_comment_regex
+        from coconut.typecheck_messages import CopiedErrors, drop_covered_overload_errors, unused_ignore_comment_regex
+        diagnostics = drop_covered_overload_errors(diagnostics)
         compiled_lines_cache = {}
         unused_ignore_reports = [
             (diagnostic.get("file", ""), diagnostic.get("range", {}).get("start", {}).get("line", 0), diagnostic)

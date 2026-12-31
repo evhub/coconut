@@ -2707,7 +2707,7 @@ def first_x_and_rest(pts: List[Pt]) -> Tuple[str, List[str]]:
 '''
 
 pyright_match_cases_snip = '''
-from typing import Tuple
+from typing import List, NamedTuple, Tuple
 data Pair(x: int, y: int)
 data Triple(x: int, y: int, z: int)
 def total(xs: Tuple[int, ...]) -> int:
@@ -2743,6 +2743,13 @@ case def pair_or_seq_total:
     case((a, b, c)) = a + b + c
     case((a, b, c, d)) = a + b + c + d
     case(_) = 0
+class Token(NamedTuple):
+    kind: str
+    pos: int
+def number(tokens: List[Token]) -> int = match tokens:
+    case [Token("num", pos), *_] = pos.end  # ERR
+    case [Token(kind, pos=pos)] = pos + kind  # ERR
+    case _ = 0
 '''
 
 # (type checkers' errors about these should be in terms of the Coconut code)
