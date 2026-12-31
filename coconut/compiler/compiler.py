@@ -21034,6 +21034,8 @@ if not TYPE_CHECKING:
     before_trailer_regex = lazy_compile_regex(r"(?:(\w+)|[)\]}?" + unwrapper + r"])\s*(`?|\??\$?)\s*\Z", re.U)
     # what comes after the parentheses around the parameters of a function type
     after_type_parens_regex = lazy_compile_regex(r"\)\s*(?:->|\u2192)", re.U)
+    # the start of a type expression
+    type_expr_start_regex = lazy_compile_regex(r"\s*:?\s*(?:type\b)?", re.U)
     # an operand of '|' that isn't a type
     not_a_type_regex = lazy_compile_regex(r"\s*(?:[-+~{\[]|\.?\d)")
 
@@ -24607,7 +24609,9 @@ else:
     @contextmanager
     def type_expr_manage(self, original, loc, item):
         """Manage type expressions."""
-        with self.add_to_parsing_context({"typedef": {"is_type_expr": True, "start": loc}}):
+        # (without the 'type', so that parentheses after it aren't taken for a call of it)
+        start = self.type_expr_start_regex.match(original, loc).end()
+        with self.add_to_parsing_context({"typedef": {"is_type_expr": True, "start": start}}):
             yield
 
     def is_undefined_name(self, original, loc, name, scope, expr_setnames_context, handled_early=False):

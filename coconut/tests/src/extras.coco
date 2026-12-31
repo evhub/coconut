@@ -11097,6 +11097,17 @@ def f[T](x):
             with collect_warnings():
                 annotated_out = parse("from typing import Annotated, Annotated as An\nT: " + typedef + " = f(Annotated, An)", "lenient")
             assert "\nT: " + expected_annotation + " = f(" in annotated_out, (typedef, target, annotated_out)
+    # (including after the 'type' of a type expression, which doesn't call anything)
+    for type_expr, below_310 in (
+        (":type (A | B)[]", "_coconut.typing.Sequence[(_coconut.typing.Union[A, B])]"),
+        ("type (A | B)?", "_coconut.typing.Optional[(_coconut.typing.Union[A, B])]"),
+        ("type (A | B) -> C", "_coconut.typing.Callable[[_coconut.Union[A, B]], C]"),
+        ("type ((A | B); C)", "(_coconut.tuple[(_coconut.typing.Union[A, B]), C])"),
+    ):
+        setup(line_numbers=False, target="3.9")
+        with collect_warnings():
+            type_expr_out = parse("f(" + type_expr + ")", "lenient")
+        assert "Annotated['" + below_310 + "'" in type_expr_out, (type_expr, type_expr_out)
     if sys.version_info >= (3, 7):
         # (forward references can only be used with '|' from Python 3.14 on, but have always been able to be in a Union)
         setup(line_numbers=False, target="3.7")
