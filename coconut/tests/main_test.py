@@ -11132,6 +11132,21 @@ except SyntaxError as err:
             assert "unrecognized arguments: --not-an-arg" in stderr, stderr
             assert "expected" not in stderr, stderr
 
+    if PY35:
+        def test_import_hook_target(self):
+            # what coconut -c imports is only compiled to be run by this Python, unless there's a --target, even though its own code isn't
+            with using_temp_files({"uses_await.coco": "async def f(x) = await x\nresult = '<success>'\n"}) as temp_dir:
+                import_args = ["-c", "import uses_await; print(uses_await.result)"]
+                call(["coconut"] + import_args, assert_output=True, cwd=temp_dir)
+                call(
+                    ["coconut", "--target", "universal"] + import_args,
+                    assert_output="await requires a specific target",
+                    assert_output_only_at_end=False,
+                    check_errors=False,
+                    expect_retcode=1,
+                    cwd=temp_dir,
+                )
+
     def test_import_hook_python_modules(self):
         # the Python modules and data files in a package have to work when its Coconut modules are compiled to __coconut_cache__
         with using_temp_files({

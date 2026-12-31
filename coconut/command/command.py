@@ -217,7 +217,11 @@ class LazyCompiler(object):
 
     def get_cli_args(self):
         """Get the Coconut CLI args that can be used to set up an equivalent compiler."""
-        return self.command.settings.get_cli_args()
+        args = self.command.settings.get_cli_args()
+        # (without a --target, what's run with -c is compiled for any Python, but what it imports is only compiled to be run by this one)
+        if self.command.default_interpreter_target is not None:
+            args = [arg for arg in args if not arg.startswith("--target=")] + ["--target=" + self.command.default_interpreter_target]
+        return args
 
     def __getattr__(self, attr):
         return getattr(self.command.comp, attr)
