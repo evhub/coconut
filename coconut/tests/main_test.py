@@ -11154,7 +11154,20 @@ except SyntaxError as err:
 
     if PY35:
         def test_import_hook_target(self):
-            # what coconut -c imports is only compiled to be run by this Python, unless there's a --target, even though its own code isn't
+            # what's run with coconut -c, what's piped into coconut, and what either imports are only compiled to be run by this Python, unless
+            #  there's a --target
+            await_code = "import asyncio\nasync def f(x) = x\nasync def g(x) = await f(x)\n'<success>' |> g |> asyncio.new_event_loop().run_until_complete |> print\n"
+            call(["coconut", "-c", await_code], assert_output=True)
+            process = subprocess.Popen([sys.executable, "-m", "coconut"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            stdout, _ = process.communicate(await_code.encode("utf-8"))
+            assert process.returncode == 0 and stdout.split() == [b"<success>"], stdout
+            call(
+                ["coconut", "--target", "universal", "-c", await_code],
+                assert_output="await requires a specific target",
+                assert_output_only_at_end=False,
+                check_errors=False,
+                expect_retcode=1,
+            )
             with using_temp_files({"uses_await.coco": "async def f(x) = await x\nresult = '<success>'\n"}) as temp_dir:
                 import_args = ["-c", "import uses_await; print(uses_await.result)"]
                 call(["coconut"] + import_args, assert_output=True, cwd=temp_dir)

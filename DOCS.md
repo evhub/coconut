@@ -314,7 +314,7 @@ dest                destination directory for compiled files (defaults to
 
 In the interpreter, Enter runs what you've entered once it's complete, and otherwise starts another line with the indentation that it probably needs. As in Python's own interpreter, a blank line ends a block, but strings and brackets have to be closed. Until then, you can go back up to earlier lines and change them, and Enter anywhere but on the last line always starts a new one, while Alt-Enter runs everything as it is. Up and Down go through everything you've entered (each block at once), or, if you've already started typing, what starts the same way, and Ctrl-R searches it. Pasted code can have blank lines in it, can be indented, and can have been copied from an interpreter along with its `>>>` prompts and output, and Enter then runs all of it. `exit`, `quit`, `help`, and `clear` (which clears the screen) work without parentheses, unless you've redefined them. Without `prompt_toolkit` 2 or above (which Python 2 doesn't have), in terminals that can't move the cursor (with `TERM=dumb`), and with `--style none`, the interpreter instead reads one line at a time.
 
-The interpreter compiles what you enter for the version of Python that it's running on (`--target sys`), since nothing else will run it, unless you pass a `--target`, `--display`, `--mypy`, or `-c` (in which case it uses the same target for everything).
+The interpreter, `-c`, and code that's piped into `coconut` are compiled for the version of Python that they're running on (`--target sys`), since nothing else will run them, unless you pass a `--target`, `--display`, `--mypy`, or `--pyright`, or `-c` along with files to compile (in which case everything uses the same target).
 
 In the interpreter, `await`, `async for`, and `async with` can be used outside of a function, as in a notebook or with `python -m asyncio` (on Python 3.8 and above). Everything you enter shares one event loop, which runs only while something you've entered is being awaited, so functions like `asyncio.run` still work, but `asyncio.create_task` has to be called from an `async` function.
 
@@ -419,7 +419,7 @@ That's done whenever the version of Python running Coconut can run code compiled
 
 If the version of Python that the compiled code will be running on is known ahead of time, a target should be specified with `--target`. The given target will only affect the compiled code and whether or not [syntax that needs a newer Python](#backported-python-features) is allowed. Where Python syntax differs across versions, Coconut syntax will always follow the latest Python 3 across all targets. The supported targets are:
 
-- `universal`, `univ` (the default, other than [in the interpreter](#usage)): will work on _any_ of the below
+- `universal`, `univ` (the default, other than [in the interpreter and for `-c`](#usage)): will work on _any_ of the below
 - `2`, `2.6`: will work on any Python `>= 2.6` but `< 3`
 - `2.7`: will work on any Python `>= 2.7` but `< 3`
 - `3`, `3.2`: will work on any Python `>= 3.2`

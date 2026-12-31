@@ -218,7 +218,8 @@ class LazyCompiler(object):
     def get_cli_args(self):
         """Get the Coconut CLI args that can be used to set up an equivalent compiler."""
         args = self.command.settings.get_cli_args()
-        # (without a --target, what's run with -c is compiled for any Python, but what it imports is only compiled to be run by this one)
+        # (without a --target, what's run with -c while compiling files is compiled for any Python, as they are, but what it imports is only
+        #  compiled to be run by this one)
         if self.command.default_interpreter_target is not None:
             args = [arg for arg in args if not arg.startswith("--target=")] + ["--target=" + self.command.default_interpreter_target]
         return args
@@ -237,7 +238,7 @@ class Command(object):
     unfinished_input = ""  # the lines before the ones that the interpreter is prompting for, if they're part of the same input
     whole_input = ""  # all of the lines of the interpreter's last input
     finished_input = None  # the last input that needs_more_input found to be complete
-    default_interpreter_target = None  # what to compile the interpreter's input for, if not the same as everything else
+    default_interpreter_target = None  # what to compile the interpreter's, -c's, and piped input for, if not the same as everything else
     background_setup = None  # the BackgroundCall setting up the compiler and the Runner, while the interpreter's prompt comes up (see start_running)
     executor = None  # runs --jobs
     unfinished_jobs = ()  # the paths that executor hasn't finished compiling, in the order that it compiles them in
@@ -743,6 +744,8 @@ class Command(object):
             # handle extra cli tasks
             if args.code is not None:
                 self.set_current_dir_first()
+                if not args.source:
+                    self.use_interpreter_target()
                 self.execute(self.parse_block(args.code), filename="<coconut -c>", register_errors=True, source=args.code)
             got_stdin = False
             if args.jupyter is not None:
@@ -754,6 +757,8 @@ class Command(object):
                 read_stdin = self.read_stdin("<stdin>")[0].replace("\r\n", "\n").replace("\r", "\n")
                 if read_stdin:
                     self.set_current_dir_first()
+                    if not args.source:
+                        self.use_interpreter_target()
                     self.execute(self.parse_block(read_stdin), filename="<stdin>", register_errors=True, source=read_stdin)
                     got_stdin = True
             if args.interact or (
@@ -1780,7 +1785,7 @@ class Command(object):
         return self.prompt.clear_screen()
 
     def use_interpreter_target(self):
-        """Without a --target, have the interpreter compile its input for the Python it's running on, since nothing else will
+        """Without a --target, compile the input of the interpreter, -c, or a pipe for the Python it's running on, since nothing else will
         run it (unless --display shows what it's compiled to, or earlier code has already been run in the same variables)."""
         if self.default_interpreter_target is not None and (self.runner is None or not self.runner.has_run_header):
             _, args = self.settings.__reduce__()
