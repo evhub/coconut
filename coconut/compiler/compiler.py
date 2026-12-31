@@ -233,7 +233,7 @@ from coconut.terminal import (
 from coconut.compiler.match_iterators import (
     share_iterators,
 )
-from coconut.compiler.error_recovery import SourceRepairer
+from coconut.compiler.error_recovery import SourceRepairer, get_fix_finders
 from coconut.compiler.nested_calls import (
     Loop,
     split_nested_calls,
@@ -299,6 +299,10 @@ from coconut.compiler.grammar import (
 from coconut.compiler.parse_errors import (
     char_message,
     diagnose_parse_error,
+    find_unclosed_string,
+    misindented_statement,
+    misplaced_bracket,
+    unexpected_token,
     match_after_for_message,
     missing_operand_in_brackets_message,
     missing_operand_message,
@@ -3170,6 +3174,16 @@ class Compiler(Grammar, CompilerSettings):
             else:
                 extra = None
 
+        # if we can't explain the error, say what the parser didn't expect
+        is_unexplained = include_causes and message is None and highest_parse_loc is not None
+        if is_unexplained:
+            message, loc = unexpected_token(original, clip(max(raw_loc, highest_parse_loc), max=len(original)))
+            endpoint = loc
+            startpoint = None
+            if ln is not None and self.outer_ln is None:
+                ln = self.adjust(lineno(loc, original))
+                ln_is_loc_line = True
+
         # use startpoint if appropriate
         if startpoint is None:
             use_startpoint = False
@@ -3251,6 +3265,7 @@ class Compiler(Grammar, CompilerSettings):
         if suggestion is not None and suggestion[0] and suggestion[0] != suggestion[1]:
             err.suggestion = tuple(suggestion)
             err.keeps_meaning = keeps_meaning
+        err.is_unexplained = is_unexplained
         if is_parse_err and highest_parse_loc is not None:
             err.at_end = "\n" not in original[max(raw_loc, highest_parse_loc):].rstrip()
         return err
@@ -4861,9 +4876,84 @@ class Compiler(Grammar, CompilerSettings):
             raised_err = err
         if isinstance(raised_err, CoconutStyleError):
             raised_err = self.add_other_style_errs(raised_err, inputstring, parser, preargs, postargs, **parse_kwargs)
+        if raised_err.is_unexplained or not (
+            isinstance(raised_err, (CoconutStyleError, CoconutTargetError, CoconutInternalException))
+            # (what's wrong is already clear)
+            or self.clear_err_msg_regex.search(raised_err.bare_message)
+        ):
+            raised_err = self.explain_with_fix(raised_err, parser, preargs, postargs, parse_kwargs)
         if self.finds_other_errs:
             raised_err = self.add_other_syntax_errs(raised_err, inputstring, parser, preargs, postargs, **parse_kwargs)
         raise raised_err
+
+    clear_err_msg_regex = lazy_compile_regex(r"' instead of '|own lines?\b|go in an indented block")
+
+    def explain_with_fix(self, err, parser, preargs, postargs, parse_kwargs):
+        """Get an error that says which token is wrong in the statement that the given parse error is about, if changing just one of them
+        gives something that can be parsed. If the error already has an explanation, only look for what's clearly wrong."""
+        if err.location is None or self.done_parsing or not self.done_preprocessing:
+            return err
+        kept_attrs = dict((attr, getattr(self, attr)) for attr in ("original_lines", "num_lines", "done_parsing", "done_preprocessing"))
+        kept_state = (self.temp_var_counts.copy(), list(self.operators), list(self.operator_repl_table)) if parse_kwargs["keep_state"] else None
+        parse_kwargs = dict(parse_kwargs, use_cache=False, codepath=None)
+
+        def get_err(code):
+            try:
+                self.parse_once(code, parser, preargs, postargs, style_errs=[], only_parse=True, **parse_kwargs)
+            except CoconutSyntaxError as new_err:
+                return new_err
+            return None
+        try:
+            for finder in get_fix_finders(self.original_lines, err.line, err.col, clear_only=not err.is_unexplained):
+                fixes = finder.get_fixes() if err.is_unexplained else finder.get_clear_fixes()
+                if not fixes:
+                    continue
+                # (just the statement has to have an error in the same place as it does in the rest of the code)
+                code_err = get_err(finder.get_code())
+                if code_err is None or code_err.line != err.line - finder.line_diff:
+                    continue
+                for fix in fixes:
+                    if get_err(finder.get_code(fix)) is None:
+                        message = fix.message
+                        # (what the grammar thinks could be wrong says more than that something shouldn't be there)
+                        cause_ind = err.bare_message.find(" (possible cause")
+                        if message.startswith("unexpected ") and cause_ind != -1:
+                            message += err.bare_message[cause_ind:]
+                        return self.with_fix(
+                            err, kept_attrs["original_lines"], message, finder.get_line_col(fix.loc[0]) + finder.get_line_col(fix.loc[1]), fix.suggestion,
+                        )
+        except CoconutException:
+            # (such as for code that's nested too deeply)
+            logger.log_exc()
+        except Exception:
+            # (a bug here shouldn't hide the actual error)
+            if DEVELOP:
+                raise
+            logger.log_exc()
+        finally:
+            for attr, value in kept_attrs.items():
+                setattr(self, attr, value)
+            if kept_state is not None:
+                self.temp_var_counts, self.operators, self.operator_repl_table = kept_state
+        return err
+
+    def with_fix(self, err, source_lines, message, location, suggestion):
+        """Get the given parse error with the given message, location in the source, and suggested fix instead of its own."""
+        line, col, end_line, end_col = location
+        snippet = source_lines[line].expandtabs(tabideal)
+        new_err = CoconutParseError(
+            message,
+            snippet,
+            len(source_lines[line][:col].expandtabs(tabideal)),
+            line + 1,
+            endpoint=len(source_lines[line][:end_col].expandtabs(tabideal)) if end_line == line else len(snippet),
+            filename=self.filename,
+        ).set_formatting(point_to_endpoint=False)
+        new_err.location = location
+        new_err.at_end = err.at_end
+        if suggestion is not None:
+            new_err.suggestion = suggestion
+        return new_err
 
     def add_other_style_errs(self, style_err, inputstring, parser, preargs, postargs, **parse_kwargs):
         """Get the error to raise for the given code, which compiling raised the given error of --strict for, with the rest of
@@ -4953,13 +5043,16 @@ class Compiler(Grammar, CompilerSettings):
         # (how much there is to parse again, rather than how long it takes, so that the errors found are always the same)
         lines_left = max_reparsed_lines_factor * len(self.original_lines) + min_reparsed_lines
         while len(errs) < max_syntax_errs:
+            # (for indentation that's likely wrong in an earlier line, replacing what doesn't go with it means that both are fine)
+            found_match = re.search(r"\(line (\d+) looks like", err.bare_message)
+            err_line = int(found_match.group(1)) - 1 if found_match else err.line
             if self.done_preprocessing:
-                start_line = repairer.clear_before(err.line)
-            if err.line >= repairer.unsure_from:
+                start_line = repairer.clear_before(err_line)
+            if err_line >= repairer.unsure_from:
                 if not repairer.remove_unsure():
                     return
             elif not repairer.repair(
-                err.line,
+                err_line,
                 err.bare_message,
                 # (pre-processing only looks at brackets, strings, and indentation)
                 is_in_header=not self.done_preprocessing or err.bare_message.startswith("expected ':'"),
@@ -5310,7 +5403,21 @@ class Compiler(Grammar, CompilerSettings):
                             # (a backslash right before the linebreak continues the string onto the next line)
                             contents = self.str_hold_contents(hold)
                             if not contents.endswith("\n") or count_end(contents[:-1], "\\") % 2 != 1:
-                                raise self.make_err(CoconutSyntaxError, "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", inputstring, i, reformat=False)
+                                # (pointing at where the string starts, unless that's on a line before this one)
+                                line_start = inputstring.rfind("\n", 0, i) + 1
+                                if hold["loc"] >= line_start:
+                                    err_loc = line_start + find_unclosed_string(inputstring[line_start:i], hold["loc"] - line_start)
+                                    err_kwargs = {"endpoint": err_loc + 1}
+                                else:
+                                    err_loc, err_kwargs = i, {}
+                                raise self.make_err(
+                                    CoconutSyntaxError,
+                                    "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)",
+                                    inputstring,
+                                    err_loc,
+                                    reformat=False,
+                                    **err_kwargs  # no comma for py2
+                                )
                         # (the line break gets compiled to one, after which comes the next line, unless it's in an f string expr,
                         #  in which case what's on the next line gets compiled to part of the last line that isn't skipped)
                         skip = self.adjust(lineno(i, inputstring))
@@ -5740,6 +5847,7 @@ class Compiler(Grammar, CompilerSettings):
 
         # [(open_char, line, col_ind, adj_ln, line_id) at which the open was seen, oldest to newest]
         opens = []
+        stmt_lns = []  # the lines that statements start on
         # indentation levels at which a return/raise/break/continue statement has ended the current block
         terminal_indents = set()
         # (line number, line) for each of the lines that new[-1] is made of
@@ -5791,6 +5899,7 @@ class Compiler(Grammar, CompilerSettings):
                 # (as in Python, the indentation starts after any form feed at the start of the line)
                 line = line[line.rfind("\x0c", 0, len(line) - len(line.lstrip())) + 1:]
                 continued_lines = [(self.adjust(ln), line)]
+                stmt_lns.append(ln)
                 check = self.leading_whitespace(line, self.adjust(ln))
                 terminal_indents = self.check_unreachable(line, check, ln, terminal_indents)
                 if current is None:
@@ -5817,6 +5926,16 @@ class Compiler(Grammar, CompilerSettings):
                             "inconsistent use of tabs and spaces in indentation (this line's indentation isn't the same"
                             + " as any enclosing block's, since one uses tabs where the other uses spaces)"
                         )
+                    else:
+                        stmts = [
+                            (len(self.leading_whitespace(stmt_line).expandtabs(tabideal)), rem_comment(stmt_line).strip())
+                            for stmt_line in (lines[stmt_ln - 1] for stmt_ln in stmt_lns)
+                        ]
+                        misindented = misindented_statement(stmts, len(stmts) - 1, lambda ind: self.adjust(stmt_lns[ind]))
+                        if misindented is not None:
+                            message, ind = misindented
+                            stmt_line, stmt_ln = lines[stmt_lns[ind] - 1].rstrip(), self.adjust(stmt_lns[ind])
+                            raise self.make_err(CoconutSyntaxError, message, stmt_line, len(self.leading_whitespace(stmt_line)), stmt_ln)
                     raise self.make_err(CoconutSyntaxError, message, line, 0, self.adjust(ln), endpoint=len(check))
                 new.append(line)
                 last_split = None
@@ -5828,21 +5947,28 @@ class Compiler(Grammar, CompilerSettings):
                     opens.append((c, line, i, self.adjust(ln), line_id))
                 elif c in close_chars:
                     if not opens:
+                        # (line can have indentation markers at the start)
+                        self.check_misplaced_bracket(lines, ln - 1, len(lines[ln - 1].rstrip()) - len(line) + i)
                         raise self.make_err(CoconutSyntaxError, "unmatched close " + repr(c), line, i, self.adjust(ln))
-                    open_char, _, open_col_ind, _, open_line_id = opens.pop()
+                    open_char, _, open_col_ind, open_adj_ln, open_line_id = opens.pop()
                     if c != close_char_for(open_char):
                         if open_line_id is line_id:
+                            on_line = ""
                             err_kwargs = {"loc": open_col_ind, "endpoint": i}
                         else:
+                            self.check_misplaced_bracket(lines, ln - 1, len(lines[ln - 1].rstrip()) - len(line) + i)
+                            on_line = " on line " + str(open_adj_ln)
                             err_kwargs = {"loc": i}
                         raise self.make_err(
                             CoconutSyntaxError,
-                            "mismatched open " + repr(open_char) + " and close " + repr(c),
+                            "mismatched open " + repr(open_char) + on_line + " and close " + repr(c),
                             original=line,
                             ln=self.adjust(ln),
                             **err_kwargs
                         ).set_formatting(point_to_endpoint=True)
 
+        if opens:
+            self.check_misplaced_bracket(lines)
         self.set_skips(skips)
         if new:
             last_line = rem_comment(new[-1])
@@ -5852,6 +5978,13 @@ class Compiler(Grammar, CompilerSettings):
             raise self.make_err(CoconutSyntaxError, "unclosed open " + repr(open_char), open_line, open_col_ind, open_adj_ln)
         new.append(closeindent * len(levels))
         return "\n".join(new)
+
+    def check_misplaced_bracket(self, lines, *err_loc):
+        """Raise an error for the bracket that's likely wrong (see misplaced_bracket), if it isn't where the error was found."""
+        misplaced = misplaced_bracket(lines, lambda ln: self.adjust(ln + 1), *err_loc)
+        if misplaced is not None:
+            message, ln, col = misplaced
+            raise self.make_err(CoconutSyntaxError, message, lines[ln].rstrip(), col, self.adjust(ln + 1))
 
     def add_continued_line(self, continued_lines, ln, line):
         """Record that the statement on the given lines continues on the given line."""
