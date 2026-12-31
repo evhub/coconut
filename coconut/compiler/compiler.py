@@ -12528,6 +12528,8 @@ def __new__({new_cls}, {match_func_paramdef}):
             matching=matching,
             arg_tuple=tuple_str_of(matcher.name_list),
         ))
+        if self.match_func_params_annotated():
+            new_def += "if not TYPE_CHECKING: _coconut.unannotate_match(__new__)\n"
         replace_def = self.match_data_replace_def(loc, matches, matcher.name_list)
         field_types = self.match_data_field_types(loc, matches, matcher.name_list)
         namedtuple_call = self.make_namedtuple_call(name, matcher.name_list, types=field_types)

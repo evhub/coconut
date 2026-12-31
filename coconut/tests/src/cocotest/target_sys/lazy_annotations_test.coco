@@ -62,6 +62,24 @@ class WithClassNames:
         def n(self) -> W = self.W()
 
 # (including private ones, whose names Python mangles)
+# pattern-matching functions whose arguments don't get annotations
+class Unannotated:
+    match def m(self, int(x)) = x
+    match def returns(self, int(x)) -> Later = Later()
+    match def two_names(self, [x, *_] as y as z) = x
+    @staticmethod
+    match def s(int(x)) = x
+    case def cases:
+        case(self, int(x)) = x
+    copyclosure match def copied(self, int(x)) = x
+    match def added(self, int(x)) = x
+    addpattern def added(self, str(x)) = x
+match data UnannotatedData(int(x))
+match def added_to(int(x)) = x
+base_added_to: typing.Any = added_to
+addpattern def added_to(str(x)) = x
+unannotated_lambda = match def (int(x)) => x
+
 class WithPrivateNames:
     class __U:
         pass
@@ -477,6 +495,15 @@ def lazy_annotations_test() -> bool:
     assert WithClassNames.Nested.n.__annotations__ == {"return": W}, WithClassNames.Nested.n.__annotations__
 
     PrivateU = WithPrivateNames().get_U()
+    unannotated_funcs: list[typing.Any] = [
+        Unannotated.m, Unannotated.two_names, Unannotated.s, Unannotated.cases, Unannotated.copied, UnannotatedData.__new__, base_added_to, unannotated_lambda,
+        *getattr(Unannotated.added, "patterns"), *getattr(added_to, "patterns"),
+    ]
+    for unannotated in unannotated_funcs:
+        assert unannotated.__annotations__ == {} == typing.get_type_hints(unannotated), (unannotated, unannotated.__annotations__)
+        assert not getattr(unannotated, "__annotate__", None) or unannotated.__annotate__(1) == {}
+        assert "_coconut" not in str(inspect.signature(unannotated)) or unannotated in (Unannotated.two_names, UnannotatedData.__new__)
+    assert Unannotated.returns.__annotations__ == {"return": Later} == typing.get_type_hints(Unannotated.returns)
     assert WithPrivateNames.__annotations__ == {"y": PrivateU, "z": PrivateU}, WithPrivateNames.__annotations__
     assert WithPrivateNames.attr.__annotations__ == {"x": PrivateU, "return": PrivateU}, WithPrivateNames.attr.__annotations__
     assert WithPrivateNames.attr_cases.__annotations__ == {"u": PrivateU, "return": PrivateU}, WithPrivateNames.attr_cases.__annotations__

@@ -4086,6 +4086,7 @@ class _coconut_base_pattern_func(_coconut_base_callable):{COMMENT.no_slots_to_al
     def __reduce__(self):
         return _coconut_name_to_pickle_by(self) or (self.__class__, _coconut.tuple(self.patterns)){COMMENT.pickle_by_name_since_the_patterns_have_the_same_name_as_this}
 def _coconut_mark_as_match(base_func):{COMMENT._coconut_is_match_is_used_above_and_in_main_coco}
+    _coconut.unannotate_match(base_func)
     base_func._coconut_is_match = True
     return base_func
 _coconut_mark_new_as_match = _coconut_mark_as_match{COMMENT.type_checkers_see_what_this_marks_as_it_is_defined}
@@ -4106,9 +4107,8 @@ def _coconut_match_params(all_params, annotations=None, closure=None, classdict=
     if annotations is None:
         signature = _coconut_lazy_signature(params_tuple)
         def mark(base_func):
-            base_func._coconut_is_match = True
             base_func.__signature__ = signature
-            return base_func
+            return _coconut_mark_as_match(base_func)
         _coconut_match_params_decorators[all_params] = mark{COMMENT.functions_with_the_same_parameters_can_share_a_signature_that_has_no_annotations}
     else:
         def mark(base_func):
@@ -4118,7 +4118,7 @@ def _coconut_match_params(all_params, annotations=None, closure=None, classdict=
             return base_func
     return mark
 _coconut_new_match_params = _coconut_match_params
-def _coconut_annotate_match(func, annotations, closure, classdict):
+def _coconut_annotate_match(func, annotations=(), closure=None, classdict=None):
     """Replace the annotations of the parameters of a pattern-matching function (see _coconut_match_params)."""
     def get_annotations(func_annotations):
         new_annotations = _coconut.dict(annotations)
