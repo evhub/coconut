@@ -9680,7 +9680,8 @@ assert not imported, imported
                     assert "mixed_pkg/sub/b.coco\", line 2\n" in output, output
                     assert "SyntaxError: found undefined name 'missing'" in output, output
                     # (where a Python test file that imports Coconut code gets an error from is shown in terms of the source too)
-                    assert "\nmixed_pkg/a.coco:1: in <module>\n    from .sub.b import id_\n" in output, output
+                    #  (without how it was imported)
+                    assert "\nmixed_pkg/a.coco:1: in <module>\n    from .sub.b import id_\nE  " in output and "importlib" not in output, output
 
                 # Coconut's own functions aren't in tracebacks, so it's the function that called one that's shown in full
                 write("sub/b.coco", "def id_(x) = (raise)(ValueError(x))\n")

@@ -359,7 +359,11 @@ def pytest_make_collect_report(collector):
     report = outcome.get_result()
     # (an error importing a Python test file, where Coconut code that it imports can be what raised it, is already formatted)
     if isinstance(getattr(report.longrepr, "longrepr", None), str) and not collector.config.getoption("fulltrace", False):
-        report.longrepr.longrepr = show_source_in_text(report.longrepr.longrepr)
+        # (which, for a SyntaxError, pytest doesn't leave how it imported the file out of)
+        report.longrepr.longrepr = text_frame_line_regex.sub(
+            lambda match: "" if is_import_path(match.group("path")) else match.group(),
+            show_source_in_text(report.longrepr.longrepr),
+        )
     show_coconut_source(report, collector.config)
 
 
@@ -369,6 +373,8 @@ def pytest_make_collect_report(collector):
 
 # matches an entry of an already formatted pytest traceback in the short style (along with what marks where in its line the error is)
 text_frame_regex = re.compile(r"^(?P<path>.+):(?P<lineno>\d+): in (?P<name>.+)\n    .+$(?:\n +\^+$)?", re.M)
+# matches the same, along with the end of its last line
+text_frame_line_regex = re.compile(text_frame_regex.pattern + r"\n?", re.M)
 # matches the line that says where a function is in pytest's error for a fixture that it couldn't find
 fixture_error_loc_regex = re.compile(r"file (.+), line (\d+)$")
 # matches a line of the local variables that pytest's --showlocals shows that starts a new variable
@@ -377,9 +383,9 @@ local_var_regex = re.compile(r"(\w+) +=")
 closing_line_regex = re.compile(r"\s*[)\]}|]+,?\s*$")
 
 
-def is_conftest_import_entry(entry):
-    """Whether to show an entry of the traceback of an error importing a conftest.py, rather than it being part of how pytest imports it."""
-    return not {"_pytest", "pluggy", "importlib"}.intersection(str(entry.path).split(os.sep)) and not str(entry.path).startswith("<frozen ")
+def is_import_path(path):
+    """Whether what's at the given path in the traceback of an error importing something is part of how Python or pytest imports things."""
+    return path.startswith("<frozen ") or bool({"_pytest", "pluggy", "importlib"}.intersection(path.replace("\\", "/").split("/")))
 
 
 def format_conftest_error(err):
@@ -388,7 +394,7 @@ def format_conftest_error(err):
     cause = getattr(err, "cause", None) or err.excinfo[1]
     hide_headers()
     excinfo = pytest.ExceptionInfo.from_exc_info((type(cause), cause, cause.__traceback__))
-    excinfo.traceback = excinfo.traceback.filter(is_conftest_import_entry)
+    excinfo.traceback = excinfo.traceback.filter(lambda entry: not is_import_path(str(entry.path)))
     shown = str(excinfo.getrepr(style="short", chain=False) if excinfo.traceback else excinfo.exconly())
     return "ImportError while loading conftest '{path}'.\n".format(path=err.path) + show_source_in_text(shown)
 
