@@ -21,6 +21,7 @@ from coconut.root import *  # NOQA
 
 import unittest
 import sys
+import errno
 import os
 import re
 import shutil
@@ -142,6 +143,9 @@ auto_compilation(False)
 logger.verbose = property(lambda self: True, lambda self, value: print("WARNING: ignoring attempt to set logger.verbose = {value}".format(value=value)))
 
 os.environ["PYDEVD_DISABLE_FILE_VALIDATION"] = "1"
+
+# the pytests that these tests start only use the options that the tests give them, whatever the ones for running the tests are
+os.environ.pop("PYTEST_ADDOPTS", None)
 
 TEST_ALL = get_bool_env_var("COCONUT_TEST_ALL", True)
 
@@ -6244,7 +6248,7 @@ print("<success>")
         try:
             install_code = """import os, sys, time
 import coconut.command.util as util
-kind, go_path, util.base_stub_dir = sys.argv[1:]
+kind, checked, go_path, util.base_stub_dir = sys.argv[1:]
 if "copy" in kind:
     # as on Windows when making links isn't allowed
     def symlink(*args, **kwargs):
@@ -6260,7 +6264,7 @@ for i in range(20):
     util.update_pyright_config("3." + str(8 + i % 5))
     stubs_dir = util.set_mypy_path()
     # what one process is using is never gone because of another one (where links can be replaced, and they all do the same thing)
-    if kind in ("link", "copy"):
+    if checked:
         for name in ("__coconut__/__init__.pyi", "_coconut/__init__.pyi", "coconut/api.pyi"):
             assert os.path.getsize(os.path.join(stubs_dir, name)), name
 """
@@ -6311,7 +6315,7 @@ for i in range(20):
                 env = os.environ.copy()
                 env["COCONUT_HOME"] = coconut_home
                 procs = [
-                    subprocess.Popen([sys.executable, "-c", install_code, kind, go_path, src_dir], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    subprocess.Popen([sys.executable, "-c", install_code, kind, "yes" if kinds in (("link",), ("copy",)) else "", go_path, src_dir], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                     for kind in kinds * (8 // len(kinds))
                 ]
                 try:
@@ -6395,7 +6399,7 @@ for i in range(20):
             def replace(old, new):
                 tries.append(new)
                 if len(tries) < 3:
-                    raise PermissionError("in use")
+                    raise PermissionError(errno.EACCES, "in use")
                 old_replace(old, new)
 
             with using_temp_files({"a.txt": "old"}) as temp_dir:
@@ -9588,7 +9592,8 @@ assert not imported, imported
                     "  def lost(nope) = 1",
                     "E       fixture 'nope' not found",
                 ]
-                test_path = os.path.join(os.path.realpath(temp_dir), "test_fix.coco")
+                # (the working directory is always the real path, except on Windows)
+                test_path = os.path.join(temp_dir if WINDOWS else os.path.realpath(temp_dir), "test_fix.coco")
                 assert lines[start:start + len(expected)] == [line.format(path=test_path) for line in expected], stdout
                 assert test_path + ":2" in lines, stdout
 
