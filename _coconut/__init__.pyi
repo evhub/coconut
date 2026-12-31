@@ -401,6 +401,7 @@ class _DefaultedDataType(_t.Protocol):
     _coconut_data_defaults: _t.Mapping[int, None]
 _T_data = _t.TypeVar("_T_data", bound=_t.Type[_DataType])
 _T_cls = _t.TypeVar("_T_cls", bound=type)
+_T_named_tuple = _t.TypeVar("_T_named_tuple", bound=_t.Type[_t.NamedTuple])
 _P_cls = _ParamSpec("_P_cls")
 # match_class(cls, cls) gives the class to match against in the code that only type checkers see, which
 #  is Any when Python's class patterns would match differently than Coconut's or wouldn't work at all:
@@ -414,12 +415,25 @@ def match_class(cls: _t.Type[_StarredDataType], cls_again: object) -> _t.Any: ..
 def match_class(cls: _t.Type[_DataTypeWithPattern[_T_pattern]], cls_again: object) -> _t.Type[_T_pattern]: ...
 @_t.overload
 def match_class(cls: _T_data, cls_again: _t.Callable[_P_cls, object]) -> _T_data: ...
+if not MYPY:
+    # (which Pyright doesn't do, so it can know what's in a named tuple)
+    @_t.overload
+    def match_class(cls: _T_named_tuple, cls_again: _t.Callable[_P_cls, object]) -> _T_named_tuple: ...
 @_t.overload
 def match_class(cls: _t.Type[_t.Tuple[_t.Any, ...]], cls_again: object) -> _t.Any: ...
 @_t.overload
 def match_class(cls: _T_cls, cls_again: _t.Callable[_P_cls, object]) -> _T_cls: ...
 @_t.overload
 def match_class(cls: object, cls_again: object) -> _t.Any: ...
+# what type checkers match the patterns that Python doesn't have for the items of an iterable against: all of its items, and an
+#  iterator, a list, and a tuple of the ones that a name captures (which type checkers take to be a sequence of these four things).
+#  What's left of a union can also be something that isn't iterable, which the patterns then don't match
+@_t.overload
+def matched_iterable(item: _t.Union[int, float, None]) -> _t.Tuple[()]: ...  # type: ignore[overload-overlap]
+@_t.overload
+def matched_iterable(item: _t.Union[_t.Iterable[_T_instance], int, float, None]) -> _t.Tuple[_t.List[_T_instance], _t.Iterator[_T_instance], _t.List[_T_instance], _t.Tuple[_T_instance, ...]]: ...
+@_t.overload
+def matched_iterable(item: object) -> _t.Any: ...
 def _same_instance(item: _T_instance) -> _T_instance: ...
 # what type checkers see (. matches <pattern>) as, given the function that it compiles to, going by what that says about what matches,
 #  if anything (which can't be an overload of one function, since to MyPy, a function that takes an Any could match any of them),

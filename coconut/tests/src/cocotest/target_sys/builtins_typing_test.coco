@@ -674,6 +674,73 @@ def not_pattern_nums(fig: Fig, num: int | str | None, maybe: MaybeNum, pair: (in
         assert_type(still_there, int | str)
     return [total, size, found, pair_sum]
 
+# names that patterns for strings, for any iterable, and for finding something bind, and starred names in tuple patterns
+def bound_types(line: str, data_: bytes, figs: Iterable[Fig], nums: List[int]?, pair: Tuple[int, int, int]) -> List[object]:
+    found: List[object] = []
+    match line:
+        case "#" + name + "=" + value:
+            if TYPE_CHECKING:
+                assert_type(name, str)
+                assert_type(value, str)
+            found += [name, value]
+        case f"{len(line)}" + after as whole:
+            if TYPE_CHECKING:
+                assert_type(after, str)
+                assert_type(whole, str)
+            found.append(after)
+    match b"a" + data_rest in data_:
+        if TYPE_CHECKING:
+            assert_type(data_rest, bytes)
+        found.append(data_rest)
+    match figs |> reiterable:
+        case [Circ(fst_r), second] :: figs_left:
+            if TYPE_CHECKING:
+                assert_type(fst_r, int)
+                assert_type(second, Circ | Rect | Dot)
+                assert_type(figs_left, Iterator[Circ | Rect | Dot])
+            found += [fst_r, second, figs_left |> list]
+        case (| Rect(w, _), *lazy_left |):
+            if TYPE_CHECKING:
+                assert_type(w, int)
+                assert_type(lazy_left, List[Circ | Rect | Dot])
+            found += [w, lazy_left]
+        case (| only |):
+            if TYPE_CHECKING:
+                assert_type(only, Circ | Rect | Dot)
+            found.append(only)
+        case init :: [_, Dot()]:
+            if TYPE_CHECKING:
+                assert_type(init, Tuple[Circ | Rect | Dot, ...])
+            found.append(init)
+        case every:
+            if TYPE_CHECKING:
+                assert_type(every, reiterable[Circ | Rect | Dot])
+    match nums:
+        case [*before, 0, neg, *_] if neg < 0:
+            if TYPE_CHECKING:
+                assert_type(before, List[int])
+                assert_type(neg, int)
+            found += [before, neg]
+        case None:
+            found.append(None)
+    (one,) + others = pair
+    if TYPE_CHECKING:
+        assert_type(one, int)
+        assert_type(others, Tuple[int, ...])
+    return found + [one, others]
+
+case def bound_case_types:
+    type (figs: Iterable[Fig], line: str, nums: Tuple[int, ...]) -> List[object]
+    case([fst] :: figs_left, "a" + after, (num,) + others) =
+        if TYPE_CHECKING:
+            assert_type(fst, Circ | Rect | Dot)
+            assert_type(figs_left, Iterator[Circ | Rect | Dot])
+            assert_type(after, str)
+            assert_type(num, int)
+            assert_type(others, Tuple[int, ...])
+        [fst, figs_left |> list, after, num, others]
+    case(_, _, _) = []
+
 # (including for exhaustiveness, so these don't need to return anything else)
 def not_circ(fig: Fig) -> str:
     match fig:
@@ -1904,6 +1971,13 @@ def match_narrowing_test() -> bool:
     assert not_pattern_nums(Rect(1, 2), 7, MaybeNum(3), (1, 2)) == [17, 2, 3, 3]
     assert not_pattern_nums(Dot(), "ab", MaybeNum(None), (None, "a")) == [12, 1, -1, 0]
     assert not_pattern_nums(Circ(4), 1, MaybeNum(None), (1, "a")) == [11, 4, -1, 0]
+    assert bound_types("#a=b", b"abc", [Circ(1), Dot(), Dot()], [1, 0, -1, 2], (1, 2, 3)) == ["a", "b", b"bc", 1, Dot(), [Dot()], [1], -1, 1, (2, 3)]
+    rect_and_dot: List[Fig] = [Rect(1, 2), Dot()]
+    assert bound_types("1.", b"", iter(rect_and_dot), None, (1, 2, 3)) == [".", 1, [Dot()], None, 1, (2, 3)]
+    assert bound_types("", b"", [Dot(), Dot(), Dot()], [0, 1], (1, 2, 3)) == [(Dot(),), 1, (2, 3)]
+    assert bound_types("", b"", (Dot(),), [], (1, 2, 3)) == [Dot(), 1, (2, 3)]
+    assert bound_case_types([Dot(), Circ(1)], "abc", (1, 2)) == [Dot(), [Circ(1)], "bc", 1, (2,)]
+    assert bound_case_types([], "abc", (1, 2)) == []
     assert [not_circ(fig) for fig in (Circ(0), Circ(1), Dot())] == ["empty", "not empty", "not empty"]
     assert [add_nums(1, 2), add_nums(None, "abc"), add_nums(None, 1)] == [3, 3, 0]
     assert matched_sizes(Rect(8, 9), {"b": 1}, 2, FigHolder(None), 7) == [0, 8, 0, 2, 1, 2, 4] and matched_sizes(Dot(), None, None, FigHolder(None), 7) == []
