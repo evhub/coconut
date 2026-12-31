@@ -15469,6 +15469,11 @@ __slots__ = (){slots_type}
         # (pickling and copying use the fields rather than __new__, which may not take them, unless the body customizes them)
         if not any(self.data_body_overrides(body_code, shared_code, method_name) for method_name in ("__reduce__", "__reduce_ex__", "__getnewargs__", "__getnewargs_ex__")):
             own_methods.append("__reduce__ = _coconut_data_reduce")
+        # (tuple doesn't have these, so any that the data type's other base classes define would otherwise be used, where object's
+        #  __reduce_ex__ goes through __reduce__)
+        for method_name, method_val in (("__reduce_ex__", "_coconut.object.__reduce_ex__"), ("__reversed__", "_coconut.data_reversed")) if has_bases else ():
+            if not self.data_body_overrides(body_code, shared_code, method_name):
+                own_methods.append(method_name + " = " + method_val)
         # (type checkers already see the methods that these replace as having the types that they have)
         if own_methods:
             all_extra_stmts += "if not TYPE_CHECKING:\n" + openindent + "\n".join(own_methods) + "\n" + closeindent

@@ -398,6 +398,19 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
         method = _coconut.next_data_method(self, "__rmul__", _coconut.data_rmul)
         return _coconut.NotImplemented if method is None else method(other)
     @staticmethod
+    def unannotate_match(func):
+        """Remove the annotations of the parameters that the given pattern-matching function matches its patterns against, which are only for type checkers."""
+        if _coconut_sys.version_info >= (3, 14):
+            if func.__annotate__ is not None:
+                _coconut_annotate_match(func)
+        elif _coconut.getattr(func, "__annotations__", None):
+            func.__annotations__ = {lbrace}"return": func.__annotations__["return"]{rbrace} if "return" in func.__annotations__ else {empty_dict}
+    def data_reversed(self):
+        """The __reversed__ of a data type with base classes, which goes through its own __len__ and __getitem__, as reversed does for a data type without any, rather than being the one that they define, if any."""
+        return (self[i] for i in _coconut.range(_coconut.len(self) - 1, -1, -1))
+    data_reversed._coconut_is_derived = True{COMMENT.so_that_derive_data_methods_doesnt_take_it_for_one_that_the_data_type_defines}
+    data_reversed = staticmethod(data_reversed)
+    @staticmethod
     def data_fields_make(cls, iterable, _new=tuple.__new__, _tuple=tuple, _len=len):
         """The _make of a data type, which counts the fields it gets without going through its __len__ (which namedtuple's goes through)."""
         fields = _tuple(iterable)

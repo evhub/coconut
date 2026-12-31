@@ -4,6 +4,7 @@ lazy import \collections.abc
 lazy from collections import OrderedDict
 import array
 import platform
+import pickle
 import weakref
 import sys
 import time
@@ -1981,6 +1982,14 @@ def consistent_iterators_test() -> bool:
     class OnlyReversible:
         def __reversed__(self) = iter([2, 1])
     assert list(reversed(OnlyReversible())) == [2, 1] and next(reversed(OnlyReversible())) == 2
+    # (a data type doesn't get its __reversed__ or its pickling from a class it inherits from, as for the other methods it has)
+    for from_wrong in (FromWrongMethods(1, 2), FromFromWrong(1, 2), WrongVariant(1, 2)):
+        assert list(reversed(from_wrong)) == [2, 1] == list(py_reversed(from_wrong)), from_wrong
+        for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+            assert pickle.loads(pickle.dumps(from_wrong, protocol)) == from_wrong, from_wrong
+        assert copy_module.copy(from_wrong) == from_wrong == copy_module.deepcopy(from_wrong)
+    assert list(reversed(NoFieldsFromWrong())) == [] and list(reversed(OwnReversed(1, 2))) == ["own"] == list(reversed(SharedReversed(1, 2)))
+    assert list(reversed(OwnItems(1, 2))) == [20, 10, 0] and pickle.loads(pickle.dumps(OwnItems(1, 2))) == "own"
 
     # nothing that looks at an object changes what it's equal to or its hash
     for made in (map(abs, (1, 2)), zip((1, 2), (3,)), flatten(((1,), (2,))), enumerate((1, 2)), thread_map(abs, (1, 2)), cycle((1, 2), 2)):
