@@ -6575,8 +6575,11 @@ for i in range(20):
             write_files("mixed", {"a.coco": "x = 1"})
             with open(os.path.join(package_dir, "mixed", "__init__.py"), "w"):
                 pass
-            stdout, stderr, retcode = call_output(["coconut", os.path.join(package_dir, "mixed"), "--strict"], color=False)
-            assert retcode == 0 and "missing __init__" not in "".join(stdout + stderr), (stdout, stderr)
+            #  (and neither is one in a folder of tests for pytest)
+            write_files("tests", {"test_a.coco": "x = 1", "b_test.coco": "x = 1"})
+            for directory in ("mixed", "tests"):
+                stdout, stderr, retcode = call_output(["coconut", os.path.join(package_dir, directory), "--strict"], color=False)
+                assert retcode == 0 and "missing __init__" not in "".join(stdout + stderr), (stdout, stderr)
         finally:
             shutil.rmtree(package_dir)
 

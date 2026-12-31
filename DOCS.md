@@ -453,7 +453,7 @@ If the `--strict` (`-s` for short) flag is enabled, Coconut will perform additio
 - errors instead of warnings for the warnings that [Python's own compiler gives](#compatible-python-versions) (e.g. for `x is 1`; unless they have a `# NOQA` or `# noqa` comment),
 - warning on `import *` (which keeps Coconut from finding undefined names; unless it has a `# NOQA` or `# noqa` comment),
 - warning on semicolons at the ends of lines,
-- warning on missing `__init__.coco` files when compiling in `--package` mode,
+- warning on missing `__init__.coco` files when compiling in `--package` mode (other than in folders of tests for `pytest`),
 - throwing errors on various style problems (see list below).
 
 The issues which will cause `--strict` to throw an error are below. Coconut also warns about the ones that are mistakes, or that there's always a better way to write, without `--strict`, but not about the ones that are just style conventions:

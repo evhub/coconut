@@ -1303,10 +1303,12 @@ class Command(object):
             if any(os.path.exists(os.path.join(check_dir, "__init__" + ext)) for ext in code_exts):
                 package_level = levels_up
             else:
-                # (in a package that's only partly in Coconut, the __init__ can be a Python file)
+                # (in a package that's only partly in Coconut, the __init__ can be a Python file, and folders of tests for pytest,
+                #  which finds them by these names, usually don't have one)
                 if (
                     levels_up == 0 and self.settings.strict and in_package and check_dir not in self.dirs_missing_init
                     and not os.path.exists(os.path.join(check_dir, "__init__" + comp_ext))
+                    and not re.match(r"test_|.*_test\Z", os.path.splitext(os.path.basename(codepath))[0])
                 ):
                     self.dirs_missing_init |= {check_dir}
                     logger.warn("missing __init__" + code_exts[0] + " in package", check_dir, extra="remove --strict to dismiss")
