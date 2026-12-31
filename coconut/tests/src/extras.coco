@@ -17375,6 +17375,13 @@ def f(first_arg, x):
     long_case = "case def rebuild:\n    case(example, ()) = example\n    case(example, xs if len(xs) > 1 and all(isinstance(x, int) for x in xs) and is_sorted_list(xs)) = rebuild(example, ())\n"
     assert format_code(long_case) == "case def rebuild:\n    case(example, ()) = example\n    case(\n        example,\n        xs,\n        if len(xs) > 1 and all(isinstance(x, int) for x in xs) and is_sorted_list(xs)\n    ) = rebuild(example, ())\n"
     assert_raises(=> format_code(long_call, line_length=0), CoconutException)
+    # (once one of the lines of names in an import is too long, every name in it gets its own line)
+    assert (
+        format_code("from a import (  # c\n    x, y as z,\n    # d\n    first_name, second_name, third_name,\n    w, v  # e\n)\n", line_length=40)
+        == "from a import (  # c\n    x,\n    y as z,\n    # d\n    first_name,\n    second_name,\n    third_name,\n    w,\n    v,  # e\n)\n"
+    )
+    for kept in ("from a import (\n    x, y,\n    z, w\n)\n", "from a import (b,\n    c)\n", "f(\n    x, y,\n    first_name,\n    second_name,\n    third_name_of_them,\n)\n"):
+        assert format_code(kept, line_length=40) == kept, format_code(kept, line_length=40)
     # (a guard goes on its own line, after the last parameter's trailing comma, if the parameters are on theirs)
     for code, formatted in [
         ("case def f:\n    case(\n        m,\n        g if m\n    ) = m\n    case(m, g if g) = g\n", "case def f:\n    case(\n        m,\n        g,\n        if m\n    ) = m\n    case(m, g if g) = g\n"),

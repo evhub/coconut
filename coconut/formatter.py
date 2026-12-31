@@ -1983,6 +1983,7 @@ class LineWrapper(object):
             depth = 0
             # (the last token before the line, other than comments)
             prev = None
+            splits_import = self.is_import(first.tokens) and any(self.too_long(self.lines[i]) for i in statement[1:])
             for k, i in enumerate(statement):
                 line = self.lines[i]
                 tokens = [tok for tok in line.tokens if tok.kind != COMMENT]
@@ -2006,6 +2007,11 @@ class LineWrapper(object):
                         if self.splits_params(tokens, start, end):
                             self.add_candidate(i, lambda tokens, indent: self.bracket_lines(tokens, start, end, indent, explode=True))
                             break
+                # (once one of the lines of names in an import is too long, every name in it gets its own line)
+                elif k > 0 and tokens and splits_import and self.is_balanced(tokens) and not self.too_long(line):
+                    next_tok = next((tok for i2 in statement[k + 1:] for tok in self.lines[i2].tokens if tok.kind != COMMENT), None)
+                    is_last = next_tok is not None and next_tok.kind == CLOSE
+                    self.add_candidate(i, lambda tokens, indent: self.comma_item_lines(tokens, indent, trailing_comma=is_last))
                 if tokens:
                     prev = tokens[-1]
                 for tok in line.tokens:
@@ -2013,6 +2019,12 @@ class LineWrapper(object):
                         depth += 1
                     elif tok.kind == CLOSE:
                         depth -= 1
+
+    @staticmethod
+    def is_import(tokens):
+        """Whether tokens are the first line of a from ... import ( statement whose names start on the next line."""
+        code = [tok for tok in tokens if tok.kind != COMMENT]
+        return len(code) > 2 and code[0].text in ("from", "lazy") and code[-1].text == "(" and code[-2].text == "import"
 
     def param_lines(self, statement):
         """Get the (index of the line that opens the parameters, index of the line that closes them) of a definition whose
