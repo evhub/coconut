@@ -3825,6 +3825,13 @@ line 6''')
         )
     assert parse("from os import operator \\\n    , path\nprint(operator, path)\n", "block").startswith("from os import operator\nfrom os import path\n")
     assert parse("from os import path, \\\n    operator\noperator <\\>\ndef x <\\> y = x\n", "block").startswith("from os import path\nfrom os import operator\ndef _coconut_op_")
+    # (as in Python, a blank line or comment after a backslash ends the statement)
+    assert parse("from os import operator \\\n\n", "block") == "from os import operator\n"
+    assert parse("def f(x):\n    x += 1 \\\n\n    return x \\\n    # done\n\ny = f(1) \\\n\n\nprint(y)\n", "block") == (
+        "def f(x):\n    x += 1\n    return x  # done\n\n\ny = f(1)\n\nprint(y)\n"
+    )
+    assert parse("x = (1, \\\n\n    2)\n", "block") == "x = (1, 2)\n"
+    assert_raises(=> parse("x = 1 \\\n", "block"), CoconutSyntaxError, err_has="illegal final backslash continuation")
     assert "Deprecated Coconut built-in 'prepattern' disabled by --strict compilation" not in parse_with_state("\n", mode="file")
     assert "Deprecated Coconut built-in 'datamaker' disabled by --strict compilation" not in parse_with_state("\n", mode="file")
     assert "Deprecated Coconut built-in 'of' disabled by --strict compilation" not in parse_with_state("\n", mode="file")

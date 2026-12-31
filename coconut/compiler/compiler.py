@@ -5706,7 +5706,9 @@ class Compiler(Grammar, CompilerSettings):
                 last_split = split_comment(new[-1])
             last_line, last_comment = last_split if new else (None, None)
 
-            if not line or line.lstrip().startswith("#"):  # blank line or comment
+            is_continued = last_line is not None and last_line.endswith("\\")
+            # (outside of parens, a blank line or comment after a backslash ends the statement that the backslash continues)
+            if (not line or line.lstrip().startswith("#")) and (opens or not is_continued):  # blank line or comment
                 if opens:  # inside parens
                     skips = addskip(skips, self.adjust(ln))
                     self.removed_comments[continued_lines[0][0] if continued_lines else self.adjust(ln)] += [
@@ -5716,7 +5718,9 @@ class Compiler(Grammar, CompilerSettings):
                     new.append(line)
                     last_split = None
                     continued_lines = []
-            elif last_line is not None and last_line.endswith("\\"):  # backslash line continuation
+            elif is_continued:  # backslash line continuation
+                if self.adjust(ln) > self.num_lines:
+                    raise self.make_err(CoconutSyntaxError, "illegal final backslash continuation", new[-1], len(last_line) - 1, self.adjust(ln - 1))
                 self.strict_err("found backslash continuation (use parenthetical continuation instead)", new[-1], len(last_line) - 1, self.adjust(ln - 1), endpoint=len(last_line))
                 skips = addskip(skips, self.adjust(ln))
                 line_base, line_comment = split_comment(line)
