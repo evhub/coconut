@@ -15379,6 +15379,10 @@ def test_typecheck_messages() -> bool:
             'No overload variant of "next" matches argument type "flatten[int]"  [call-overload]',
             'No overload variant of "next" matches argument type "flatten[int]" (it\'s iterable, but it isn\'t an iterator, so use next(iter(...)) instead)  [call-overload]',
         ),
+        (
+            'No overload variant of "next" matches argument types\n"Sequence[int]", "None"  [call-overload]',
+            'No overload variant of "next" matches argument types\n"Sequence[int]", "None" (it\'s iterable, but it isn\'t an iterator, so use next(iter(...)) instead)  [call-overload]',
+        ),
         # (but not of the Iterator[T] that isn't the type of something that isn't iterable, or whose items have another type)
         (
             'Type "Literal[5]" is not assignable to return type "Iterator[int]"\n  "Literal[5]" is incompatible with protocol "Iterator[int]"\n    "__next__" is not present\n    "__iter__" is not present',
