@@ -12,6 +12,7 @@ jobs:
       matrix:
         os:
           - windows-latest
+          - macos-latest
       fail-fast: false
     name: Python 3.13 (${{ matrix.os }})
     timeout-minutes: 330
@@ -38,6 +39,5 @@ jobs:
       # (once it's installed, every step runs even if one before it failed, so that a single run shows everything that's wrong)
       - name: Rerun the tests that failed
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: >-
-          pytest ./coconut/tests/main_test.py -k "test_import_hook_packages or test_installing_stubs_at_once or test_pytest_plugin
-          or test_stale_compiled_files or test_unreadable_and_unwritable_files or test_watch_pyright"
+        run: |
+          for i in 1 2 3; do pytest ./coconut/tests/main_test.py -k "test_installing_stubs_at_once or test_pytest_plugin or test_linked or test_writing_open_files" || exit 1; done
