@@ -12361,7 +12361,7 @@ def test_reused_iterators() -> bool:
         ("while chunk := list(itertools.islice(items, 10)): f(chunk)", "(use 'groupsof(10, items)' for groups of its items, 'iter(map(...))' to carry on"),
         ("f(list(itertools.islice(items, 10)), list(items))", "(use 'iter(map(...))' to carry on"),
     ):
-        setup(target="sys")
+        setup(target="3.8")
         with collect_warnings() as collected:
             parse("import itertools  # NOQA\nxs = ys = [1]\nn = 2\nf = print\nitems = map(f, xs)\n" + code + "\n", "file")
         assert len(collected) == 1 and hint in collected[0].bare_message, (code, collected)
