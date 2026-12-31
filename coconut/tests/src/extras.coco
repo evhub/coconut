@@ -3063,6 +3063,11 @@ def test_other_language_errors() -> bool:
         ("def match final f(x) = x", "'match' goes before 'def' (as in 'match def final f(...)') (line 1)", ("def match", "match def")),
         ("x = 1\nprint f(x)", "expected '(' after 'print'", None),
         ("match x:\n    case Point(x, y==2): pass", "use '=' instead of '==' to match a field by name (as in 'Point(y=1)') (line 2)", ("==", "=")),
+        ("match x:\n    case Point(x, y==None): pass", "use '=' instead of '==' to match a field by name (as in 'Point(y=1)') (line 2)", ("==", "=")),
+        # (a '=' would match anything there)
+        ("match x:\n    case Point(y==z, **_): pass", "to check that a field is equal to a variable, use '= ==' instead of '==' (as in 'Point(y= ==z)') (line 2)", ("==", "= ==")),
+        ("def f(x, err) = x ?? (raise)(ValueError(x)) from err", "'(raise)' takes what caused the exception as its second argument, rather than after a 'from' (as in '(raise)(<exception>, <cause>)')", (") from err", ", err)")),
+        ("x = y ?? raise ValueError() from err", "'raise' starts a statement, so it can't go inside an expression (use '(raise)(<exception>, <cause>)' instead)", None),
         ("def f(x, y==1) = x", "use '=' instead of '==' for a parameter's default value (or, to check a parameter, use a guard, as in 'def f(n if n == 0)') (line 1)", ("==", "=")),
         ("case def f:\n    case(x) == x", "use '=' instead of '==' after a 'case def' case's patterns ('case(<patterns>) = <result>') (line 2)", ("==", "=")),
         ("xs.map { x => x + 1 }", "the arguments of a call go in parentheses rather than '{...}' (as in 'xs.map(...)') (line 1)", None),

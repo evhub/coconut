@@ -2853,7 +2853,7 @@ Since `(raise)` and `(assert)` are functions, they let you raise an exception or
 ```coconut
 port = config.port ?? (raise)(ConfigError("no port set"))
 ```
-raises `ConfigError` if `config.port` is `None`, and since type checkers know that `(raise)` never returns, they see `port` as an `int`, not an `int | None`.
+raises `ConfigError` if `config.port` is `None` (and `(raise)(ConfigError("no port set"), err)` does the same as `raise ConfigError("no port set") from err`), and since type checkers know that `(raise)` never returns, they see `port` as an `int`, not an `int | None`.
 
 Though no operator function is available for `await`, an equivalent syntax is available for [pipes](#pipes) in the form of `awaitable |> await`.
 
