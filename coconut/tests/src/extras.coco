@@ -3843,6 +3843,95 @@ def test_misspelled_constants() -> bool:
     return True
 
 
+def test_slips() -> bool:
+    """Test the warnings for small slips that give valid code that does something else."""
+    def slip_warnings(code) =
+        """Get [(message, the code it points to, suggestion), ...] for each warning about a slip in code."""
+        with collect_warnings() as collected:
+            parse(code + "\n", "file")
+        code_locs = [0] + [i + 1 for i, c in enumerate(code) if c == "\n"]
+        [
+            (warning.bare_message, code[code_locs[line] + col:code_locs[end_line] + end_col], warning.suggestion)
+            for warning in collected if "did you mean" in warning.bare_message
+            for line, col, end_line, end_col in (warning.location,)
+        ]
+    in_method = "class A:\n    def f(self, x, i):\n        {}\n        return i".format
+    in_func = "def f(x, y, i):\n    <stmt>\n    return i".replace$("<stmt>")
+    setup(target="sys")
+    for code, message, found, suggestion in (
+        (in_method("self,x = x"), "found 'self,x = ...', which assigns to self itself (did you mean 'self.x' instead of 'self,x'?)", "self,x", ("self,x", "self.x")),
+        (in_method("self,y = int(x)"), "found 'self,y = ...', which assigns to self itself (did you mean 'self.y' instead of 'self,y'?)", "self,y", ("self,y", "self.y")),
+        (in_method("i =- 1"), "found 'i =- 1', which is 'i = -1' (did you mean '-=' instead of '=-'?)", "=-", ("=-", "-=")),
+        (in_method("self.x =+ len(x)"), "found 'self.x =+ ...', which is 'self.x = +...' (did you mean '+=' instead of '=+'?)", "=+", ("=+", "+=")),
+        (in_func("++i"), "found '++i', which just applies unary '+' twice and doesn't change i (did you mean 'i += 1'?)", "++i", ("++i", "i += 1")),
+        (in_func("--x.y  # c"), "found '--x.y', which just applies unary '-' twice and doesn't change x.y (did you mean 'x.y -= 1'?)", "--x.y", ("--x.y", "x.y -= 1")),
+        # (without another warning about it doing nothing at the end of the function)
+        ("def f(i):\n    ++i", "found '++i', which just applies unary '+' twice and doesn't change i (did you mean 'i += 1'?)", "++i", ("++i", "i += 1")),
+        (in_func("if x in ('split'): pass"), "found 'in ('split')', which checks for a substring, since ('split') is just a string (did you mean '('split',)'?)", "('split')", ("('split')", "('split',)")),
+        (in_func('if x == 1 and y not in ("int64") or i: pass'), "found 'in (\"int64\")', which checks for a substring, since (\"int64\") is just a string (did you mean '(\"int64\",)'?)", '("int64")', ('("int64")', '("int64",)')),
+        (in_func('y = [z for z in x if z in ("split")]'), "found 'in (\"split\")', which checks for a substring, since (\"split\") is just a string (did you mean '(\"split\",)'?)", '("split")', ('("split")', '("split",)')),
+        (in_func('print("a {x} b")'), "this string has '{x}' in it, but isn't an f-string (did you mean to put an 'f' before it?)", '"a {x} b"', ('"a {x} b"', 'f"a {x} b"')),
+        (in_func('print("{x.y[0]!r:>5}{{}}", end="")'), "this string has '{x.y[0]!r:>5}' in it, but isn't an f-string (did you mean to put an 'f' before it?)", '"{x.y[0]!r:>5}{{}}"', ('"{x.y[0]!r:>5}{{}}"', 'f"{x.y[0]!r:>5}{{}}"')),
+        (in_func('"{x}" |> print'), "this string has '{x}' in it, but isn't an f-string (did you mean to put an 'f' before it?)", '"{x}"', ('"{x}"', 'f"{x}"')),
+        (in_func('raise ValueError("bad {x}") from y'), "this string has '{x}' in it, but isn't an f-string (did you mean to put an 'f' before it?)", '"bad {x}"', ('"bad {x}"', 'f"bad {x}"')),
+        (in_func('raise ValueError("bad %s", x)'), "found a ',' between a string with '%s' in it and what it formats (did you mean '%' instead of ','?)", ",", (",", " %")),
+        (in_func('raise KeyError("%r at %.2f%%", x + 1, y)'), "found a ',' between a string with '%r' in it and what it formats (did you mean '%' instead of ',', with parentheses around what comes after it?)", ",", None),
+        (in_func('print("x: %s", x)'), "found a ',' between a string with '%s' in it and what it formats (did you mean '%' instead of ','?)", ",", (",", " %")),
+        ('x = ["a", "b" "c", "d"]', "there's no ',' between these two strings, which makes them one string, 'bc' (did you mean to put a ',' between them?)", '"b" "c"', ('"b" "c"', '"b", "c"')),
+        ('x = 1\nif x in ("a", "b" "c", "d"): pass', "there's no ',' between these two strings, which makes them one string, 'bc' (did you mean to put a ',' between them?)", '"b" "c"', ('"b" "c"', '"b", "c"')),
+        ('x = {\n    "a",\n    "b"  # b\n    "c",\n    "d",\n}', "there's no ',' between these two strings, which makes them one string, 'bc' (did you mean to put a ',' between them?)", '"b"  # b\n    "c"', None),
+    ):
+        assert slip_warnings(code) == [(message + " (add '# NOQA' to suppress)", found, suggestion)], (code, slip_warnings(code))
+    # there's nothing wrong with code that only looks like these
+    for code in (
+        *map(in_method, (
+            "self, x = x", "self,x = x,self", "self,x = x, 1", "self,x = g(self)", "x,self = x", "x,i = x", "self,x == x",
+            "i = -1", "i =-1", "i=-1", "i -= 1", "i = - 1", "f(i =- 1)", "self,x = x  # NOQA", "i =- 1  # NOQA",
+        )),
+        "def f(self, x):\n    self,x = x",
+        "class A:\n    @staticmethod\n    def f(self, x):\n        self,x = x",
+        "x: int =- 1",
+        *map(in_func, (
+            "y = --i", "y = -(-i)", "-i", "++i  # NOQA",
+            "if x in ('split',): pass", "if x in 'split': pass", "if x in ('aeiou'): pass", "if x in ('a'): pass", "if x in ('a b'): pass", "if x in ('+-'): pass",
+            "if x in ('split').upper(): pass", "if x in ('split') + y: pass", "if x in (y): pass", "for z in ('split'): g(z)", "y = [z for z in ('split')]", "if x in f('split'): pass",
+            "if x in ('split'): pass  # NOQA",
+            "print('{z}')", "print('{{x}}')", "print('{x} {')", "print('{\"a\": {x}}')", "print('{x: 1}')", "print('{}')", "print('${x}')", "print(r'\\frac{x}{y}')", "print('\\\\frac{x}{y}')",
+            "print('{x}', x)", "print(f'{x}')", "print('''\n{x}\n''')", "g('{x}')", "y = '{x}'", "print('{x}')  # NOQA", "raise g('{x}')", "x.print('{x}')",
+            "print('100%', x)", "print('100% sure', x)", "print('%store', x)", "print('%s', 1, x)", "print('%s %s', x)", "print('%s', *x)", "print('%s', end=x)", "print('%s' % x, y)", "print('%s')",
+            "print('%s', x)  # NOQA", "raise g('%s', x)", "g('%s', x)", "y = ValueError('%s', x)",
+        )),
+        "def g(\\print, x):\n    print('{x}')",
+        "x = 1\n\\print = str\nprint('{x}')",
+        'x = ["a", "b" "c"]',
+        'x = ["a b", "b" "c", "d"]',
+        'x = ["a" "b", "c" "d", "e"]',
+        'x = ["a", "b" "c" "d", "e"]',
+        'x = ["a", 1, "b" "c"]',
+        'x = {"a": 1, "b" "c": 2, "d": 3}',
+        'print("a", "b" "c", "d")',
+        'x = ["a", "b" + "c", "d"]',
+        'x = ["a", "b" "c", "d"]  # NOQA',
+        'x = ["a", "' + "b" * 30 + '" "' + "c" * 30 + '", "d"]',
+    ):
+        assert slip_warnings(code) == [], (code, slip_warnings(code))
+    # (which are errors with --strict, with just the one for a missing comma)
+    setup(target="sys", strict=True)
+    for code, err_has in (
+        (in_method("self,x = x"), "'self.x'"),
+        (in_method("i =- 1"), "'-='"),
+        (in_func("++i"), "'i += 1'"),
+        (in_func("if x in ('split'): pass"), "'('split',)'"),
+        (in_func("print('{x}')"), "isn't an f-string"),
+        (in_func("if x: raise ValueError('%s', x)"), "'%' instead of ','"),
+        ('x = ["a", "b" "c", "d"]', "which makes them one string"),
+        ('x = ["a", "b" "c"]', "implicit string concatenation"),
+    ):
+        assert_raises(=> parse(code + "\n", "file"), CoconutStyleError, err_has=err_has)
+    setup(line_numbers=False)
+    return True
+
+
 def test_deferred_mistake_errors() -> bool:
     """Test the errors for mistakes that aren't what parsing stops at, and that those for mistakes don't affect valid code or
     hide or add other errors."""
@@ -18412,6 +18501,7 @@ def test_extras() -> bool:
         assert test_f_string_errors() is True
         assert test_misspelled_names() is True
         assert test_misspelled_constants() is True
+        assert test_slips() is True
         assert test_deferred_mistake_errors() is True
         assert test_data_pattern_fields() is True
         assert test_same_named_data_types() is True

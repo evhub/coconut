@@ -4337,6 +4337,7 @@ class Compiler(Grammar, CompilerSettings):
                     self.warn_pipe_into_call(original, call_loc, name, call_source, composed, endpoint=call_endpoint)
         self.pipe_into_calls = []
         self.check_data_pattern_fields(original)
+        self.check_slips(original)
         # (later input to the interpreter can use what this input binds)
         if not keep_state and self.interpreter_names is None:
             self.check_misspelled_constants(original)
@@ -4362,6 +4363,203 @@ class Compiler(Grammar, CompilerSettings):
                     suggestion=(name, meant),
                     is_guess=True,
                 )
+
+    # where a statement or a value starts, and the start and end of a reference to a string that has no prefix
+    slip_stmt_start = r"(?:\A|[\n;:" + openindent + closeindent + r"])[ \t" + openindent + closeindent + r"]*"
+    slip_str = r"(?<!\w)" + strwrapper + r"(\d+)" + unwrapper
+    self_comma_regex = lazy_compile_regex(slip_stmt_start + r"([^\W\d]\w*),([^\W\d]\w*)[ \t]*=(?!=)([^\n;]*)", re.U)
+    #  (not after a ':', which could be that of a type annotation)
+    spaced_sign_regex = lazy_compile_regex(slip_stmt_start.replace(";:", ";") + r"([^\W\d][\w.]*)[ \t]+(=([+-]))[ \t]+(?=[\w.(])([\w.]*[ \t]*[(\[]?)", re.U)
+    double_sign_regex = lazy_compile_regex(slip_stmt_start + r"((\+\+|--)[ \t]*([^\W\d][\w.]*))[ \t]*(?=[;\n#]|\Z)", re.U)
+    in_str_regex = lazy_compile_regex(
+        r"(?<![\w.])in[ \t]*(\([ \t]*" + slip_str + r"[ \t]*\))(?=[ \t]*(?:[\n\f:;,=#)\]}]|(?:and|or|if|else|for)\b|\Z))",
+        re.U,
+    )
+    for_target_regex = lazy_compile_regex(r"\bfor\b(?:(?!\bin\b)[^\n;:])*\Z")
+    # a call of print or a raise of a built-in exception with a string as its first argument
+    message_str_regex = lazy_compile_regex(
+        r"(?<![\w.$])(?:print|raise[ \t]+(" + r"|".join(exc for exc in python_exceptions if exc != "NotImplemented") + r"))[ \t]*\([ \t]*" + slip_str + r"[ \t]*(?=[,)])",
+    )
+    piped_message_regex = lazy_compile_regex(slip_stmt_start + slip_str + r"[ \t]*\|>[ \t]*print[ \t]*(?=[\n;#]|\Z)")
+    # (this isn't meant to find every field, just the ones that couldn't be anything else)
+    f_str_field_regex = lazy_compile_regex(
+        r"(?<![\\$^])\{([^\W\d]\w*)(?:\.[^\W\d]\w*|\[[^\[\]{}]*\])*(?:![rsa])?(?::[^\s{}]+)?\}",
+        re.U,
+    )
+    percent_field_regex = lazy_compile_regex(r"%[-#0+]*\d*(?:\.\d+)?[sdrf](?![^\W\d_])", re.U)
+    simple_value_regex = lazy_compile_regex(r"[^\W\d][\w.]*\Z", re.U)
+
+    def is_name_with_value(self, name):
+        """Whether the given name is one that this code (or the interpreter's earlier input) gives a value."""
+        info = self.name_info.get(name)
+        return (
+            # (see is_shadowed_builtin)
+            info is not None and bool(info["assigned"] - info["referenced"])
+            or self.interpreter_names is not None and name in self.interpreter_names
+        )
+
+    def check_slips(self, original):
+        """Warn about small slips that give valid code that does something else, and that are practically never right: 'self,x = x' for
+        'self.x = x', 'x =- 1' for 'x -= 1', '++x', 'x in ("a")' for 'x in ("a",)', and a call of print or a raise of a built-in
+        exception with a message that has a missing 'f' or a ',' for a '%'. Each of these was tried on the standard library and many
+        other packages, which is where what's left out comes from."""
+        # (xonsh runs some of these as commands)
+        if self.parsing_xonsh:
+            return
+        for match in self.self_comma_regex.finditer(original) if "," in original else ():
+            name, attr, value = match.groups()
+            # (methods that do rebind self, as in 'self, other = other, self', give it something made from it or a tuple)
+            if (
+                enclosing_method_self(original, match.start(1)) == name
+                and find_top_level_assign(value) == -1
+                and len(split_top_level(value, ",")) == 1
+                and not re.search(r"\b" + name + r"\b", value, re.U)
+            ):
+                self.strict_err_or_warn(
+                    "found '{name},{attr} = ...', which assigns to {name} itself (did you mean '{name}.{attr}' instead of '{name},{attr}'?)".format(name=name, attr=attr),
+                    original,
+                    match.start(1),
+                    noqa_able=True,
+                    endpoint=match.end(2),
+                    suggestion=(name + "," + attr, name + "." + attr),
+                    is_guess=True,
+                )
+        for match in self.spaced_sign_regex.finditer(original) if "=-" in original or "=+" in original else ():
+            name, found, op, value = match.groups()
+            value = "..." if value.endswith(("(", "[")) else value.rstrip()
+            self.strict_err_or_warn(
+                "found '{name} {found} {value}', which is '{name} = {op}{value}' (did you mean '{op}=' instead of '{found}'?)".format(name=name, found=found, op=op, value=value),
+                original,
+                match.start(2),
+                noqa_able=True,
+                endpoint=match.end(2),
+                suggestion=(found, op + "="),
+                is_guess=True,
+            )
+        for match in self.double_sign_regex.finditer(original) if "++" in original or "--" in original else ():
+            source, op, name = match.groups()
+            fixed = name + " " + op[0] + "= 1"
+            self.strict_err_or_warn(
+                "found '{source}', which just applies unary '{sign}' twice and doesn't change {name} (did you mean '{fixed}'?)".format(source=source, sign=op[0], name=name, fixed=fixed),
+                original,
+                match.start(1),
+                noqa_able=True,
+                endpoint=match.end(1),
+                suggestion=(source, fixed),
+                is_guess=True,
+            )
+        for match in self.in_str_regex.finditer(original) if strwrapper in original else ():
+            reftype, data = self.get_ref(None, match.group(2))
+            text = data[0] if reftype == "str" else ""
+            # (a string whose characters are in order, as in 'c in ("aeiou")', is probably meant to be the characters)
+            if (
+                len(text) > 1
+                and re.match(r"[\w.-]+\Z", text, re.U)
+                and list(text) != sorted(text)
+                and not self.for_target_regex.search(original, line_bounds(original, match.start())[0], match.start())
+            ):
+                source = self.reformat(match.group(1), ignore_errors=True)
+                fixed = source[:-1].rstrip() + ",)"
+                self.strict_err_or_warn(
+                    "found 'in {source}', which checks for a substring, since {source} is just a string (did you mean '{fixed}'?)".format(source=source, fixed=fixed),
+                    original,
+                    match.start(1),
+                    noqa_able=True,
+                    endpoint=match.end(1),
+                    suggestion=(source, fixed),
+                    is_guess=True,
+                )
+        for match in self.message_str_regex.finditer(original) if strwrapper in original else ():
+            if not self.is_shadowed_builtin(match.group(1) or "print"):
+                close = closing_bracket(original, match.end(), len(original))
+                args = split_top_level(original[match.end():close], ",")[1:]
+                self.check_message_str(original, match.start(2) - 1, match.group(2), args)
+        for match in self.piped_message_regex.finditer(original) if "|>" in original else ():
+            if not self.is_shadowed_builtin("print"):
+                self.check_message_str(original, match.start(1) - 1, match.group(1), [])
+
+    def check_message_str(self, original, loc, ref, args):
+        """Check for a missing 'f' or a ',' for a '%' in the string at loc with the given reference, which is a message that's shown
+        as it is, along with the given arguments after it."""
+        reftype, data = self.get_ref(None, ref)
+        if reftype != "str" or "\n" in data[0]:
+            return
+        text = data[0]
+        str_end = original.index(unwrapper, loc) + 1
+        args = [self.comment_ref_regex.sub("", arg).strip() for arg in args]
+        args = [arg for arg in args if arg]
+        num_values = len([arg for arg in args if find_top_level_assign(arg) == -1])
+        if num_values == 0:
+            text = text.replace("{{", "").replace("}}", "")
+            fields = self.f_str_field_regex.findall(text)
+            # (what has any other braces in it, such as JSON, or a backslash that isn't an escape, such as LaTeX, isn't meant to be
+            #  an f-string)
+            if (
+                fields
+                and "\\\\" not in text
+                and not re.search(r"[{}]", self.f_str_field_regex.sub("", text))
+                and all(map(self.is_name_with_value, fields))
+            ):
+                source = self.reformat(original[loc:str_end], ignore_errors=True)
+                self.strict_err_or_warn(
+                    "this string has '{field}' in it, but isn't an f-string (did you mean to put an 'f' before it?)".format(field=self.f_str_field_regex.search(text).group(0)),
+                    original,
+                    loc,
+                    noqa_able=True,
+                    endpoint=str_end,
+                    suggestion=(source, "f" + source),
+                    is_guess=True,
+                )
+        elif num_values == len(args) and "*" not in [arg[0] for arg in args]:
+            text = text.replace("%%", "")
+            if len(self.percent_field_regex.findall(text)) == len(args) == text.count("%"):
+                comma_loc = original.index(",", str_end)
+                self.strict_err_or_warn(
+                    "found a ',' between a string with '{field}' in it and what it formats (did you mean '%' instead of ','{parens}?)".format(
+                        field=self.percent_field_regex.search(text).group(0),
+                        parens=", with parentheses around what comes after it" if len(args) > 1 else "",
+                    ),
+                    original,
+                    comma_loc,
+                    noqa_able=True,
+                    endpoint=comma_loc + 1,
+                    suggestion=(",", " %") if len(args) == 1 and self.simple_value_regex.match(args[0]) else None,
+                    is_guess=True,
+                )
+
+    list_word_regex = lazy_compile_regex(r"[\w.\-/*]+\Z", re.U)
+
+    def missing_comma_between(self, original, loc, end):
+        """Get the texts of the two strings at loc, up to end, if they're probably missing a ',' between them, since they're words in a list,
+        tuple, or set of nothing but words, as in '["a", "b" "c", "d"]', or else None."""
+        open_loc = unclosed_bracket(original, loc)
+        close_loc = closing_bracket(original, end, len(original)) if open_loc is not None else None
+        if close_loc is None:
+            return None
+        # (not the arguments of a call or what's in a subscript)
+        before = re.search(r"([\w)\]}$" + unwrapper + r"]*)[ \t]*\Z", original[line_bounds(original, open_loc)[0]:open_loc], re.U).group(1)
+        if before and before not in keyword_vars:
+            return None
+        found = None
+        elements = split_top_level(self.comment_ref_regex.sub("", original[open_loc + 1:close_loc]), ",")
+        elements = [element.strip() for element in elements if element.strip()]
+        if len(elements) < 3:
+            return None
+        num_strs = 0
+        for element in elements:
+            if self.str_ref_regex.sub("", element).strip():
+                return None
+            for ref in self.str_ref_regex.findall(element):
+                reftype, data = self.get_ref(None, ref)
+                if reftype != "str" or not self.list_word_regex.match(data[0]):
+                    return None
+                num_strs += 1
+                if ref in original[loc:end] and len(self.str_ref_regex.findall(element)) == 2:
+                    found = [self.get_ref("str", part)[0] for part in self.str_ref_regex.findall(element)]
+        # (only one of them, since a list with more is probably made of strings that are split up on purpose, as is a long one)
+        if found is None or num_strs != len(elements) + 1 or len("".join(found)) > 50:
+            return None
+        return found
 
     def check_other_language_operators(self, original):
         """Warn on operators from other languages that are valid Coconut with a different meaning: a '.' with spaces
@@ -11410,6 +11608,9 @@ if TYPE_CHECKING:
         if first_match and closest_keywords(first_match.group(1)) and not (
             first_match.group(1) in self.name_info and self.name_info[first_match.group(1)]["assigned"]
         ):
+            return None
+        # (and check_slips says what's wrong with '++x')
+        if source.startswith(("++", "--")):
             return None
         names = computed_value_names(self.str_ref_regex.sub("''", source).replace("\n", " ").replace("\f", " "))
         if names is None:
@@ -22228,9 +22429,22 @@ async with {iter_item} as {temp_var}:
         if len(tokens) == 1:
             return tokens[0]
         else:
-            if self.strict and not allow_silent_concat and not self.has_noqa_comment(original, loc):
-                # (pointing at just the strings)
-                strings_match = self.implicit_concat_regex.match(original, loc)
+            # (pointing at just the strings)
+            strings_match = self.implicit_concat_regex.match(original, loc)
+            missing_comma = self.missing_comma_between(original, loc, strings_match.end()) if strings_match and len(tokens) == 2 else None
+            if missing_comma is not None:
+                source = original[loc:strings_match.end()]
+                first, between, second = re.match(r"([^" + unwrapper + r"]*" + unwrapper + r")(.*)(" + strwrapper + r".*)\Z", source, re.S).groups()
+                self.strict_err_or_warn(
+                    "there's no ',' between these two strings, which makes them one string, '{joined}' (did you mean to put a ',' between them?)".format(joined="".join(missing_comma)),
+                    original,
+                    loc,
+                    noqa_able=True,
+                    endpoint=strings_match.end(),
+                    suggestion=tuple(self.reformat(text, ignore_errors=True) for text in (source, first + ", " + second)) if not between.strip(" \t") else None,
+                    is_guess=True,
+                )
+            elif self.strict and not allow_silent_concat and not self.has_noqa_comment(original, loc):
                 self.strict_err(
                     "found implicit string concatenation (use explicit '+' instead) (add '# NOQA' to suppress)",
                     original,
