@@ -2679,6 +2679,13 @@ def early_super_test() -> bool:
         def in_coalesced(self) = (| ident(None) ?? super().label(), ident(super().label()) ?? None |)
         def in_multiset(self) = m{super().label() for _ in range(2)}
         match def in_match_def(self, [x]) = (| super().label() + x |)
+        # (lazy lists and chains that are only gone through once)
+        def in_consumed(self) = "".join((| super().label(), "|" |) :: super().label())
+        def in_loop(self):
+            labels = []
+            for label in (| super().label() |) :: [super().label() for _ in range(1)]:
+                labels.append(label)
+            return labels
         @classmethod
         def of_cls(cls) = (| super().__new__(cls) |)
     in_made = InMade()
@@ -2692,6 +2699,8 @@ def early_super_test() -> bool:
     assert in_made.in_coalesced() |> list == ["base", "base"]
     assert in_made.in_multiset() == m{"base", "base"}
     assert in_made.in_match_def(["!"]) |> list == ["base!"]
+    assert in_made.in_consumed() == "base|base"
+    assert in_made.in_loop() == ["base", "base"]
     assert [type(obj) for obj in InMade.of_cls()] == [InMade]
 
     # (since CPython 3.12, comprehensions, including those of dicts and sets, are in the same scope as what's around them, which
