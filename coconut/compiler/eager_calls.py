@@ -20,6 +20,9 @@ which is what 'xs |> map$(x => x + 1) |> filter$(x => x % 2) |> list' compiles t
 
 This is only done where that does the same thing in the same order, so everything has to be known to be the built-in that it
 looks like, and the lambdas can't have anything in them that could tell that they aren't lambdas anymore.
+
+Lazy lists and :: chains that are only iterated over once, right where they're made, don't have to keep their items for the next time
+either, so those turn into the iterators that they'd get their items from (see EagerCallConverter.convert_lazy).
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -131,6 +134,17 @@ infix_ops_for_none = {
     "_coconut.operator.is_not": "is not",
 }
 
+# lazy lists and chains (see make_lazy_list), what comes before and after one that's only iterated over once, and the start of
+#  what gives one its items, of one of those, and of a lazy list of just one
+lazy_regex = lazy_compile_regex(r"(?<![\w.])_coconut_(chain\(_coconut_)?lazy_list\(")
+before_loop_iterable_regex = lazy_compile_regex(r"(?<![\w.])(async\s+)?for\b(?:(?!\b(?:in|if|else|for|lambda)\b)[\w\s.,*()\[\]])+\bin\s*(\(*)\Z", re.U)
+after_loop_iterable_regex = lazy_compile_regex(r"\s*(?:[:)\]}]|(?:for|if)\b)")
+before_eager_arg_regex = lazy_compile_regex(r"(\()?(?:(?<![\w.])(" + "|".join(eager_func_ends[:-1]) + r")|" + str_pattern + r"\.join)(?(1)\))\((\(*)\Z")
+before_kwd_arg_regex = lazy_compile_regex(r",\s*" + name_pattern + r"\s*=(?!=)", re.U)
+lazy_items_regex = lazy_compile_regex(r"_coconut_func\(\) for _coconut_func in \(")
+lazy_item_regex = lazy_compile_regex(r"\s*lambda: ")
+single_item_regex = lazy_compile_regex(r"_coconut_lazy_list\(_coconut_func\(\) for _coconut_func in \(lambda: ")
+
 atom_regex = lazy_compile_regex(r"(?:[\w.]+|" + str_pattern + r"|[\[{(][^\[\](){}]*[\])}])\Z", re.U)
 # (these have to match all brackets for find_at_top_level)
 conditional_regex = lazy_compile_regex(r"[()\[\]{}]|\b(?:if|lambda)\b")
@@ -215,6 +229,7 @@ class EagerCallConverter(object):
                 converted, end = self.convert_call_at(start, func, end)
             if converted is not None:
                 self.code = self.code[:start] + converted + self.code[end:]
+        self.convert_lazy()
         return self.code
 
     def convert_f_str(self, marker):
@@ -523,6 +538,11 @@ class EagerCallConverter(object):
         """Get the given expression, which only gets iterated over once and right away, but if it's a map or filter, with Python's own
         in place of Coconut's, since making one of those takes much longer than calling a function does."""
         start = len(expr) - len(expr.lstrip("( "))
+        match = lazy_regex.match(expr, start)
+        if match is not None:
+            _, end = split_at_top_level(expr, "", start=match.end(), stop_at=close_chars)
+            end += match.group(1) is not None
+            return expr if expr[end + 1:].strip(") ") else expr[:start] + self.lazy_iterator(expr[start:end + 1]) + expr[end + 1:]
         match = iterator_call_regex.match(expr, start) or iterator_call_regex.match(expr, max(0, start - 1))
         if match is None or not self.is_builtin(match.group(2)):
             return expr
@@ -540,6 +560,72 @@ class EagerCallConverter(object):
         func = strip_enclosing_parens(func)
         root_name = func.split(".", 1)[0]
         return not_section_regex.match(func) is not None or root_name in python_builtins and self.is_builtin(root_name)
+
+    def lazy_iterator(self, expr):
+        """Get an iterator that evaluates the same things at the same times as the given lazy list or chain does the first time that
+        it's iterated over."""
+        match = lazy_regex.match(expr)
+        is_chain = match.group(1) is not None
+        items = expr[match.end():-2 if is_chain else -1]
+        items_match = lazy_items_regex.match(items) if is_chain else None
+        if items_match is not None:
+            start = items_match.end()
+            _, end = split_at_top_level(items, "", start=start, stop_at=close_chars)
+            items = items[:start] + ",".join([self.lazy_part(part) for part in split_display(items[start:end])]) + items[end:]
+        return ("_coconut.itertools.chain.from_iterable(" if is_chain else "(") + items + ")"
+
+    def lazy_part(self, part):
+        """Get the given function for a part of a chain that's only iterated over once."""
+        part_match = lazy_item_regex.match(part)
+        if part_match is None:
+            return part
+        item_match = single_item_regex.match(part, part_match.end())
+        # (on Python 2, a StopIteration would end the rest of the chain too)
+        if item_match is not None and unsafe_regex.search(self.comp.with_f_str_exprs(part)) is None:
+            _, end = split_at_top_level(part, "", start=item_match.end(), stop_at=close_chars)
+            item, = split_display(part[item_match.end():end])[:1]
+            if part[end:].strip() == "))" and part[item_match.end() + len(item):end] == ",":
+                return part_match.group() + "(" + item + ",)"
+        return part_match.group() + self.use_native_iterator(part[part_match.end():])
+
+    def convert_lazy(self):
+        """Use just an iterator for each of the lazy lists and chains that are only iterated over once."""
+        for match in reversed(list(lazy_regex.finditer(self.code))):
+            start = match.start()
+            # (this one could have been part of another chain, since what's after it has been converted already)
+            if lazy_regex.match(self.code, start) is None:
+                continue
+            _, end = split_at_top_level(self.code, "", start=match.end(), stop_at=close_chars)
+            end += 1 + (match.group(1) is not None)
+            if self.is_used_once(start, end):
+                self.code = self.code[:start] + self.lazy_iterator(self.code[start:end]) + self.code[end:]
+
+    def is_used_once(self, start, end):
+        """Whether the given part of the code is an iterable that's iterated over once, right away, and not used for anything else."""
+        line_start = self.code.rfind("\n", 0, start) + 1
+        match = before_loop_iterable_regex.search(self.code, line_start, start)
+        is_loop = match is not None
+        if is_loop:
+            if match.group(1):
+                return False
+        else:
+            match = before_eager_arg_regex.search(self.code, line_start, start)
+            if match is None or match.group(2) and not self.is_builtin(match.group(2)):
+                return False
+            # (as in f.list(...) or f(list)(...))
+            if match.start() and before_call_regex.match(self.code, match.start() - 1) is not None:
+                return False
+        for _ in match.groups()[-1]:
+            if self.code[end:end + 1] != ")":
+                return False
+            end += 1
+        if is_loop:
+            return after_loop_iterable_regex.match(self.code, end) is not None
+        after = self.code[end:end + 1]
+        return after == ")" or after == "," and (
+            match.group(2) == "sum"
+            or match.group(2) in ("sorted", "min", "max") and before_kwd_arg_regex.match(self.code, end) is not None
+        )
 
     def add_to_comp(self, comp, kind, param, body):
         """Get the given Comprehension with a map or filter of the function with the given parameter and body added to it, or None if
