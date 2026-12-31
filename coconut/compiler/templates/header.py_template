@@ -1070,6 +1070,12 @@ def _coconut_get_failed_iterator():
     if traceback is None and _coconut_type(err) is _coconut.ValueError and err.args == ("generator already executing",):{COMMENT.which_only_means_that_a_generator_tried_to_get_its_own_next_item}
         return None
     return _coconut_failed_iterator(err, traceback)
+def _coconut_get_source(iterable):
+    """Get an iterator over iterable that can be looped over in parts."""
+    source = _coconut.iter(iterable)
+    if not _coconut.hasattr(source, "__iter__") or _coconut.iter(source) is not source:{COMMENT.which_iterators_are_supposed_to_be_but_dont_have_to_be}
+        return _coconut.map(_coconut.next, _coconut.itertools.repeat(source))
+    return source
 class reiterable(_coconut_has_iter):
     """Allow an iterator to be iterated over multiple times with the same results.
 
@@ -1078,16 +1084,9 @@ class reiterable(_coconut_has_iter):
     __slots__ = ("lock", "cache", "source")
     _coconut_sources = None
     def __new__(cls, iterable):
-        # (generators, like the ones that lazy lists and :: make, are neither reiterable nor copyable, which is slow to check for anything else)
+        # (generators are neither reiterable nor copyable, which is slow to check for anything else)
         is_generator = _coconut_type(iterable) is _coconut.types.GeneratorType
-        if is_generator:
-            if cls is {_coconut_}reiterable:{COMMENT.does_what_everything_below_does_but_faster_which_matters_since_this_runs_for_every_lazy_list_and_chain}
-                self = _coconut.object.__new__(cls)
-                self.iter = self.source = iterable
-                self.lock = _coconut.threading.RLock()
-                self.cache = []
-                return self
-        elif _coconut_is_reiterable(iterable):
+        if not is_generator and _coconut_is_reiterable(iterable):
             return iterable
         self = _coconut.super({_coconut_}reiterable, cls).__new__(cls, iterable)
         self.lock = _coconut.threading.RLock()
@@ -1096,7 +1095,7 @@ class reiterable(_coconut_has_iter):
             self.source = None
             self.cache = None
         else:
-            self.source = _coconut.iter(iterable)
+            self.source = iterable if is_generator else _coconut_get_source(iterable)
             self.cache = []
         return self
     def _get_copy(self):
@@ -1107,7 +1106,7 @@ class reiterable(_coconut_has_iter):
             except _coconut.TypeError:
                 with self.lock:
                     if self.cache is None:
-                        self.source = _coconut.iter(self.iter)
+                        self.source = _coconut_get_source(self.iter)
                         self.cache = []
         return _coconut_sentinel
     def _source_failed(self):
@@ -1138,33 +1137,41 @@ class reiterable(_coconut_has_iter):
     def _iter_cache(self):
         """Iterate over the cached items, caching more as needed."""
         cache = self.cache
-        acquire = self.lock.acquire
-        release = self.lock.release
+        lock = self.lock
         ind = 0
         while True:
             while ind < _coconut.len(cache):{COMMENT.items_cached_by_this_or_other_iterators}
                 yield cache[ind]
                 ind += 1
-            acquire()
+            lock.acquire()
+            has_lock = True
             try:
                 if ind < _coconut.len(cache):
                     continue
                 source = self.source
                 if source is None:
                     return
-                item = _coconut.next(source, _coconut_sentinel)
-                if item is _coconut_sentinel:
+                for item in source:{COMMENT.much_faster_than_using_next_for_each_item}
+                    cache.append(item)
+                    ind += 1
+                    has_lock = False
+                    lock.release()
+                    yield item
+                    lock.acquire()
+                    has_lock = True
+                    if ind < _coconut.len(cache) or self.source is not source:{COMMENT.something_else_got_the_next_item_while_this_was_waiting}
+                        break
+                else:
                     self.source = None
                     return
-                cache.append(item)
             except:
-                self._source_failed()
+                if has_lock:{COMMENT.otherwise_this_is_just_being_closed}
+                    self._source_failed()
                 self = source = None{COMMENT.otherwise_the_traceback_would_keep_them_alive}
                 raise
             finally:
-                release()
-            yield item
-            ind += 1
+                if has_lock:
+                    lock.release()
     def get_new_iter(self):
         """Get a new iterator over the underlying iterable, starting from the beginning."""
         new_iter = self._get_copy()
@@ -1172,8 +1179,8 @@ class reiterable(_coconut_has_iter):
             return self._iter_cache()
         return new_iter
     def __iter__(self):
-        if self.cache is not None and self.source is None:
-            return _coconut.iter(self.cache)
+        if self.cache is not None:
+            return _coconut.iter(self.cache) if self.source is None else self._iter_cache()
         return _coconut.iter(self.get_new_iter())
     def __repr__(self):
         return "reiterable(%s)" % (_coconut.repr(self.iter),)
@@ -1228,6 +1235,13 @@ class reiterable(_coconut_has_iter):
         """Find the index of the first occurrence of elem in the iterable."""
         return _coconut_index_in(self.get_new_iter(), elem, self)
 _coconut.reiterables = (reiterable,) + _coconut.reiterables
+def _coconut_lazy_list(items):{COMMENT.does_what_reiterable_does_with_a_generator_but_faster_which_matters_since_this_runs_for_every_lazy_list_and_chain}
+    """Make the lazy list with the items that the given generator evaluates."""
+    self = _coconut.object.__new__({_coconut_}reiterable)
+    self.iter = self.source = items
+    self.lock = _coconut.threading.RLock()
+    self.cache = []
+    return self
 _coconut_reiterable_lock = _coconut.threading.RLock()
 def _coconut_reiterable_attr(obj, attr):
     """Replace the iterable in the given attribute of obj with a reiterable of it, returning that reiterable.
@@ -1387,7 +1401,7 @@ def _coconut_caching_reiterable(iterable):
     reit = {_coconut_}reiterable(iterable)
     if reit is not iterable and reit.cache is None:
         # (no other thread can have this new reiterable yet)
-        reit.source = _coconut.iter(iterable)
+        reit.source = _coconut_get_source(iterable)
         reit.cache = []
     return reit
 def _coconut_is_deep_reiterable(iterable, levels):
@@ -2270,12 +2284,11 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
                 raise _coconut.ValueError("flatten: levels cannot be negative")
             if levels == 0:
                 return iterable
-        if cls is {_coconut_}flatten:{COMMENT.faster_which_matters_since_this_runs_for_every_chain}
-            if iterable.__class__ is not {_coconut_}reiterable:
-                try:
-                    _coconut_type(iterable).__iter__
-                except _coconut.AttributeError:
-                    _coconut_check_iterable(cls, iterable)
+        if cls is {_coconut_}flatten:{COMMENT.does_what_has_iter_does_but_faster}
+            try:
+                _coconut_type(iterable).__iter__
+            except _coconut.AttributeError:
+                _coconut_check_iterable(cls, iterable)
             self = _coconut.object.__new__(cls)
             self.iter = iterable
         else:
@@ -2350,6 +2363,14 @@ class flatten(_coconut_has_iter):{COMMENT.cant_implement_len_else_list_calls_bec
         if self.levels == 1:
             return self.__class__({_coconut_}map(_coconut_partial({_coconut_}map, func), self.get_new_iter()))
         return {_coconut_}map(func, self)
+def _coconut_chain(iterables):
+    """Make the :: chain of the given iterables, a lazy list or a tuple."""
+    self = _coconut.object.__new__({_coconut_}flatten){COMMENT.faster_than_calling_flatten_which_matters_since_this_runs_for_every_chain}
+    self.iter = iterables
+    self.levels = 1
+    self.flatten_strings = False
+    self._given = _coconut_sentinel
+    return self
 class cartesian_product(_coconut_baseclass):
     __slots__ = ("iters", "repeat")
     __doc__ = getattr(_coconut.itertools.product, "__doc__", "Cartesian product of input iterables.") + "\n\nAdditionally supports Cartesian products of numpy arrays."

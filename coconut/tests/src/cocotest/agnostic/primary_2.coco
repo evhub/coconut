@@ -2737,6 +2737,76 @@ def object_bases_test() -> bool:
     assert_raises(OnlyNextCalled, TypeError)
     return True
 
+def lazy_iterators_test() -> bool:
+    """Test when lazy lists and :: chains evaluate what's in them, whether they're iterated over once or many times."""
+    def untyped(x: Any) -> Any = x
+    log: list = []
+    def noted(x):
+        log.append(x)
+        return x
+    def notes() =
+        seen = log[:]
+        log[:] = []
+        seen
+    def lazy(n) = (| noted(n), noted(n + 1) |) :: noted([n + 2]) :: (| noted(n + 3) |)
+
+    # any number of iterators can use the same lazy list at the same time, and only the first to get to an item evaluates it
+    shared = lazy(0)
+    first, second = iter(shared), iter(shared)
+    assert next(first) == 0 == next(second) and notes() == [0]
+    assert next(second) == 1 == next(first) and notes() == [1]
+    assert next(first) == 2 and list(second) == [2, 3] and notes() == [[2], 3]
+    assert list(first) == [3] and list(shared) == [0, 1, 2, 3] == list(shared) and notes() == []
+
+    # stopping partway through doesn't lose anything
+    parts = (| noted(1), noted(2), noted(3) |)
+    for part in parts:
+        break
+    stopped: Any = iter(parts)
+    assert next(stopped) == 1 and next(stopped) == 2
+    stopped.close()
+    assert notes() == [1, 2] and list(parts) == [1, 2, 3] == list(parts) and notes() == [3]
+    left: Any = iter(parts)
+    assert next(left) == 1
+    del left
+    assert [(x, y) for x in parts for y in parts] |> len == 9 and notes() == []
+
+    # what only gets iterated over once evaluates things at the same times
+    in_loop: list = []
+    for x in lazy(0):
+        in_loop.append((x, notes()))
+    assert in_loop == [(0, [0]), (1, [1]), (2, [[2]]), (3, [3])]
+    in_loop = [(x, notes()) for x in (| noted(1) |) :: noted([2]) :: (| noted(3), noted(4) |)]
+    assert in_loop == [(1, [1]), (2, [[2]]), (3, [3]), (4, [4])]
+    assert any((| noted(0), noted(1), noted(2) |) :: noted([3])) and notes() == [0, 1]
+    assert (| noted(1) |) :: noted([2]) |> map$(x => (x, notes())) |> list == [(1, [1]), (2, [[2]])]
+    later = [1]
+    items: list = []
+    for x in (| 0 |) :: later:
+        items.append(x)
+        later = [2]  # NOQA
+    assert items == [0, 1] and later == [2]
+    assert_raises(=> list((| noted(1) |) :: noted(untyped(2))), TypeError)
+    assert notes() == [1, 2]
+    assert_raises(=> list((| 1 |) :: (| 1 // 0 |)), ZeroDivisionError)
+
+    # iterators should be iterable themselves, but don't have to be
+    class OnlyNext:
+        num = 0
+        def __next__(self):
+            if self.num >= 3:
+                raise StopIteration
+            self.num += 1
+            return self.num
+        next = __next__
+    class GivesOnlyNext:
+        def __iter__(self) = OnlyNext()
+    for only_next in (reiterable(untyped(GivesOnlyNext())), reiterable(untyped(GivesOnlyNext())) :: []):
+        start = iter(only_next)
+        assert next(start) == 1 and list(only_next) == [1, 2, 3] == list(only_next) and list(start) == [2, 3]
+    return True
+
+
 def primary_test_2() -> bool:
     """Basic no-dependency tests (2/2)."""
     recit: int$[] = ([1,2,3] :: recit) |> map$(.+1)
@@ -6525,6 +6595,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert error_messages_test()
     assert consistent_iterators_test()
     assert reiterable_errors_test()
+    assert lazy_iterators_test()
     assert single_updates_test()
     assert partial_attrs_test()
     assert data_comparisons_test()
