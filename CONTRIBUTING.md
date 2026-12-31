@@ -51,7 +51,7 @@ make dev
 2. `make setup`: runs `ensurepip` and upgrades `setuptools`, `wheel`, `pip`, and `cython`.
 3. `pip install --upgrade -e .[dev]`: an editable install of `coconut-develop` with every optional dependency (Jupyter, MyPy, Pyright, the language server, xonsh, numpy/pandas/xarray, watchdog, Sphinx, pytest, ...), plus pure-Python `pyparsing` and the dev tools `pre-commit`, `requests`, `vprof`, and `py-spy`. If a release `coconut` is installed in the same environment, `pip uninstall coconut` first.
 4. `pre-commit install -f --install-hooks`: runs autopep8, flake8, and the [pre-commit](https://pre-commit.com/) hooks in `.pre-commit-config.yaml` on every `git commit`.
-5. `coconut --site-install`: adds `zcoconut.pth` to `site-packages` so that `coconut.api` is imported at startup, which makes `.coco` files importable. Undo it with `coconut --site-uninstall`.
+5. `coconut --site-install`: adds `zcoconut.pth` and `zcoconut.start` (which replaces it on Python 3.15 and above) to `site-packages` so that `coconut.api` is imported at startup, which makes `.coco` files importable. Undo it with `coconut --site-uninstall`.
 
 Other setup targets:
 
