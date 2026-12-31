@@ -3295,6 +3295,27 @@ def test_cli_check_project_environment(tmp_path, checker):
     assert code == 1 and ":2:10: error:" in out and "could not be resolved" not in out and "Cannot find" not in out, out + err
 
 
+@pytest.mark.parametrize("checker", ["pyright", "mypy"])
+def test_cli_check_src_layout(tmp_path, checker):
+    # a package in a project's src folder can be imported from anywhere in the project, even if it's not installed or compiled, and even
+    #  if the project is in a folder of the workspace
+    pytest.importorskip(checker)
+    files = {
+        "pyproject.toml": "[tool.coconut]\ntarget = '3.10'\n",
+        "src/shapes/__init__.coco": "",
+        "src/shapes/area.coco": "def area(w: int, h: int) -> int = w * h\n",
+        "src/shapes/use.coco": "from shapes.area import area\nx: str = area(1, 2)\n",
+        "tests/test_area.coco": "from shapes.area import area\ny: str = area(1, 2)\n",
+    }
+    for folder, package in (("", "shapes"), ("nested", "nested_shapes")):
+        write_files(tmp_path / folder, {path.replace("shapes", package): contents.replace("shapes", package) for path, contents in files.items()})
+    paths = ["src/shapes/use.coco", "tests/test_area.coco", "nested/src/nested_shapes/use.coco", "nested/tests/test_area.coco"]
+    code, out, err = run_cli("check", "--" + checker, *paths, cwd=str(tmp_path))
+    errors = [line for line in out.replace(os.sep, "/").splitlines() if ": error: " in line]
+    assert code == 1 and [error.split(":")[:3] for error in errors] == [[path, "2", "10"] for path in paths], out + err
+    assert not list(tmp_path.glob("**/*.py")), out
+
+
 def test_workspace_modules_never_run(tmp_path):
     # the server's compile worker runs in the server's working directory (often the workspace), and the
     #  type checkers in the mirror of the workspace, so none of them can import from there instead of
@@ -4443,7 +4464,7 @@ def test_mcp_unknown(mcp):
 
 def run_cli(*args, **kwargs):
     proc = subprocess.run(SERVER_CMD + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          universal_newlines=True, timeout=240, env=kwargs.get("env"))
+                          universal_newlines=True, timeout=240, env=kwargs.get("env"), cwd=kwargs.get("cwd"))
     return proc.returncode, proc.stdout, proc.stderr
 
 

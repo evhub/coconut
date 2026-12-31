@@ -7663,6 +7663,19 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
             finally:
                 shutil.rmtree(pyright_dir)
 
+        def test_pyright_src_layout(self):
+            # a project's tests can import the package in its src folder without it being installed, as when running Pyright in the project
+            with using_temp_files({
+                "pyproject.toml": "[tool.coconut]\ntarget = '3.10'\n",
+                "src/shapes/__init__.py": "",
+                "src/shapes/area.py": "def area(w: int, h: int) -> int:\n    return w * h\n",
+                "tests/helpers/__init__.py": "z: int = 1\n",
+                "tests/test_area.coco": "from shapes.area import area\nfrom tests.helpers import z\ny: str = area(z, 2)\n",
+            }) as temp_dir:
+                stdout, stderr, retcode = call_output(["coconut", os.path.join(temp_dir, "tests"), "--pyright"], color=False)
+                output = "".join(stdout + stderr)
+                assert retcode == 1 and re.findall(r"(\w+\.coco:[0-9]+): error:", output) == ["test_area.coco:3"], output
+
         def test_pyright_threads(self):
             from coconut.command.command import Command
             from coconut.command.util import get_default_pyright_threads
@@ -10134,7 +10147,7 @@ assert not imported, imported
             for type_checker_args, flag in ((["--pyright"], "--pyright"), (["--mypy"], "--mypy"), (["--mypy", "--strict"], "--mypy")):
                 call_coconut(
                     [src, "--no-write"] + type_checker_args,
-                    assert_output="cannot compile with --no-write when using " + flag,
+                    assert_output=("cannot compile with --no-write when using " + flag, "coconut.lsp check <files or dirs> " + flag),
                     assert_output_only_at_end=False,
                     check_errors=False,
                     check_type_errors=False,

@@ -177,7 +177,7 @@ from coconut.compiler_settings import (
     gethash,
 )
 from coconut.command.cli import arguments, cli_version
-from coconut.project_config import find_project_config_file, load_project_config
+from coconut.project_config import find_project_config_file, find_project_import_dirs, load_project_config
 
 # matches the location at the start of a MyPy error line (path.py:line: or path.py:line:col:)
 #  (where the path can start with a drive on Windows)
@@ -522,7 +522,10 @@ class Command(object):
             if args.standalone and args.package:
                 raise CoconutException("cannot compile as both --package and --standalone")
             if args.no_write and type_checking_arg:
-                raise CoconutException("cannot compile with --no-write when using --{type_checking_arg}".format(type_checking_arg=type_checking_arg))
+                raise CoconutException(
+                    "cannot compile with --no-write when using --{type_checking_arg}".format(type_checking_arg=type_checking_arg),
+                    extra="use 'python -m coconut.lsp check <files or dirs> --{type_checking_arg}' to type check without writing anything".format(type_checking_arg=type_checking_arg),
+                )
             if args.module is not None:
                 if args.source is not None:
                     raise CoconutException(
@@ -2365,7 +2368,9 @@ class Command(object):
 
         Pyright resolves imports from the directory of its configuration file, so, as MyPy does,
         this adds the root of the package that each path is in (or its directory, if it's not
-        in a package) to the extraPaths of the configuration in pyright_config_file."""
+        in a package) to the extraPaths of the configuration in pyright_config_file, and then,
+        so that a project's tests can import its package, wherever Pyright would look for modules
+        in the project that each path is in if that were where its configuration file is."""
         with univ_open(pyright_config_file, "r") as config_file:
             config = json.load(config_file)
         config_dir = os.path.dirname(pyright_config_file)
@@ -2378,6 +2383,10 @@ class Command(object):
                 root = os.path.dirname(root)
             if root not in extra_paths:
                 extra_paths.append(root)
+        for path in paths:
+            for import_dir in find_project_import_dirs(path):
+                if import_dir not in extra_paths:
+                    extra_paths.append(import_dir)
         config["extraPaths"] = extra_paths
         return config
 

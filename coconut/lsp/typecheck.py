@@ -246,10 +246,11 @@ def run_pyright(doc_path, source, compiled, overlay, roots, timeout=300, python=
 
     python is the interpreter or environment whose packages the code uses, if not found automatically. servers is the
     PyrightServers to use when possible, rather than starting Pyright just for this, and is_outdated is as for its check."""
-    root, mirror_root, target = write_compiled(doc_path, source, compiled, overlay, roots)
-    # (the mirror has compiled versions of the Coconut modules the document imports)
+    _, mirror_root, target = write_compiled(doc_path, source, compiled, overlay, roots)
+    # (the mirror has compiled versions of the Coconut modules the document imports, so what's there goes first)
+    mirror_dirs, real_dirs = overlay.import_dirs(doc_path, roots)
     config_path = os.path.join(mirror_root, "pyrightconfig.json")
-    config = pyright_config([mirror_root, root])
+    config = pyright_config(mirror_dirs + real_dirs)
     env = find_environment(doc_path, roots, python)
     if env is not None and "venv" not in config:
         # (Pyright finds the packages in the project's environment, as site_packages does, without running anything
@@ -388,7 +389,8 @@ def run_mypy(doc_path, source, compiled, overlay, roots, timeout=300, extra_args
     env = dict(os.environ)
     # (Coconut's stubs go first, as with coconut --mypy, so that a compiled __coconut__.py in the workspace
     #  doesn't stand in for the __coconut__ stub package that the compiled code's header imports from)
-    env["MYPYPATH"] = os.pathsep.join(path for path in (coconut_stubs_dir(), mirror_root, root) if path is not None)
+    mirror_dirs, real_dirs = overlay.import_dirs(doc_path, roots)
+    env["MYPYPATH"] = os.pathsep.join(path for path in [coconut_stubs_dir()] + mirror_dirs + real_dirs if path is not None)
     out, err, returncode = run_checker("mypy", args, cwd=mirror_root, timeout=timeout, env=env)
     # (mypy can crash if another mypy, e.g. for another editor window, is writing to the cache at the same time)
     if returncode not in (0, 1) and "INTERNAL ERROR" in out + err:
