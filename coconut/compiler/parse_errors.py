@@ -3329,6 +3329,31 @@ def named_type_param_loc(original, open_index):
     return None
 
 
+# the start of a line with the types of a function's parameters, as in 'type(x: int) -> str'
+type_signature_re = lazy_regex(r"type[ \t]*(?:\[[^\[\]\n]*\][ \t]*)?\(")
+
+
+def type_signature_message(original, endpoint):
+    """Get (message, where it points) for a 'type(...) -> <type>' signature with names for its parameters that isn't in a
+    'case def', as in 'type(x: int) -> str' above an ordinary function, or None."""
+    code_start, code = code_line_at(original, endpoint)
+    type_match = type_signature_re.match(code)
+    if type_match is None or in_case_def(original, endpoint):
+        return None
+    close_index = closing_bracket(code, type_match.end(), len(code))
+    if (
+        close_index is None
+        or not re.match(r"[ \t]*->", code[close_index + 1:])
+        or not any(named_param_re.match(param) for param in split_top_level(code[type_match.end():close_index], ","))
+    ):
+        return None
+    return (
+        "a 'type(...) -> <type>' signature can only be in a 'case def' (any other function's types go in its definition, as in"
+        + " 'def f(x: int) -> str')",
+        code_start,
+    )
+
+
 def function_type_message(original, endpoint):
     """Get (message, where it points) for a function type with names or defaults for its parameters that parsing stopped in or at
     the end of, as in 'x: (a: int, b: str = "") -> int', or None."""
@@ -4860,6 +4885,27 @@ def pattern_text_at(original, endpoint):
     return None
 
 
+def destructuring_text_at(original, endpoint):
+    """If the parser stopped partway through the pattern of a destructuring assignment or a 'match <pattern> in <value>:', as in
+    'match A(_) as B(y) = x', or at the start of the block of the latter, get (where the pattern starts, its text, 'match', or
+    None if it doesn't start with that), or None."""
+    match_in_pattern = match_in_pattern_at(original, endpoint)
+    if match_in_pattern is not None:
+        start, end = match_in_pattern
+        return start, original[start:end], "match"
+    code_start, code = code_line_at(original, endpoint)
+    first_word = re.match(r"\w*", code, re.U).group(0)
+    if first_word in hard_keywords:
+        return None
+    end_match = plain_assign_eq_re.search(top_level_text(code))
+    if end_match is None and first_word == "match":
+        end_match = re.search(r"(?<![\w.])in\b", top_level_text(code), re.U)
+    if end_match is None or endpoint > code_start + end_match.start():
+        return None
+    pattern_start = len("match") if first_word == "match" else 0
+    return code_start + pattern_start, code[pattern_start:end_match.start()], first_word if pattern_start else None
+
+
 # what ends a pattern: its guard, or the '=' or ':' after it
 pattern_end_re = lazy_regex(r"(?<![\w.])if\b|(?<![=!<>:])=(?!=)|(?<!:):(?![:=])", re.U)
 # what a pattern with an expression in it has: a view pattern's '->', an infix check's '`', or an '==' or 'is' check
@@ -5585,10 +5631,15 @@ def foreign_code_message(original, endpoint):
     message = matches_pattern_kwd_message(original, endpoint)
     if message is not None:
         return message
+    top_code = top_level_text(code)
     for found in as_type_re.finditer(code):
         if (
             abs(stopped_at - found.start(2)) <= 1 or open_index is None and stopped_at >= found.end()
-        ) and not re.match(r"(?:.*[^\w.])?(?:import|with|except|case|match|for)\b", code[:found.start(2)], re.U):
+        ) and not re.match(r"(?:.*[^\w.])?(?:import|with|except|case|match|for)\b", code[:found.start(2)], re.U) and not (
+            # (nor in a pattern on the left-hand side of an assignment, as in 'data A(x) as B(y) = z')
+            (top_code[found.start(2)] == "a" or re.match(r"[ \t]*[(\[{]", code[found.end():]))
+            and plain_assign_eq_re.search(top_code, found.end())
+        ):
             value, _, type_name = found.groups()
             can_quote = value not in ")]"
             if type_name not in builtin_type_names:
@@ -7011,6 +7062,15 @@ def other_mistake_message(original, endpoint):
             return ("expected a key before ':'", len(stripped_before) - 1)
         if stripped_after.startswith("**") and stripped_before.endswith(",") and not in_pattern_or_params(original, endpoint):
             return (mixed_braces_error, after_loc)
+        # (a '*' after 'key: value' items, where after other items it would be fine)
+        found = re.match(r"\*(?!\*)(?:[ \t]*([^\W\d][\w.]*)[ \t\x0c\n]*(?=[,}]))?", stripped_after, re.U)
+        if found and stripped_before.endswith(","):
+            dict_pattern = destructuring_text_at(original, endpoint)
+            if dict_pattern is not None:
+                message = brace_pattern_message(original, dict_pattern[0], dict_pattern[0] + len(dict_pattern[1]))
+                if message is not None:
+                    return message
+            return ("a dict can't have a '*' in it (to include all the items of another dict, use '**" + (found.group(1) or "...") + "')", after_loc)
         if stripped_after.startswith("**") and stripped_before.endswith(":"):
             return ("'**' can't come after a key (to include all the items of another dict, put it on its own, as in '{**d, \"a\": 1}')", after_loc)
         if stripped_after.startswith(":") and item_before.strip().startswith("*") and not item_before.strip().startswith("**"):
@@ -7135,7 +7195,14 @@ pattern_after_as_re = lazy_regex(
 )
 # an '==' pattern (with its value as group 1) followed by an operator (as group 2) that can't be in a pattern, with the same spaces on both sides of it
 equality_op_re = lazy_regex(
-    pattern_start_re_str + r"==[ \t]*([\w.]+)(?:[ \t]+(\?\?|//?|%|-|<<|>>|\|>)[ \t]+|(\?\?|//?|%|-|<<|>>|\|>))(?=[\w(\[" + strwrapper + r"])",
+    pattern_start_re_str + r"==[ \t]*([\w.]+(?:\([^()\n]*\)|\[[^\[\]\n]*\]|\.\w+)*)(?:[ \t]+(\?\?|//?|%|-|<<|>>|\|>)[ \t]+|(\?\?|//?|%|-|<<|>>|\|>))(?=[\w(\[" + strwrapper + r"])",
+    re.U,
+)
+
+
+# the 'in' (as group 1) after the pattern of a 'matches' test, up to where the parser stopped, as in '(x matches [a] in xs'
+matches_in_re = lazy_regex(
+    r"(?<![\w.])matches[ \t]+(?:(?!(?:and|or|if|else|for|in)\b)[^,:;=]|==)*(?<!\w)(?<!not )(in)\b(?:(?!(?:and|or|if|else|for)\b)[^,:;=])*\Z",
     re.U,
 )
 
@@ -7172,10 +7239,13 @@ def misplaced_pattern_syntax_message(original, endpoint):
             )
     # (what's between the 'matches' and the 'in' has to be just the pattern)
     item_before = top_before if open_index is None else top_level_text(original[open_index + 1:endpoint])
-    if re.match(r"in\b", stripped_after) and re.search(r"(?<![\w.])matches[ \t]+(?:(?!(?:and|or|if|else|for|in)\b)[^,:])*[^\w.]\Z", item_before, re.U) and not re.search(
-        r"(?<![\w.])for\b", item_before, re.U,
-    ):
-        return ("expected just a pattern after 'matches', without an 'in' (use '<value> matches <pattern>', or a 'match <pattern> in <value>:' block)", after_loc)
+    #  (in parentheses, the parser only stops after the value after the 'in')
+    matches_in = matches_in_re.search(item_before + (" " * (after_loc - endpoint) + "in" if re.match(r"in\b", stripped_after) else ""))
+    if matches_in and not re.search(r"(?<![\w.])for\b", item_before, re.U):
+        return (
+            "expected just a pattern after 'matches', without an 'in' (use '<value> matches <pattern>', or a 'match <pattern> in <value>:' block)",
+            endpoint - len(item_before) + matches_in.start(1),
+        )
 
     # assigning to 'f$', which is valid on its own
     if open_index is None and re.match(r"[^\W\d][\w.]*\$[ \t]*\Z", code_before, re.U) and re.match(r"=(?![=>])", stripped_after):
@@ -7200,6 +7270,8 @@ def misplaced_pattern_syntax_message(original, endpoint):
             )
 
     pattern = pattern_text_at(original, endpoint)
+    if pattern is None or pattern[2] is None:
+        pattern = destructuring_text_at(original, endpoint) or pattern
     if pattern is None:
         return None
     start, text, header = pattern
@@ -7216,10 +7288,12 @@ def misplaced_pattern_syntax_message(original, endpoint):
     if header is None:
         return None
     for found in equality_op_re.finditer(text):
-        if found.end(1) <= stopped <= found.end():
+        # (after a 'match', the parser can go on past the pattern, since what's after it could be just a value)
+        if found.end(1) <= stopped and (stopped <= found.end() or header == "match"):
             op = found.group(2) or found.group(3)
             return (
-                "the value of a '==' pattern needs parentheses around it if it has a '" + op + "' in it (as in '==(" + found.group(1) + " " + op + " ...)')",
+                "the value of a '==' pattern needs parentheses around it if it has a '" + op + "' in it (as in '==("
+                + ("..." if any(c in found.group(1) for c in unquotable_chars) else found.group(1)) + " " + op + " ...)')",
                 start + found.start(2 if found.group(2) else 3),
             )
     for found in operator_pattern_re.finditer(text):
@@ -7293,8 +7367,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         op = spaced_op_match.group(1) + ">"
         return ("'" + op + "' can't have a space in it", spaced_op_match.start(), (spaced_op_match.group(0), op))
 
-    # names for the parameters of a function type, as in 'x: (a: int) -> int'
-    message_and_loc = function_type_message(original, endpoint)
+    # names for the parameters of a function type, as in 'x: (a: int) -> int', or a 'case def' signature on its own
+    message_and_loc = type_signature_message(original, endpoint) or function_type_message(original, endpoint)
     if message_and_loc is not None:
         return message_and_loc
 
