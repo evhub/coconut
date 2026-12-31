@@ -1705,8 +1705,9 @@ class Grammar(object):
         #  whether it could be a dictionary comprehension (checking first whether there's a for in the line, or what can come
         #  before it, which there usually isn't)
         # (this finds the last "for" before looking at what's around it since that's much faster than looking for a \b first)
-        for_in_line = FollowedBy(regex_item(r"[^\n]*for\b(?<=\bfor)"))
-        comp_in_line = FollowedBy(regex_item(r"[^\n]*\b(?:for|async|match)\b"))
+        # (like any keyword, these can come right after a number, as in [1for x in xs], which CompAhead checks properly)
+        for_in_line = FollowedBy(regex_item(r"[^\n]*for\b(?:(?<=\bfor)|(?<=[0-9jJ]for))"))
+        comp_in_line = FollowedBy(regex_item(r"[^\n]*(?:\b|(?<=[0-9jJ]))(?:for|async|match)\b"))
         comp_ahead = comp_in_line + CompAhead(incomplete=True)
         only_comp_ahead = for_in_line + CompAhead(only=True)
         only_comp_in_dict_ahead = for_in_line + CompAhead(only=True, in_dict=True)

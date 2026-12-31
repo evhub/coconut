@@ -4092,7 +4092,7 @@ class _coconut_annotation_scope{object}:
             if name.startswith("."):
                 import re
                 source = re.sub(r"\.\s*" + name[1:] + r"\b", "." + thunk.__code__.co_names[-1], source)
-        return _coconut.eval(source, globals, self)
+        return _coconut.eval("[" + source + "][0]" if source.startswith("*") else source, globals, self){COMMENT.what_args_with_a_starred_annotation_compile_to_from_target_3_11_on}
 class _coconut_lazy_annotations(_coconut_py_dict):
     # (this has to be the builtin dict, since Coconut's dict on older Pythons treats all dicts as instances of it)
     """The __annotations__ of a function, class, or module, which (as in Python 3.14) are only evaluated when they're accessed.

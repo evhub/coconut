@@ -697,6 +697,21 @@ def type_union_test() -> bool:
     return True
 
 
+def keyword_after_number_test() -> bool:
+    """Test that a keyword can come right after a number."""
+    assert [1for _ in "ab"] == [1, 1] == [1if 1else 2for _ in "ab"]
+    assert {1_0for _ in "ab"} == {10}
+    assert {1: 2.5for _ in "ab"} == {1: 2.5}
+    assert list(1e1jfor _ in "a") == [10j] == [1.0e1jfor _ in "a"]
+    assert sum(1for x in[1, 2, 3]if 1<x) == 2
+    assert [[1for x in range(2)]for y in range(2)] == [[1, 1], [1, 1]]
+    # (these are 0xf or [] and a name)
+    assert [0xfor []] == [15]
+    x1for = 3
+    assert [x1for] == [3] == [x1for for _ in "a"]
+    return True
+
+
 def newer_syntax_test() -> bool:
     assert starred_assignment_test() is True
     assert starred_loop_test() is True
@@ -711,6 +726,7 @@ def newer_syntax_test() -> bool:
     assert exec_attr_test() is True
     assert decorators_test() is True
     assert type_union_test() is True
+    assert keyword_after_number_test() is True
     return True
 
 
