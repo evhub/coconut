@@ -10054,6 +10054,25 @@ assert not imported, imported
             warning, = compile_dirs("other_src")
             assert "other.py, which was compiled from other.coco, which doesn't exist" in warning, warning
 
+    def test_watch_starts_jobs_first(self):
+        # a process that's forked while another thread is starting the type checker could keep the main thread waiting for that forever
+        with using_temp_files({"watched/a.coco": "x = 1\n", "check_jobs.py": """
+import multiprocessing
+import coconut.command.watch
+from coconut.command import Command
+class Observer(coconut.command.watch.Observer, object):
+    def start(self):
+        print("processes: " + str(len(multiprocessing.active_children())))
+        super(Observer, self).start()
+        raise KeyboardInterrupt
+coconut.command.watch.Observer = Observer
+if __name__ == "__main__":
+    Command().cmd(["watched", "--watch", "--jobs", "2"])
+"""}) as temp_dir:
+            stdout, stderr, retcode = call_output([sys.executable, "check_jobs.py"], cwd=temp_dir, color=False)
+            started, = re.findall(r"processes: ([0-9]+)", "".join(stdout))
+            assert int(started) >= 1, (stdout, stderr)
+
     def test_watch(self):
         watch_dir = tempfile.mkdtemp()
         src_dir = os.path.join(watch_dir, "src")

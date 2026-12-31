@@ -2872,6 +2872,10 @@ class Command(object):
             watchers.append(watcher)
 
         with self.running_jobs():
+            # (start the processes for --jobs before there are any other threads, since one that's forked while the main thread is starting
+            #  the type checker would keep open the pipe that says that the type checker has started, so the main thread would wait forever)
+            if self.executor is not None:
+                self.executor.submit(os.getpid)
             # (with --stack-size, this runs in a thread that doesn't get KeyboardInterrupts, so the main thread passes them
             #  on by calling this)
             self.stop_watching = stop_watching
