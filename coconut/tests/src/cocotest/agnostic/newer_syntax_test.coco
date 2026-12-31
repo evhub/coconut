@@ -682,10 +682,12 @@ def type_union_test() -> bool:
 
     # what already has a '|' keeps it, and what never has one still doesn't
     assert isinstance(square, Picky | Picky) and not isinstance(square, Picky | int) and isinstance(one, Picky | int)
-    assert_raises(=> isinstance(one, one | 2), TypeError)
-    assert_raises(=> isinstance(one, one | Circle), TypeError)
-    assert_raises(=> isinstance(one, Circle | one), TypeError)
-    assert_raises(=> isinstance(one, Circle | Square | one), TypeError)
+    def isinstance_errors(value: typing.Any) =
+        assert_raises(=> isinstance(one, value | 2), TypeError)
+        assert_raises(=> isinstance(one, value | Circle), TypeError)
+        assert_raises(=> isinstance(one, Circle | value), TypeError)
+        assert_raises(=> isinstance(one, Circle | Square | value), TypeError)
+    isinstance_errors(1)
     def shadowing(\isinstance: typing.Any) -> int = isinstance(1, 2 | 4)
     assert shadowing((x, y) => x + y) == 7
 
