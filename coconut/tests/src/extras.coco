@@ -611,6 +611,8 @@ duplicate data field 'x' (line 1)
         ("x || y", "use 'or' instead of '||'"),
         ("if !x: pass", "use 'not' instead of '!'"),
         ("x === y", "use '==' (or 'is') instead of '==='"),
+        ("match [P(x=a), P(x===a)] in z:\n    pass", "use '==' (or 'is') instead of '===' (or, to match a field that's equal to something, 'x= ==...') (line 1)"),
+        ("match z:\n    case P(y=1, x===a):\n        pass", "to match a field that's equal to something, put a space before the '==' (as in 'x= ==...') (line 2)"),
         ("x++", "use 'x += 1' instead of 'x++'"),
         ("if x:\n    pass\nelse if y:\n    pass", "use 'elif' instead of 'else if'"),
         ("if x:\n    pass\nelsif y:\n    pass", "use 'elif' instead of 'elsif'"),

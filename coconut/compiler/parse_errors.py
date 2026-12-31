@@ -4809,6 +4809,8 @@ math_pattern_re = lazy_regex(
     r"(?:\A|[(\[{,|=]|(?<!:):|(?<![\w.])(?:and|or))[ \t\x0c]*([\w.]+)[ \t]*(\+|-|\*\*?|//?|%)[ \t]*([\w.]+)[ \t\x0c]*(?=[)\]},|]|(?:and|or)\b|\Z)",
     re.U,
 )
+# a field that has to be equal to something, without the space that keeps '= ==' from being '===', as in 'Point(x===y)'
+field_equality_re = lazy_regex(r"[(,][ \t\x0c]*([^\W\d]\w*)[ \t]*(===)(?!=)", re.U)
 # a check that something isn't something else that starts with 'is not', as in 'case is not None:'
 is_not_pattern_re = lazy_regex(r"(?:\A|[(\[{,|:]|(?<![=<>!])=|(?<![\w.])(?:and|or|not))[ \t\x0c]*(is[ \t]+not[ \t]+(\w[\w.]*))", re.U)
 # a negation with a '!', or one with a 'not' that comes after what binds more tightly than it does
@@ -5030,6 +5032,14 @@ def foreign_pattern_message(original, endpoint):
             if start + found.start(group) <= endpoint:
                 return found
         return None
+
+    equality_match = find(field_equality_re, 2)
+    if equality_match:
+        return (
+            "to match a field that's equal to something, put a space before the '==' (as in '" + equality_match.group(1) + "= ==...')",
+            start + equality_match.start(2),
+            ("===", "= =="),
+        )
 
     # (where 'n when' could just be missing a ',' anywhere else)
     when_match = re.search(r"[ \t](when|where)[ \t]+(?=[^\s,])", top_level_text(text)) if header == "case " else None
@@ -6339,7 +6349,8 @@ def misread_syntax_message(original, endpoint):
             code_start + match_with_match.start(2),
         )
     match_match = match_assign_block_re.match(code)
-    if match_match and code_start + match_match.end() > endpoint - 1:
+    #  (not the '=' of a keyword argument, as in 'match Point(x=y) in z:')
+    if match_match and code_start + match_match.end() > endpoint - 1 and unclosed_bracket(code, match_match.end(1)) is None:
         pattern, value = match_match.groups()
         return (
             "to run a block if a pattern matches, use 'in' instead of '=' (as in 'match "
@@ -8395,7 +8406,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if re.match(r"![\w(]", stripped_after, re.U) and (not line_before.strip() or prefix_position_re.search(stripped_before)):
         return ("use 'not' instead of '!'", False, ("!", "not"))
     if stripped_before.endswith("==") and after.startswith("="):
-        return ("use '==' (or 'is') instead of '==='", False, ("===", "=="))
+        field_match = re.search(r"(?<!\w)[A-Z]\w*\((?:[^()]*,)?[ \t]*([^\W\d]\w*)[ \t]*==\Z", stripped_before, re.U)
+        for_field = " (or, to match a field that's equal to something, '" + field_match.group(1) + "= ==...')" if field_match else ""
+        return ("use '==' (or 'is') instead of '==='" + for_field, False, ("===", "=="))
     if before.endswith("<") and after.startswith(">") and not before.endswith("<<"):
         # (which joins strings and lists in Haskell and Elixir)
         return ("use '!=' instead of '<>' (or, to join strings or lists, '+')", False, ("<>", "!=") if not re.search(r"[" + unwrapper + r"\]][ \t]*<\Z", before) and not re.match(r">[ \t]*[" + strwrapper + r"\[]", after) else ("<>", "+"))
