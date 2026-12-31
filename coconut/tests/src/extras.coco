@@ -15219,6 +15219,44 @@ def test_eager_lazy_lists() -> bool:
         "[x for x in f(xs :: ys)]",
     ):
         assert "_coconut_chain(_coconut_lazy_list(" in compiled(line) and "from_iterable" not in compiled(line), (line, compiled(line))
+    # (an operand that's just a name is looked up when the chain is made in a class body too, where lambdas can't see its variables)
+    for target in ("sys", "universal"):
+        setup(target=target, line_numbers=False)
+        class_chain_vars: dict[str, Any] = {}
+        exec(parse("""
+class_var, other_var = [9], [8]
+def in_func(arg):
+    class InFunc:
+        arg2 = arg
+        chain = arg2 :: arg
+        for arg3, arg2 in [([5], [6])]:
+            in_loop = arg3 :: arg2 :: other_var
+        in_f_str = f"{list(arg3 :: arg2)}"
+    return InFunc
+class A:
+    class_var = [1, 2]
+    __private = [3]
+    chain = class_var :: __private :: other_var
+    class_var = [0] :: class_var
+    for __item in [[4], [5]]:
+        in_loop = __item :: class_var
+    first_iterable = [x for x in __private :: [7]]
+    lazy = [1] :: defined_later
+    default = ((x=__private :: [1]) => list(x))()
+    def method(self) = class_var :: [1]
+defined_later = [2]
+class B:
+    match [[1], 2]:
+        case [xs, _]:
+            in_match = xs :: other_var
+results = [list(xs) for xs in (
+    A.chain, A.class_var, A.in_loop, A.first_iterable, A.lazy, A.default, A().method(), B.in_match, in_func([1]).chain, in_func([1]).in_loop,
+)] + [in_func([1]).in_f_str]
+""", "exec"), class_chain_vars)
+        assert class_chain_vars["results"] == [
+            [1, 2, 3, 8], [0, 1, 2], [5, 0, 1, 2], [3, 7], [1, 2], [3, 1], [9, 1], [1, 8], [1, 1], [5, 6, 8], "[5, 6]",
+        ], (target, class_chain_vars["results"])
+    setup(target="3.13", line_numbers=False)
     for before, loop in (("for x in ", ": pass"), ("for x, *y in (", "): pass")):
         assert parse(before + "xs :: ys" + loop, "block").startswith(before + from_iterable("_coconut_eager_thunk(lambda: xs), _coconut_eager_thunk(lambda: ys)")), before
     assert "from_iterable" not in parse("async def f(xs):\n    async for x in xs :: xs:\n        pass", "block")

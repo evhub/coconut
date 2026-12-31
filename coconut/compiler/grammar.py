@@ -686,7 +686,7 @@ def make_lambda(body, params=""):
     return "lambda" + (" " + params if params else "") + ": " + body
 
 
-def make_lazy_list(loc, tokens, show_code, eager_names=False, unpack=False):
+def make_lazy_list(loc, tokens, show_code, eager_names=False, class_vars=None, unpack=False):
     """Make a lazy list, where show_code (Compiler.with_f_str_exprs) gets the code to check for what can't be in one.
 
     If unpack, tokens are iterables of the lazy list's items, rather than the items themselves.
@@ -694,7 +694,10 @@ def make_lazy_list(loc, tokens, show_code, eager_names=False, unpack=False):
     If eager_names, operands that are just names are looked up immediately if they're
     defined (there's no benefit to delaying the lookup, and doing so would make e.g.
     'x = x :: y' refer to itself), but are still looked up lazily if they aren't yet
-    defined (so that e.g. 'xs = [1] :: xs' can still refer to itself)."""
+    defined (so that e.g. 'xs = [1] :: xs' can still refer to itself). A lambda can't see
+    the variables of a class body, so they have to be looked up outside of it if that's where
+    the operands are evaluated, in which case class_vars are the names of the ones that are
+    known to be defined (otherwise None)."""
     if len(tokens) == 0:
         # (which is what reiterable gives for one)
         return "()"
@@ -703,7 +706,9 @@ def make_lazy_list(loc, tokens, show_code, eager_names=False, unpack=False):
             disallow_yield_and_await(show_code(tok), loc, "a lazy list or '::' chain", "what's in one is only evaluated once it's needed")
         lambda_exprs = ", ".join(
             (
-                "_coconut_eager_thunk(lambda: " + tok + ")"
+                "(lambda " + tok + ": lambda: " + tok + ")(" + tok + ")"
+                if eager_names and tok in (class_vars or ())
+                else "_coconut_eager_thunk(lambda: " + tok + ("" if class_vars is None else ", _coconut.locals()") + ")"
                 if eager_names and plain_name_regex.match(tok) and tok not in keyword_vars
                 else make_lambda(tok)
             ) for tok in tokens

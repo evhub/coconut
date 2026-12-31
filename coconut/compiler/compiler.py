@@ -18626,12 +18626,27 @@ if TYPE_CHECKING:
         comp, = tokens
         return make_lazy_comp(loc, comp, self.with_f_str_exprs)
 
-    def chain_handle(self, loc, tokens):
+    def chain_handle(self, original, loc, tokens):
         """Process chain calls."""
         if len(tokens) == 1:
             return tokens[0]
         else:
-            return "_coconut_chain(" + make_lazy_list(loc, tokens, self.with_f_str_exprs, eager_names=True) + ")"
+            return "_coconut_chain(" + make_lazy_list(loc, tokens, self.with_f_str_exprs, eager_names=True, class_vars=self.class_vars_before(original, loc)) + ")"
+
+    def class_vars_before(self, original, loc):
+        """Get the names that the class body that the expression at loc is evaluated directly in is known to bind before the statement
+        that it's in, or None if it isn't in one. (What the headers of the blocks that it's in bind isn't known yet, nor is anything
+        for what's in an f-string.)"""
+        blocks = [kind for kind in self.parsing_context["expr_scope"] if kind in ("class", "function")]
+        if blocks[-1:] != ["class"] or self.inner_expr_scopes():
+            return None
+        scope = self.current_parsing_context("scope")
+        original, loc = outer_text(original, loc)
+        stmt_start = max(original.rfind("\n", 0, loc), original.rfind(";", 0, loc)) + 1
+        return [
+            name for name, bind_locs in scope["bindings"].items()
+            if any(bind_loc < stmt_start for bind_loc in bind_locs)
+        ]
 
     starts_with_namedexpr_regex = lazy_compile_regex(r"\w+\s*:=")
 

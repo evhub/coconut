@@ -4596,6 +4596,15 @@ def primary_test_2_part_4() -> bool:
     chain_x: int$[] = [0]
     chain_x = chain_x :: [1]
     assert list(chain_x) == [0, 1]
+    #  (including the variables of a class body)
+    class ClassWithChains:
+        chain_x: int$[] = [2, 3]
+        with_next = chain_x :: [4]
+        chain_x = [1] :: chain_x
+        doubled = [n * 2 for n in chain_x :: [4]]
+    assert list(ClassWithChains.with_next) == [2, 3, 4]
+    assert list(ClassWithChains.chain_x) == [1, 2, 3]
+    assert ClassWithChains.doubled == [2, 4, 6, 8]
     chain_y: int$[] = (| 1 |)
     chain_y = [0] :: chain_y :: (| 2 |)
     assert list(chain_y) == [0, 1, 2]

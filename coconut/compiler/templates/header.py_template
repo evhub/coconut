@@ -1845,10 +1845,12 @@ def _coconut_assert(cond, msg=None):
     """Assert operator (assert). Asserts condition with optional message."""
     if not cond:
         assert False, msg if msg is not None else "(assert) got falsey value " + _coconut.repr(cond)
-def _coconut_eager_thunk(thunk):
-    """Evaluate thunk now if it doesn't raise NameError (used for iterator chain operands that are just names)."""
+def _coconut_eager_thunk(thunk, class_vars=()):
+    """Evaluate thunk now if it doesn't raise NameError (used for iterator chain operands that are just names). class_vars are the
+    variables of the class body that it's in, if any, which it can't see."""
     try:
-        value = thunk()
+        name = (thunk.__code__.co_names + thunk.__code__.co_freevars)[0] if class_vars else None
+        value = class_vars[name] if name in class_vars else thunk()
     except _coconut.NameError:
         return thunk
     return lambda: value
