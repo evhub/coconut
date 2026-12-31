@@ -546,7 +546,13 @@ from coconut.compiler.scoping import (
     names_in_target,
     separate_case_names,
 )
-from coconut.compiler.eager_calls import convert_eager_calls
+from coconut.compiler.eager_calls import (
+    before_call_regex,
+    f_str_marker_regex,
+    lambda_params_regex,
+    for_targets_regex,
+    convert_eager_calls,
+)
 from coconut.compiler.expression_lines import (
     SourceStatement,
     get_indent_width,
@@ -1175,6 +1181,7 @@ class Compiler(Grammar, CompilerSettings):
         lambda self: self.class_temp_vars_proc,
         lambda self: self.narrowing_assert_proc,
         lambda self: self.eager_calls_proc,
+        lambda self: self.iter_calls_proc,
         lambda self: self.super_calls_proc,
         lambda self: self.handler_declarations_proc,
         lambda self: self.nested_calls_proc,
@@ -9133,6 +9140,98 @@ if TYPE_CHECKING:
         if self.outer_ln is not None or not self.leave_out_calls:
             return inputstring
         return convert_eager_calls(self, inputstring)
+
+    iter_regex = lazy_compile_regex(any_name_pattern("iter"))
+    iter_call_regex = lazy_compile_regex(r"[ \t]*\(")
+    # (there can be comments and line numbers before an argument that's on a line of its own)
+    stop_arg_regex = lazy_compile_regex(
+        r"(?:\s|[#" + lnwrapper + r"]\d+" + unwrapper + r")*(?:(?P<stop_kwd>stop_value|stop_exception)[ \t]*=(?!=)|\*\*)",
+    )
+    before_partial_args_regex = lazy_compile_regex(r"(?<![\w.])_coconut_\w*partial\Z")
+    before_params_regex = lazy_compile_regex(r"\bdef[ \t]+\w+\Z", re.U)
+
+    def iter_calls_proc(self, inputstring, **kwargs):
+        """Make iter take stop_value and stop_exception, which are new in Python 3.16, as keyword arguments below that, by calling
+        _coconut_iter instead where iter is called with one of them (or with a **), or is an argument of something else that is, such
+        as a partial. Replacing iter itself, like the header does for other built-ins, would make every iter(xs) take longer."""
+        # (inner code, like the expressions of f-strings, is processed before everything has been parsed)
+        if self.outer_ln is not None or self.target_info >= (3, 16) or "iter" not in self.name_info:
+            return inputstring
+        nested_code = list(self.f_str_exprs.values()) + [self.passthrough_exprs.values(), self.exec_str_code.values()]
+        has_nested_iter = any(self.iter_regex.search(code) is not None for pieces in nested_code for code in pieces)
+
+        if self.is_shadowed_builtin("iter"):
+            # (whether it's still the built-in depends on the scope, which only type checkers know)
+            new_iter = "(iter if TYPE_CHECKING or iter is not _coconut.iter else _coconut_iter)"
+        elif self.is_never_rebound_builtin("iter") and not any(
+            # (the parser doesn't always know that these are assigned to)
+            self.iter_regex.search(names)
+            for code in chain([inputstring], *nested_code)
+            for names in lambda_params_regex.findall(code) + for_targets_regex.findall(code)
+        ):
+            new_iter = "_coconut_iter"
+        else:
+            new_iter = "(_coconut_iter if TYPE_CHECKING or iter is _coconut.iter else iter)"
+
+        def replace_in(code):
+            """Replace iter where it has to be in the given compiled code."""
+            replacements = [(match.start(), match.end(), new_iter) for match in self.iter_regex.finditer(code) if self.needs_new_iter(code, *match.span())]
+            if has_nested_iter:
+                for marker in f_str_marker_regex.finditer(code):
+                    new_ref = replace_in_ref(*marker.group("str", "passthrough"))
+                    if new_ref is not None:
+                        replacements.append((marker.start(), marker.end(), new_ref))
+            for start, end, replacement in sorted(replacements, reverse=True):
+                code = code[:start] + replacement + code[end:]
+            return code
+
+        def replace_in_ref(str_ref, passthrough_ref):
+            """Get what to refer to instead of the string or passthrough with the given reference, or None if there's nothing to replace."""
+            if passthrough_ref in self.passthrough_exprs:
+                make_ref, exprs = self.wrap_passthrough_expr, [self.passthrough_exprs[passthrough_ref]]
+            elif str_ref in self.exec_str_code:
+                make_ref, exprs = self.wrap_exec_str, [self.exec_str_code[str_ref]]
+            elif str_ref in self.f_str_exprs:
+                _, strchar = self.get_ref("str", str_ref)
+                make_ref, exprs = lambda *exprs: self.wrap_compiled_f_str(strchar, self.f_str_parts[str_ref], exprs, self.string_origins[str_ref]), self.f_str_exprs[str_ref]
+            else:
+                return None
+            new_exprs = [replace_in(expr) for expr in exprs]
+            return make_ref(*new_exprs) if new_exprs != list(exprs) else None
+
+        return replace_in(inputstring)
+
+    def needs_new_iter(self, code, start, end):
+        """Whether the iter at code[start:end] is given any of the arguments that are new in Python 3.16, or might be."""
+        # (as in '(iter)(f, stop_exception=E)', which is what a pipe compiles to)
+        while code[start - 1:start] == "(" and code[end:end + 1] == ")":
+            # (what a tail call of a name that isn't known to be the built-in compiles to)
+            if code.endswith("_coconut_tail_call_of", 0, start - 1):
+                start -= len("_coconut_tail_call_of")
+            elif before_call_regex.match(code[max(0, start - 2):start - 1]):
+                break
+            start -= 1
+            end += 1
+        call_match = self.iter_call_regex.match(code, end)
+        if call_match is not None:
+            args_start = call_match.end()
+            might_unpack = True
+        else:
+            open_index = unclosed_bracket(code, start)
+            if open_index is None or code[open_index] != "(" or not before_call_regex.match(code[max(0, open_index - 1):open_index]):
+                return False
+            before = code[max(0, code.rfind("\n", 0, open_index)):open_index]
+            if self.before_params_regex.search(before):
+                return False
+            args_start = open_index + 1
+            might_unpack = self.before_partial_args_regex.search(before) is not None
+        args = split_display(code[args_start:split_at_top_level(code, "", start=args_start, stop_at=close_chars)[1]])
+        if call_match is None and code[start:end] not in (arg.strip() for arg in args):
+            return False
+        return any(
+            stop_arg is not None and (might_unpack or stop_arg.group("stop_kwd") is not None)
+            for stop_arg in map(self.stop_arg_regex.match, args)
+        )
 
     # (including in a default; see SuperFinder.is_class_var_super)
     super_call_regex = lazy_compile_regex(any_name_pattern("super") + r"\s*(?:\(\s*\)|if _coconut_match_default_super_)")

@@ -203,15 +203,8 @@ if sys.version_info < (3, 7):
         ...
 
 if sys.version_info < (3, 10):
-    class _SupportsAiter(_t.Protocol[_Tco]):
-        def __aiter__(self) -> _Tco: ...
-
     class _SupportsAnext(_t.Protocol[_Tco]):
         def __anext__(self) -> _Tco: ...
-
-    def aiter(async_iterable: _SupportsAiter[_T]) -> _T:
-        """Return an AsyncIterator for an AsyncIterable object."""
-        ...
 
     @_t.overload
     def anext(async_iterator: _SupportsAnext[_T]) -> _T:
@@ -225,6 +218,31 @@ if sys.version_info < (3, 10):
     def anext(async_iterator: _SupportsAnext[_t.Awaitable[_T]], default: _U) -> _t.Awaitable[_t.Union[_T, _U]]: ...
 
     EncodingWarning = Warning
+
+_StopException = _t.Union[_t.Type[BaseException], _t.Tuple[_t.Type[BaseException], ...]]
+
+if sys.version_info < (3, 16):
+    class _SupportsAiter(_t.Protocol[_Tco]):
+        def __aiter__(self) -> _Tco: ...
+
+    @_t.overload
+    def aiter(async_iterable: _SupportsAiter[_T], /) -> _T:
+        """
+        Return an AsyncIterator for an AsyncIterable object.
+
+        If stop_value or stop_exception is given, the first argument is instead a function to call and await the result of for each item,
+        until that's equal to stop_value or raises stop_exception (an exception class or a tuple of them).
+        """
+        ...
+    @_t.overload
+    def aiter(callable: _t.Callable[[], _t.Awaitable[_t.Optional[_T]]], /, stop_value: None, *, stop_exception: _StopException = ...) -> _t.AsyncIterator[_T]:
+        ...
+    @_t.overload
+    def aiter(callable: _t.Callable[[], _t.Awaitable[_T]], /, stop_value: object, *, stop_exception: _StopException = ...) -> _t.AsyncIterator[_T]:
+        ...
+    @_t.overload
+    def aiter(callable: _t.Callable[[], _t.Awaitable[_T]], /, *, stop_exception: _StopException) -> _t.AsyncIterator[_T]:
+        ...
 
 if sys.version_info < (3, 13):
     PythonFinalizationError = RuntimeError
@@ -264,6 +282,29 @@ py_round = _builtins.round
 # the built-ins that the header reassigns on some Python 3 version (others aren't defined by the header at all)
 min = _builtins.min
 max = _builtins.max
+
+
+# what calls of iter that use the arguments that it has as of Python 3.16 compile to
+class _SupportsIter(_t.Protocol[_Tco]):
+    def __iter__(self) -> _Tco: ...
+class _SupportsIntGetitem(_t.Protocol[_Tco]):
+    def __getitem__(self, i: int, /) -> _Tco: ...
+
+@_t.overload
+def _coconut_iter(iterable: _SupportsIter[_T], /) -> _T:
+    ...
+@_t.overload
+def _coconut_iter(iterable: _SupportsIntGetitem[_T], /) -> _t.Iterator[_T]:
+    ...
+@_t.overload
+def _coconut_iter(callable: _t.Callable[[], _t.Optional[_T]], /, stop_value: None, *, stop_exception: _StopException = ...) -> _t.Iterator[_T]:
+    ...
+@_t.overload
+def _coconut_iter(callable: _t.Callable[[], _T], /, stop_value: object, *, stop_exception: _StopException = ...) -> _t.Iterator[_T]:
+    ...
+@_t.overload
+def _coconut_iter(callable: _t.Callable[[], _T], /, *, stop_exception: _StopException) -> _t.Iterator[_T]:
+    ...
 
 
 _coconut_py_str = py_str

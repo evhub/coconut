@@ -7417,6 +7417,7 @@ Finally, while Coconut will try to compile newer Python syntax to an equivalent 
 
 The built-in functions, and arguments of them, that Coconut makes available on Python versions that don't have them are:
 - `aiter` and `anext` (added in Python 3.10), including `anext`'s default;
+- the `stop_value` and `stop_exception` arguments of `iter` and `aiter` (Python 3.16), which make an iterator that gets each item by calling a function until it returns `stop_value` or raises `stop_exception`, as in `iter(queue.get_nowait, stop_exception=Empty)` or `queue.get_nowait |> iter$(stop_exception=Empty)` (for `iter`, this only works where `iter` itself is given them, as in a call or partial application of it, not where it's called through another name, such as after `f = iter`);
 - `breakpoint` (Python 3.7) and `ascii` (Python 3);
 - the `strict` argument of `zip` (Python 3.10) and `map` (Python 3.14);
 - `start` as a keyword argument of `sum`, `base`, `exp`, and `mod` as keyword arguments of `pow`, inverses modulo something, as in `pow(38, -1, 97)`, `key=None` for `min` and `max`, and `reversed` of a `dict` or one of its views (Python 3.8);
