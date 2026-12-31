@@ -21,6 +21,7 @@ from coconut.root import *  # NOQA
 
 import unittest
 import sys
+import errno
 import os
 import re
 import shutil
@@ -6395,7 +6396,7 @@ for i in range(20):
             def replace(old, new):
                 tries.append(new)
                 if len(tries) < 3:
-                    raise PermissionError("in use")
+                    raise PermissionError(errno.EACCES, "in use")
                 old_replace(old, new)
 
             with using_temp_files({"a.txt": "old"}) as temp_dir:
