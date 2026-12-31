@@ -5531,6 +5531,15 @@ class Compiler(Grammar, CompilerSettings):
         return code
 
     imported_as_regex = lazy_compile_regex(r"[ \t]+as\b")
+    op_ending_in_backslash_message = "custom operators can't end with a backslash, since that continues the line (found '{op}')"
+    # (other than what could be Python, as in 'operator =\' or 'operator .\')
+    op_ending_in_backslash_regex = lazy_compile_regex(r"[^\w\s\\()\[\]{},;:.\"'`" + strwrapper + r"]*[^\w\s\\()\[\]{},;:.=\"'`" + strwrapper + r"]\\\Z", re.U)
+    # what can only be the start of another statement, rather than the rest of an expression
+    not_continuation_regex = lazy_compile_regex(
+        r"\s*\Z|@|(?:def|class|from|import|async|if|for|while|with|try|return|raise)\b|operator[ \t]+[^\w\s]+[ \t]*(?:#.*)?$"
+        + r"|(?:data|union|match|case|type|addpattern|copyclosure|recursive)[ \t]+(?!(?:if|is|in|and|or|not|else)\b)\w",
+        re.U | re.M,
+    )
 
     def operator_proc(self, inputstring, keep_state=False, **kwargs):
         """Process custom operator definitions."""
@@ -5540,7 +5549,8 @@ class Compiler(Grammar, CompilerSettings):
         out = []
         skips = self.copy_skips()
         import_finder = OperatorImportFinder()
-        for i, raw_line in enumerate(literal_lines(inputstring, keep_newlines=True)):
+        raw_lines = list(literal_lines(inputstring, keep_newlines=True))
+        for i, raw_line in enumerate(raw_lines):
             ln = i + 1
             base_line = rem_comment(raw_line)
             stripped_line = base_line.lstrip()
@@ -5558,6 +5568,18 @@ class Compiler(Grammar, CompilerSettings):
             #  an operator declaration (e.g. it's something like "operator = 1" instead)
             if op is not None:
                 op = op.strip()
+                # (unless it's Python that continues on the next line, as in 'operator /\' with 'x' on the next line)
+                if self.op_ending_in_backslash_regex.match(op) and (
+                    base_line.rstrip() != raw_line.rstrip() or self.not_continuation_regex.match("".join(raw_lines[i + 1:i + 2]))
+                ):
+                    raise self.make_err(
+                        CoconutSyntaxError,
+                        self.op_ending_in_backslash_message.format(op=op),
+                        raw_line,
+                        raw_line.index(op),
+                        ln=self.adjust(ln),
+                        endpoint=raw_line.index(op) + len(op),
+                    )
                 if not op or op.endswith("\\") or self.whitespace_regex.search(op) or import_finder.comes_after_name(op, stripped_line == base_line):
                     op = None
 
@@ -5584,6 +5606,8 @@ class Compiler(Grammar, CompilerSettings):
                             ln=self.adjust(ln),
                             endpoint=op_match.end(),
                         )
+                    if base_line[op_match.end():op_match.end() + 1] == "\\" and base_line[op_match.end() + 1:op_match.end() + 2] != "\\":
+                        raise import_err(self.op_ending_in_backslash_message.format(op=op_match.group(1) + "\\"))
                     if not at_top_level:
                         raise import_err("custom operators can only be imported at the start of a top-level line, as in '{import_stmt}'")
                     if self.imported_as_regex.match(base_line, op_match.end()):

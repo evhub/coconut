@@ -1018,7 +1018,7 @@ Since it names the operator rather than whatever function it is defined as, it g
 
 Custom operators will often need to be surrounded by whitespace (or parentheses when used as an operator function) to be parsed correctly.
 
-A custom operator can't contain a bracket, a quote, a backtick, `:`, `,`, `;`, or `#`, and can't start a [code passthrough](#code-passthrough) (with `\\` or `\(`). Since custom operators are found before the code that they're in is parsed, these always have to mean what they normally do: if `:-` could be a custom operator, for example, `xs[:-1]` could no longer be a slice.
+A custom operator can't contain a bracket, a quote, a backtick, `:`, `,`, `;`, or `#`, can't end with a `\`, which continues the line, and can't start a [code passthrough](#code-passthrough) (with `\\` or `\(`). Since custom operators are found before the code that they're in is parsed, these always have to mean what they normally do: if `:-` could be a custom operator, for example, `xs[:-1]` could no longer be a slice.
 
 If a custom operator that is also a valid name is desired, you can use a backslash before the name to get back the name instead using Coconut's [keyword/variable disambiguation syntax](#handling-keywordvariable-name-overlap).
 
