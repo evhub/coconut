@@ -3503,7 +3503,8 @@ class Grammar(object):
         for_loop_match_target = Forward()
         for_loop_body = Forward()
 
-        while_stmt = addspace(keyword("while") - condense(while_loop_cond - (colon + while_loop_body) - Optional(else_stmt)))
+        while_stmt = Forward()
+        while_stmt_ref = keyword("while") - while_loop_cond - condense((colon + while_loop_body) - Optional(else_stmt))
 
         for_stmt = Forward()
         for_stmt_ref = keyword("for") + for_loop_target + keyword("in") - new_testlist_star_expr - condense((colon + for_loop_body) - Optional(else_stmt))

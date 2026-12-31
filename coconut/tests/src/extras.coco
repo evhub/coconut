@@ -3865,6 +3865,162 @@ def test_misspelled_constants() -> bool:
     return True
 
 
+def test_kept_functions() -> bool:
+    """Tests the warnings for functions that a loop keeps that use a variable that it reassigns."""
+    def kept_warnings(code) =
+        with collect_warnings() as collected:
+            parse("fs = []\nd = {}\nxs = ys = range(3)\ndef g(x) = x\n" + code + "\n", "file")
+        [(warning.bare_message, warning.suggestion) for warning in collected if "that this loop keeps" in warning.bare_message]
+    kept_message = (
+        "every {} that this loop keeps will use the latest value of 'i' when it's called, not the one that it was made with (use '{}', which captures"
+        + " its value{}) (add '# NOQA' to suppress)"
+    ).format
+    setup(target="sys")
+    for code, args, suggestion in (
+        ("for i in xs: fs.append(def (x) => x * i)", ("function", "copyclosure def (...) => ...", ""), None),
+        ("for i in xs: fs.append(map((x => x * i), ys))", ("function", "copyclosure def (...) => ...", ", or '|> list', which calls it right away"), None),
+        ("for i in xs:\n    def h(x) = x * i\n    fs.append(h)", ("'h'", "copyclosure def h", ""), ("def", "copyclosure def")),
+    ):
+        assert kept_warnings(code) == [(kept_message(*args), suggestion)], (code, kept_warnings(code))
+    assert "the latest values of 'a' and 'b' when it's called, not the ones" in kept_warnings("for (a, b) in zip(xs, xs):\n    fs.append(=> (a, b))")[0][0]
+    # (as it says, and as copyclosure fixes)
+    kept_vars: dict = {}
+    exec(parse("""
+def kept(xs):
+    fs = []
+    for i in xs:
+        def h(x) = x * i  # NOQA
+        fs.append(h)
+        fs.append(copyclosure def (x) => x * i)
+    return [f(1) for f in fs]
+""", "exec"), kept_vars)
+    assert kept_vars["kept"]([1, 2]) == [2, 1, 2, 2]
+    for target in ("sys", "2.7", "3.8"):
+        setup(target=target)
+        for code in (
+            "for i in xs: fs.append(def (x) => x * i)",
+            "for i in xs: fs.append(x => x * i)",
+            "for i in xs: fs.append(lambda: i)",
+            "for i in xs: d[i] = => i",
+            "n = 0\nfor i in xs:\n    d[n] = => i\n    n += 1",
+            "for i in xs: fs += [=> i]",
+            "for i in xs: fs.append(map((x => x * i), ys))",
+            "for i in xs: fs.append(ys |> map$(x => x * i))",
+            "for i in xs: fs.append((x => x * i) ..> str)",
+            "for i in xs: fs.append(g$(x => x * i))",
+            "for i in xs: (=> i) |> fs.append",
+            "for i in xs: fs.insert(0, => i)",
+            'for i in xs: d.setdefault("a", => i)',
+            'for i in xs: d["a"].append(=> f"{i}")',
+            "for i in xs: g.fs.append(=> g.h(i))",
+            "for i in xs: g.fs[i] = => i",
+            'for i in xs: fs.append((i, {"a": => i}))',
+            "for i in xs:\n    def h() = i\n    fs.append(h)",
+            "for i in xs:\n    def h():\n        def k() = i\n        return k\n    d[i] = h",
+            "for i in xs:\n    match def h(int() as x) = x + i\n    fs.append(h)",
+            "for i in xs:\n    async def h() = i\n    fs.append(h)",
+            "for i in xs:\n    h = x => x * i\n    fs.append(h)",
+            "for i in xs:\n    j = i + 1\n    fs.append(=> j)",
+            "for i in xs:\n    [j, k] = g(i)\n    fs.append(=> (j, k))",
+            'for i in xs:\n    name = f"a{i}"\n    fs.append(=> name)',
+            "for i in xs:\n    if i:\n        j = i\n    else:\n        j = -i\n    fs.append(=> j)",
+            "for i in xs:\n    try:\n        j = 1/i\n    except ZeroDivisionError:\n        continue\n    fs.append(=> j)",
+            "for i in xs:\n    with open(i) as f:\n        fs.append(=> f)",
+            "for i in xs:\n    if g(i):\n        fs.append(=> i)",
+            "for i in xs:\n    for j in ys:\n        fs.append(=> i)",
+            "for i in xs:\n    for j in ys:\n        fs.append(=> j)",
+            "for (a, b) in zip(xs, xs):\n    fs.append(=> (a, b))",
+            "for [a, 1] in xs:\n    fs.append(=> a)",
+            'match for {"a": a} in xs:\n    fs.append(=> a)',
+            "while (x := next(xs)):\n    fs.append(=> x)",
+            "while True:\n    x = xs.pop()\n    fs.append(=> x)",
+            "while True:\n    x = next(xs)\n    if x: break\n    fs.append(=> x)",
+            "for i in xs:\n    acc = []\n    fs.append(=> acc)\n    acc.append(i)",
+            "for i in xs:\n    match i:\n        case (a, b):\n            fs.append(=> a)",
+            "for i in xs:\n    fs.append(=> i)\n    g(i)",
+            "for i in xs:\n    fs.append(=> i)\n    continue",
+            "def f(xs):\n    fs = []\n    for x in xs:\n        fs.append(=> x)\n    return fs",
+            "class A:\n    def f(self, xs):\n        for x in xs:\n            self.fs.append(=> self.g(x))",
+            "async def f(xs):\n    async for x in xs:\n        fs.append(=> x)",
+            "for i in xs:\n    fs.append(=> i)\nelse:\n    print(fs)",
+            "for i in xs:\n    fs.append(=> (def y => y + i))",
+        ):
+            # (not every target has the syntax)
+            if target != "3.8" and (":=" in code or "async" in code):
+                continue
+            assert len(kept_warnings(code)) == 1, (target, code, kept_warnings(code))
+        for code in (
+            "for i in xs:\n    for j in ys:\n        fs.append(=> j)\n        break\n    else:\n        pass",
+            "for i in xs: fs.append(copyclosure def (x) => x * i)",
+            "for i in xs: fs.append((x, i=i) => x * i)",
+            "for i in xs: fs.append(def (x, i=i) => x * i)",
+            "for i in xs: fs.append(i => i)",
+            "for i in xs: fs.append(g$(i))",
+            "for i in xs: fs.append((. + i))",
+            "for i in xs: fs.append(=> 1)",
+            "for i in xs: fs.append(=> [i for i in ys])",
+            "for i in xs: fs.append(ys |> map$(x => x * i) |> list)",
+            "for i in xs: fs.append(sorted(ys, key=x => x * i))",
+            "for i in xs: fs.append(g(=> i))",
+            "for i in xs: g(=> i)",
+            "for i in xs: fs.append((=> i)())",
+            "for i in xs: fs.append(=> z)",
+            "for i in xs:\n    fs.append(=> i)\n    break",
+            "for i in xs: d['a'] = => i",
+            "done = False\nwhile not done:\n    x = next(xs)\n    fs.append(=> x)\n    done = True",
+            "for i in xs:\n    if g(i):\n        fs.append(=> i)\n        break",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        return fs",
+            "def f(xs):\n    for x in xs:\n        for y in xs:\n            fs.append(=> x)\n        return fs",
+            "for i in xs:\n    if i:\n        fs.append(=> i)\n    else:\n        continue\n    break",
+            "for i in xs:\n    fs.append(=> i)\n    fs[0]()",
+            "for i in xs:\n    fs.append(=> i)\n    g(fs)",
+            "for i in xs:\n    fs.append(=> i)\n    fs.clear()",
+            "for i in xs:\n    fs = []\n    fs.append(=> i)",
+            'for i in xs:\n    fs.append(=> i)\n    print(f"{fs}")',
+            "for i in xs:\n    fs.append(=> i)\n    (=> fs)()",
+            "for i in xs:\n    def run() = fs[0]()\n    fs.append(=> i)\n    run()",
+            "def run() = fs[0]()\nfor i in xs:\n    fs.append(=> i)\n    run()",
+            "while fs:\n    x = fs.pop()\n    fs.append(=> x)",
+            "for f in fs:\n    fs.append(=> f)",
+            "class A:\n    def f(self, xs):\n        for x in xs:\n            self.fs.append(=> x)\n            self.run()",
+            "class A:\n    def f(self, xs):\n        for x in xs:\n            self.fs.append(=> x)\n            g(self)",
+            "class A:\n    def f(self, xs):\n        for x in xs:\n            self.fs.append(=> x)\n            print(self.fs)",
+            "count = 0\nfor i in xs:\n    count += 1\n    fs.append(=> count)",
+            "count = 0\nfor i in xs:\n    count = count + i\n    fs.append(=> count)",
+            "best = None\nfor i in xs:\n    if i: best = i\n    fs.append(=> best)",
+            "cache = {}\nfor i in xs:\n    cache[i] = 1\n    fs.append(=> cache)",
+            "for i in xs:\n    x = 5\n    fs.append(=> x)",
+            'for i in xs:\n    log = getlog("a")\n    fs.append(=> log)',
+            "def f(xs):\n    x = 0\n    def h():\n        nonlocal x\n        x = 1\n    for x in xs:\n        fs.append(=> x)",
+            "def f(xs):\n    for x in xs:\n        def h():\n            nonlocal x\n            x += 1\n        fs.append(h)",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        yield 1",
+            "async def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        await g(1)",
+            "for i in xs:\n    copyclosure def h() = i\n    fs.append(h)",
+            "for i in xs:\n    def h(i=i) = i\n    fs.append(h)",
+            "for i in xs:\n    @g\n    def h() = i\n    fs.append(h)",
+            "for i in xs:\n    def h() = i\n    h = 1\n    fs.append(h)",
+            "for i in xs:\n    def h() = i\n    h()",
+            "class A:\n    for i in xs:\n        fs.append(=> i)",
+            "for w in xs:\n    w.fs.append(=> w)",
+            "def map(f, xs) = [f(x) for x in xs]\nfor i in xs: fs.append(map((x => x * i), ys))",
+            "for i in xs: fs.append(=> i)  # NOQA",
+            "for i in xs: pass\nfs.append(=> i)",
+            "for i in xs: fs[=> i] = 1",
+            "for i in xs: fs.append(x*i for x in ys)",
+            "for i in xs:\n    import os\n    fs.append(=> os)",
+            "for i in xs: fs.append([(=> i)() for _ in ys])",
+            "for i in xs: pass\nelse:\n    fs.append(=> i)",
+        ):
+            if target != "3.8" and ("nonlocal" in code or "async" in code):
+                continue
+            assert kept_warnings(code) == [], (target, code, kept_warnings(code))
+    # (which is an error with --strict)
+    setup(target="sys", strict=True)
+    assert_raises(=> parse("def f(xs):\n    fs = []\n    for x in xs:\n        fs.append(=> x)\n    return fs\n", "file"), CoconutStyleError, err_has="will use the latest value of 'x' when it's called")
+    setup(target="sys")
+    return True
+
+
 def test_slips() -> bool:
     """Test the warnings for small slips that give valid code that does something else."""
     def slip_warnings(code) =
@@ -10794,12 +10950,51 @@ def f[T](x):
             ("[io(=> x) for x in xs]\nmatch data io(int() as x)", ["'x'"]),
             ("def f(xs):\n    @z\n    data io(x)\n    return [io(=> x) for x in xs]", ["'x'"]),
             ("union action:\n    data io(f)\n    class pure\n([io(=> x) for x in xs], [pure(=> x) for x in xs])", ["'x'", "'x'"]),
+            # (or they're in what keeps them without calling them: a composition, a partial, or a lazy built-in)
+            ("[(y => x + y) ..> z for x in xs]", ["'x'"]),
+            ("[z <.. (y => x + y) for x in xs]", ["'x'"]),
+            ("[(y => x + y) ..> z ..> (.+1) for x in xs]", ["'x'"]),
+            ("[((a, b) => x) ..*> z for x in xs]", ["'x'"]),
+            ("[(y => x + y) ..?> z for x in xs]", ["'x'"]),
+            ("[((**y) => x) <**.. z for x in xs]", ["'x'"]),
+            ("[z$(y => x + y) for x in xs]", ["'x'"]),
+            ("[z$(?, key=(y => x + y)) for x in xs]", ["'x'"]),
+            ("[(y => x + y)$(1) for x in xs]", ["'x'"]),
+            ("[IO$(=> x) for x in xs]", ["'x'"]),
+            ("{x: map$(y => x + y) for x in xs}", ["'x'"]),
+            ("import functools\n[functools.partial((y => x + y), 1) for x in xs]", ["'x'"]),
+            ("from functools import partial\n[partial((y => x + y), 1) for x in xs]", ["'x'"]),
+            ("[flip((y, z) => x) for x in xs]", ["'x'"]),
+            ("[iterate((y => x + y), 0) for x in xs]", ["'x'"]),
+            ("[map((y => x + y), xs) for x in xs]", ["'x'|"]),
+            ("[xs |> map$(y => x + y) for x in xs]", ["'x'|"]),
+            ("[xs |> filter$(y => x == y) |> enumerate for x in xs]", ["'x'|"]),
+            ("[xs |> scan$((y, z) => x) for x in xs]", ["'x'|"]),
+            ("[(z, zip(xs, takewhile((y => x + y), xs))) for x in xs]", ["'x'|"]),
+            ("[starmap(((y, z) => x), ys) for (x, ys) in xs]", ["'x'|"]),
+            ("list(map((y => x + y), xs) for x in xs)", ["'x'|"]),
+            # (but not if it calls them right away, if what makes the items one at a time could be used that way, or if it could be
+            #  something else by that name)
+            ("[sorted(xs, key=y => x + y) for x in xs]", []),
+            ("[xs |> map$(y => x + y) |> sum for x in xs]", []),
+            ("[xs |> map$(y => x + y) |> z for x in xs]", []),
+            ("[xs |> reduce$((y, z) => x) for x in xs]", []),
+            ("[xs |> fmap$(y => x + y) for x in xs]", []),
+            ("[(*map((y => x + y), xs), 1) for x in xs]", []),
+            ("(map((y => x + y), xs) for x in xs)", []),
+            ("(| z$(y => x + y) for x in xs |)", []),
+            ("sum(sum(m) for m in (map((y => x + y), xs) for x in xs))", []),
+            ("def map(f, xs) = list(xs)\n[map((y => x + y), xs) for x in xs]", []),
+            ("def partial(f, y) = f(y)\n[partial((y => x + y), 1) for x in xs]", []),
+            ("[map((def y => x + y), xs) for x in xs]", []),
+            ("[(def y => x + y) ..> z for x in xs]", []),
+            ("[map((. + x), xs) for x in xs]", []),
+            ("[map((y => y), (x + y for y in xs)) for x in xs]", []),
             # (but not when it could be a function, or when what it returns isn't what's stored)
             ("[io(=> x) for x in xs]", []),
             ("[z.io(=> x) for x in xs]", []),
             ("[IO.pure(=> x) for x in xs]", []),
             ("[MAKE_IO(=> x) for x in xs]", []),
-            ("[map(y => x + y, xs) for x in xs]", []),
             ("def IO(f) = f()\n[IO(=> x) for x in xs]", []),
             ("[IO(=> x) for x in xs]\ncase def IO:\n    case(f) = f()", []),
             ("def f(IO, xs) = [IO(=> x) for x in xs]", []),
@@ -10819,7 +11014,6 @@ def f[T](x):
             ("[(| IO(=> x), 1 |) for x in xs]", []),
             ("[[IO(=> x) for IO in xs] for x in xs]", []),
             ("next((x, IO(=> x)) for x in xs)", []),
-            ("[IO$(=> x) for x in xs]", []),
             ("next(IO(=> x) for x in xs)", []),
             ("[IO(=> x) for x in xs]  # NOQA", []),
             ("[IO(=> z) for x in xs]", []),
@@ -10876,7 +11070,9 @@ def f[T](x):
             stored_lambda_msgs = stored_lambda_warnings(stored_lambda_code)
             assert len(stored_lambda_msgs) == len(late_names), (stored_lambda_code, lambda_target, stored_lambda_msgs)
             for msg, names in zip(stored_lambda_msgs, late_names):
-                assert f" of {names} when it's called" in msg, (stored_lambda_code, lambda_target, stored_lambda_msgs)
+                assert f" of {names.rstrip('|')} when it's called" in msg, (stored_lambda_code, lambda_target, stored_lambda_msgs)
+                # ('|' is for the ones that can also be fixed by using an iterator up right away)
+                assert (", or '|> list', which calls it right away)" in msg) == names.endswith("|"), (stored_lambda_code, lambda_target, stored_lambda_msgs)
     setup(line_numbers=False, target="sys")
 
     # variables that only some of the alternatives of an or pattern bind, in functions, statements, etc. that always use them
@@ -18576,6 +18772,7 @@ def test_extras() -> bool:
         assert test_misspelled_names() is True
         assert test_misspelled_constants() is True
         assert test_slips() is True
+        assert test_kept_functions() is True
         assert test_deferred_mistake_errors() is True
         assert test_data_pattern_fields() is True
         assert test_same_named_data_types() is True

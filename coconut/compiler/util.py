@@ -148,6 +148,8 @@ from coconut.constants import (
     incremental_use_hybrid,
     test_computation_graph_pickling,
     gen_expr_consuming_builtins,
+    lazy_iter_builtins,
+    func_making_builtins,
     none_coalesce_var,
 )
 from coconut.exceptions import (
@@ -5046,8 +5048,10 @@ display_func_regex = lazy_regex(r"(?:_coconut_mk_dict|_coconut\.iter|_coconut_im
 def stored_exprs(code):
     """Get the compiled expressions that the given one stores if it's a tuple, list, set, or dict display or a comprehension,
     including in others inside of it, or otherwise just the expression itself, each along with the names that any comprehensions
-    in the given expression that it's inside of might bind."""
-    code = strip_enclosing_parens(code.strip().lstrip("*"))
+    in the given expression that it's inside of might bind. What's unpacked (with a star) isn't stored, only what's in it is."""
+    code = code.strip()
+    star = "*" if code.startswith("*") else ""
+    code = strip_enclosing_parens(code.lstrip("*"))
     for_loc = next((loc for kwd, _, loc in find_comp_clauses(code)[0] if kwd == "for"), None)
     if for_loc is not None:
         bound_names = frozenset(comp_target_names(code))
@@ -5058,13 +5062,13 @@ def stored_exprs(code):
         ]
     items = split_display(code)
     if len(items) == 1:
-        just_code = [(code, frozenset())]
+        just_code = [] if star else [(code, frozenset())]
         if is_lambda_expr(code):
             return just_code
         ternary = split_ternary_once(code)
         if isinstance(ternary, tuple):
             if_true, cond, if_false = ternary
-            return ([] if cond == "TYPE_CHECKING" else stored_exprs(if_true)) + stored_exprs(if_false)
+            return ([] if cond == "TYPE_CHECKING" else stored_exprs(star + if_true)) + stored_exprs(star + if_false)
         func_match = display_func_regex.match(code)
         if func_match:
             code = code[func_match.end():]
@@ -5082,20 +5086,49 @@ kwd_arg_regex = lazy_regex(r"\w+[ \t]*=(?!=)", re.U)
 lambda_start_regex = lazy_regex(r"(?:_coconut_implicit_lambda\()?lambda\b")
 
 
-def lambdas_in_name_call(code):
-    """If the given compiled expression is just a call of a name, get (the name, the lambdas that are arguments of the call
-    themselves), or else (None, [])."""
+def split_name_call(code):
+    """If the given compiled expression is just a call of a name, get (the name, the arguments of the call, without the names of
+    those that are passed by keyword), or else (None, [])."""
     call_match = name_call_regex.match(strip_enclosing_parens(code.strip()))
     if call_match is None:
         return None, []
     _, name, call_args = call_match.groups()
     if split_at_top_level(call_args, "", start=1, stop_at=close_chars)[1] != len(call_args) - 1:
         return None, []
-    args = [strip_enclosing_parens(kwd_arg_regex.sub("", arg.strip(), count=1)) for arg in split_display(call_args[1:-1])]
+    return name, [strip_enclosing_parens(kwd_arg_regex.sub("", arg.strip(), count=1)) for arg in split_display(call_args[1:-1])]
+
+
+def lambdas_in_name_call(code):
+    """If the given compiled expression is just a call of a name, get (the name, the lambdas that are arguments of the call
+    themselves), or else (None, [])."""
+    name, args = split_name_call(code)
     return name, [
         stored_code for arg in args if lambda_start_regex.match(arg)
         for stored_code, _ in stored_exprs(arg) if is_lambda_expr(stored_code)
     ]
+
+
+# what the calls of functions that make a function out of the functions that they're given, and only call them once it's called,
+#  compile to
+func_maker_regex = lazy_regex(r"(?:_coconut_(?:\w+_compose|(?:lambda_|complex_)?partial)|(?:functools\.)?partial)\Z")
+
+
+def kept_exprs(code):
+    """Get the compiled expressions that what the given one evaluates to keeps, without having called them: those that it stores
+    (see stored_exprs), and, for any of those that's a composition, a partial, or a call of one of the built-ins that keep what
+    they're given (such as map, which only calls its function once it's iterated over), what that was given.
+    Gives (the expression, the names that comprehensions around it might bind, the names of what keeps it, outermost first, which
+    are only right if they're really those of the built-ins, or empty if it's just stored) for each."""
+    kept = []
+    for stored_code, bound_names in stored_exprs(code):
+        name, args = split_name_call(stored_code)
+        if name is None or name not in lazy_iter_builtins + func_making_builtins and func_maker_regex.match(name) is None:
+            kept.append((stored_code, bound_names, ()))
+            continue
+        for arg in args:
+            for kept_code, inner_bound_names, keepers in kept_exprs(arg):
+                kept.append((kept_code, bound_names | inner_bound_names, (name,) + keepers))
+    return kept
 
 
 def enclosing_comp_start(code, loc):

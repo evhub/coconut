@@ -487,6 +487,14 @@ def code_line_at(original, loc):
     return end - len(code), strip_comment(code)
 
 
+def nth_line_start(text, ln):
+    """Get where the line with the given number (counting from 1) starts in text."""
+    start = 0
+    for _ in range(ln - 1):
+        start = text.find("\n", start) + 1 or len(text)
+    return start
+
+
 def line_bounds(original, loc):
     """Get the start and end indices of the line containing loc."""
     start = original.rfind("\n", 0, loc) + 1

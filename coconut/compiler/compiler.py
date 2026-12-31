@@ -169,6 +169,8 @@ from coconut.constants import (
     import_existing,
     external_packages,
     generic_builtins,
+    lazy_iter_builtins,
+    infinite_iter_builtins,
     frame_inspecting_funcs,
     frame_inspecting_imports,
     use_adaptive_any_of,
@@ -329,6 +331,7 @@ from coconut.compiler.parse_errors import (
     previous_lines,
     why_no_colon_in_op,
     line_bounds,
+    nth_line_start,
     block_starts,
     def_header_name_re,
     operand_keywords,
@@ -496,7 +499,7 @@ from coconut.compiler.util import (
     comp_target_end,
     find_first_comp_iterable,
     free_names_in_expr,
-    stored_exprs,
+    kept_exprs,
     lambdas_in_name_call,
     is_constant_code,
     inert_expr_kind,
@@ -556,6 +559,10 @@ from coconut.compiler.scoping import (
     names_always_used,
     names_in_target,
     separate_case_names,
+)
+from coconut.compiler.loop_functions import (
+    LoopFunctionFinder,
+    adding_methods,
 )
 from coconut.compiler.eager_calls import (
     before_call_regex,
@@ -1400,6 +1407,8 @@ class Compiler(Grammar, CompilerSettings):
         self.explained_names = []
         self.missing_defs = defaultdict(list)
         self.explained_mistakes = set()
+        # where the functions that loops keep that already got a warning are (see check_kept_functions)
+        self.kept_function_locs = set()
         self.undefined_name_locs = set()
         # the names that undefined ones look like misspellings of, which are then used, so it doesn't matter if nothing else does
         self.meant_names_found = set()
@@ -2010,6 +2019,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.param_default <<= attach(param_default, cls.method("param_default_handle"))
         cls.lambda_param_default <<= attach(lambda_param_default, cls.method("param_default_handle"))
         cls.basic_stmt <<= attach(cls.basic_stmt_ref, cls.method("basic_stmt_handle"))
+        cls.while_stmt <<= attach(cls.while_stmt_ref, cls.method("while_stmt_handle"))
         cls.for_stmt <<= attach(cls.for_stmt_ref, cls.method("for_stmt_handle"))
         cls.base_comp_for <<= attach(cls.base_comp_for_ref, cls.method("base_comp_for_handle"))
 
@@ -16440,9 +16450,97 @@ if TYPE_CHECKING:
             iterable = "(_coconut_unpack(" + item_var + ", " + unpack_args + ") for " + item_var + " in (" + iterable + "))"
         return target, iterable
 
+    # the names that a := in the condition of a while loop assigns to
+    walrus_target_regex = lazy_compile_regex(r"\b([^\W\d]\w*)\s*:=", re.U)
+
+    def while_stmt_handle(self, original, loc, tokens):
+        """Process while loops."""
+        while_kwd, cond, body = tokens
+        self.check_kept_functions(original, loc, self.walrus_target_regex.findall(cond), cond, body)
+        return while_kwd + " " + cond + body
+
+    # what the body of a loop has to have in it to keep a function: a function, and an assignment or a method that could keep it
+    function_regex = lazy_compile_regex(r"lambda\b|" + funcwrapper + r"|\b" + reserved_prefix + "_lambda_")
+    keeping_stmt_regex = lazy_compile_regex(r"\]\s*=(?!=)|\+=|\.(?:" + "|".join(sorted(adding_methods)) + r")\b")
+
+    def check_kept_functions(self, original, loc, new_names, header, body):
+        """Check for functions that the loop at loc with the given (compiled) header and body, which gives the given names a new value
+        on every iteration, certainly keeps (see LoopFunctionFinder), and that use a variable that it gives new values."""
+        if self.keeping_stmt_regex.search(body) is None or self.function_regex.search(body) is None:
+            return
+        # (functions can't see the variables of the class body that they're in)
+        if [kind for kind in self.parsing_context["expr_scope"] if kind in ("class", "function")][-1:] == ["class"]:
+            return
+        finder = LoopFunctionFinder(self, header, body, set(new_names))
+        found = finder.find_kept()
+        if found:
+            self.root_scope(self.current_parsing_context("scope"))["callbacks"].append(
+                partial(self.warn_kept_functions, original, loc, found, finder.called_names, self.outer_ln),
+            )
+
+    def warn_kept_functions(self, original, loc, found, called_names, outer_ln):
+        """Run a deferred check from check_kept_functions for the given functions that the loop at loc keeps, where called_names are
+        those of the functions that it calls."""
+        for collection_name, function in found:
+            names = [name for name in function.names if not self.is_shared_var(original, name)]
+            if (
+                not names
+                or not self.are_real_keepers(original, function.keepers)
+                # (what it calls could call the functions that it's keeping)
+                or called_names and self.is_used_in_other_func(original, collection_name, loc)
+            ):
+                continue
+            if function.def_info is None:
+                func_name = endpoint = suggestion = None
+                func_original = original
+                func_loc = move_loc_to_non_whitespace(original, nth_line_start(original, function.ln))
+            else:
+                func_name, func_original, func_loc = function.def_info
+                endpoint = suggestion = None
+                if func_original.startswith("def ", func_loc):
+                    endpoint = func_loc + len("def")
+                    suggestion = ("def", "copyclosure def")
+            if (func_original, func_loc) in self.kept_function_locs:
+                continue
+            self.kept_function_locs.add((func_original, func_loc))
+            plural = len(names) > 1
+            self.strict_err_or_warn(
+                "{func} that this loop keeps will use the latest {values} of {names} when it's called, not the {ones} that it was made with"
+                " (use {fix}, which captures {them}{use_list})".format(
+                    func="every function" if func_name is None else "every '" + func_name + "'",
+                    values="values" if plural else "value",
+                    names=join_words(["'" + name + "'" for name in names], "and"),
+                    ones="ones" if plural else "one",
+                    fix="'copyclosure def (...) => ...'" if func_name is None else "'copyclosure def " + func_name + "'",
+                    them="their values" if plural else "its value",
+                    use_list=self.use_list_hint(function.keepers),
+                ),
+                func_original,
+                func_loc,
+                noqa_able=True,
+                ln=outer_ln,
+                endpoint=endpoint,
+                suggestion=suggestion,
+            )
+
+    def is_shared_var(self, original, name):
+        """Whether any function declares the given name as global or nonlocal, so that it's meant to be shared between functions."""
+        return re.search(r"\b(?:global|nonlocal)\b[^\n;]*\b" + name + r"\b", outer_text(original, 0)[0], re.U) is not None
+
+    def is_used_in_other_func(self, original, name, loc):
+        """Whether a function that what's at loc isn't in uses the given name."""
+        def enclosing_defs(at_loc):
+            return set(start for start, line in block_starts(original, at_loc) if def_header_name_re.match(strip_line(line)))
+        loop_defs = enclosing_defs(loc)
+        return any(
+            not enclosing_defs(match.start()) <= loop_defs
+            for match in re.finditer(r"(?<![\w.])" + name + r"\b", original, re.U)
+        )
+
     def for_stmt_handle(self, original, loc, tokens):
         """Process for loops."""
         for_kwd, target, in_kwd, iterable, body = tokens
+        self.check_kept_functions(original, loc, self.word_regex.findall(target), iterable, body)
         target, iterable = self.unstar_for(original, loc, target, iterable)
         return " ".join((for_kwd, target, in_kwd, iterable + body))
 
@@ -16647,9 +16745,15 @@ if TYPE_CHECKING:
         """Check for lambdas that the comprehension at loc, with the given (compiled) elements and clauses, stores which use a
         variable that it binds, since they all only look it up once they're called. That includes lambdas that the comprehension
         only stores what a class returns for (as in '[Thread(target=(=> f(x))) for x in xs]'), which probably keeps them, unlike a
-        function, but whether what's called is a class has to wait until every name is known.
+        function, and those in what a list, set, or dict comprehension stores that keeps them without calling them, such as a
+        composition, a partial, or a map (see kept_exprs), but whether what's called is a class or the built-in has to wait until
+        every name is known.
         Returns an error to return if there is one, otherwise None."""
-        # {the name of what's called with the lambdas, or None for the ones that are stored themselves: the names that they use}
+        # (what makes the items of a generator expression or lazy list one at a time could use each one before the next is made)
+        before_comp = original[:loc].rstrip()
+        stores_items = before_comp.endswith(("[", "{")) or self.storing_call_before_regex.search(before_comp) is not None
+        # {(the name of what's called with the lambdas, or None for the ones that are kept themselves, the names of what keeps
+        #  them): the names that they use}
         late_names = defaultdict(set)
         for elem in elems:
             if "lambda" not in elem:
@@ -16659,10 +16763,12 @@ if TYPE_CHECKING:
             if any(kind != "f-string" for _, _, kind in hidden):
                 full_elem = elem
             full_elem = self.show_names_used_in_code_added_before(full_elem, set(comp_target_names(comp)))
-            for stored_code, inner_bound_names in stored_exprs(full_elem):
+            for stored_code, inner_bound_names, keepers in kept_exprs(full_elem):
+                if keepers and not stores_items:
+                    continue
                 called_name, found_lambdas = (None, [stored_code]) if is_lambda_expr(stored_code) else lambdas_in_name_call(stored_code)
                 for lambda_code in found_lambdas:
-                    late_names[called_name] |= (
+                    late_names[called_name, keepers] |= (
                         free_names_in_expr(lambda_code, only_when_called=True)
                         - inner_bound_names
                         - set(assignment_expr_target_regex.findall(lambda_code))
@@ -16671,37 +16777,68 @@ if TYPE_CHECKING:
         new_names = self.current_parsing_context("expr_setnames")["new_names"]
         used_names = defaultdict(list)
         for name in comp_target_names(comp) if late_names else ():
-            for called_name, names in late_names.items():
-                if name in names and name in new_names and name not in used_names[called_name]:
-                    used_names[called_name].append(name)
+            for call, names in late_names.items():
+                if name in names and name in new_names and name not in used_names[call]:
+                    used_names[call].append(name)
         if not used_names or self.next_call_before_regex.search(original[:loc]):
             return None
-        if None in used_names:
-            return self.stored_lambdas_err_or_warn(original, loc, used_names[None], raise_err_func=self.deferred_error)
+        if (None, ()) in used_names:
+            return self.stored_lambdas_err_or_warn(original, loc, used_names[None, ()], raise_err_func=self.deferred_error)
         self.root_scope(self.current_parsing_context("scope"))["callbacks"].append(
-            partial(self.check_lambdas_in_class_calls, original, loc, used_names, self.outer_ln),
+            partial(self.check_lambdas_in_calls, original, loc, used_names, self.outer_ln),
         )
         return None
 
-    def check_lambdas_in_class_calls(self, original, loc, used_names, outer_ln):
-        """Run a deferred check for the comprehension at loc storing the results of calls of classes with lambdas, where used_names
-        is {the name of what's called: the variables of the comprehension that the lambdas in the call use}."""
-        for called_name in sorted(used_names):
-            if self.is_probably_class(original, loc, called_name):
-                self.stored_lambdas_err_or_warn(original, loc, used_names[called_name], ln=outer_ln)
+    # calls that store all the items of a generator expression in parentheses of its own or theirs
+    storing_call_before_regex = lazy_compile_regex(r"(?<![\w.])(?:list|tuple|dict)\s*\(\Z")
+
+    from_functools_import_regex = lazy_compile_regex(r"\bfrom[ \t]+functools[ \t]+import\b[^\n]*\bpartial\b(?![ \t]+as\b)")
+
+    def are_real_keepers(self, original, keepers):
+        """Whether, once everything has been parsed, all the given names of what keeps functions without calling them (see
+        kept_exprs) are really those of the built-ins or of functools.partial."""
+        original, _ = outer_text(original, 0)
+
+        def is_real_keeper(name):
+            """Whether the given name is what it says it is."""
+            if name == "partial":
+                info = self.name_info[name]
+                return (
+                    self.from_functools_import_regex.search(original) is not None
+                    and not info["assigned"] - info["referenced"] - self.get_import_name_locs(original, name)
+                )
+            return name.startswith(reserved_prefix) or name == "functools.partial" or self.is_never_rebound_builtin(name)
+        return all(is_real_keeper(name) for name in keepers)
+
+    def check_lambdas_in_calls(self, original, loc, used_names, outer_ln):
+        """Run a deferred check for the comprehension at loc storing the results of calls of what's probably a class, or of what keeps
+        the functions that it's given (see kept_exprs), with lambdas, where used_names is {(the name of the class or None, the names
+        of what keeps the lambdas): the variables of the comprehension that the lambdas use}."""
+        for called_name, keepers in sorted(used_names, key=lambda call: (call[0] or "", call[1])):
+            if self.are_real_keepers(original, keepers) and (called_name is None or self.is_probably_class(original, loc, called_name)):
+                self.stored_lambdas_err_or_warn(original, loc, used_names[called_name, keepers], keepers, ln=outer_ln)
                 break
 
-    def stored_lambdas_err_or_warn(self, original, loc, used_names, **kwargs):
-        """Warn that the lambdas that the comprehension at loc stores all look up the given variables of it once they're called."""
+    def use_list_hint(self, keepers):
+        """What to say about how to call the functions kept by what the given names are those of (see kept_exprs) right away, which
+        can be done if it's just an iterator."""
+        return ", or '|> list', which calls it right away" if keepers and all(
+            name in lazy_iter_builtins and name not in infinite_iter_builtins for name in keepers
+        ) else ""
+
+    def stored_lambdas_err_or_warn(self, original, loc, used_names, keepers=(), **kwargs):
+        """Warn that the lambdas that the comprehension at loc stores, in what the given names are those of (see kept_exprs), all look up
+        the given variables of it once they're called."""
         plural = len(used_names) > 1
         return self.strict_err_or_warn(
             "every lambda that this comprehension makes will use the latest {values} of {names} when it's called, not the {ones} that it was made with"
-            " (use a statement lambda, as in 'def (...) => ...', which captures {them}, or partial application, as in 'f$({args})')".format(
+            " (use a statement lambda, as in 'def (...) => ...', which captures {them}, or partial application, as in 'f$({args})'{use_list})".format(
                 values="values" if plural else "value",
                 names=join_words(["'" + name + "'" for name in used_names], "and"),
                 ones="ones" if plural else "one",
                 them="their values" if plural else "its value",
                 args=", ".join(used_names),
+                use_list=self.use_list_hint(keepers),
             ),
             original,
             loc,
@@ -22231,6 +22368,7 @@ if not TYPE_CHECKING:
         matcher.left_out_var = self.get_temp_var("match_left_out", loc)
         matcher.match(matches, match_to_var)
         self.check_unsure_stmt_names(original, self.stmt_pattern_loc(original, loc), matcher, None, body, loop=self.loop_header_loc(original, loc))
+        self.check_kept_functions(original, loc, get_all_match_names(matches), item, body)
 
         match_code = matcher.build()
         match_error = self.matcher_error(original, loc, match_to_var, matcher)
