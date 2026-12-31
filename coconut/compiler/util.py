@@ -4749,6 +4749,8 @@ def split_top_level_blocks(code):
 
     Most of the time, only a few of these have what a pass over the compiled code is looking for, which is easy to find out, so
     that the pass can leave all the other ones as they are."""
+    if closeindent not in code:
+        return [code]
     pieces = []
     start = 0
     depth = 0

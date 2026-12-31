@@ -8568,6 +8568,22 @@ if TYPE_CHECKING:
     no_bases_regex = lazy_compile_regex(r"\((?:_coconut\.object)?\)\s*:")
     indent_marker_regex = lazy_compile_regex("([" + openindent + closeindent + "])")
 
+    def top_level_blocks(self, code):
+        """split_top_level_blocks, but only once for code that several passes over it in a row leave as it is."""
+        if self.last_top_level_blocks is None or self.last_top_level_blocks[0] != code:
+            self.last_top_level_blocks = code, tuple(split_top_level_blocks(code))
+        return self.last_top_level_blocks[1]
+
+    def lines_of_blocks(self, code, should_go_through, others):
+        """Iterate over the lines of those of the top_level_blocks of the given code that should_go_through is true for, adding each
+        of the others to the list that's given for them when it's its turn."""
+        for block in self.top_level_blocks(code):
+            if should_go_through(block):
+                for line in literal_lines(block, True):
+                    yield line
+            else:
+                others.append(block)
+
     def class_temp_vars_proc(self, inputstring, **kwargs):
         """Keep the temporary variables in the bodies of classes from becoming part of the classes.
 
@@ -8588,7 +8604,7 @@ if TYPE_CHECKING:
         #  the temporary variables that have to be hidden if it's the body of a class]
         blocks = []
         kind, header = None, ""
-        for raw_line in literal_lines(inputstring, True):
+        for raw_line in self.lines_of_blocks(inputstring, lambda block: "class" in block, out):
             has_code = False
             parts = self.indent_marker_regex.split(raw_line)
             for i, part in enumerate(parts):
@@ -8669,6 +8685,8 @@ if TYPE_CHECKING:
     block_kind_regex = lazy_compile_regex(
         r"(?P<try>try:)|(?P<loop>(?:async\s+)?for\b|while\b)|(?P<def>(?:async\s+)?def\b)|(?P<class>class\b)|(?P<hidden>if not TYPE_CHECKING\b)",
     )
+    # where the lines that start loops are (after a newline)
+    loop_regex = lazy_compile_regex("[\r\n" + openindent + closeindent + r"]\s*(?:async\s+)?(?:for|while)\b")
     # what comes after the code on a line: a line number, the start or end of a block, or the end of the line
     after_code_regex = lazy_compile_regex("[" + lnwrapper + openindent + closeindent + "\n]")
 
@@ -8689,7 +8707,7 @@ if TYPE_CHECKING:
         #  the same function
         blocks = []
         next_block = no_block = (False, None)
-        for raw_line in literal_lines(inputstring, True):
+        for raw_line in self.lines_of_blocks(inputstring, lambda block: narrowing_assert_start in block, lines):
             before, start, after = raw_line.partition(narrowing_assert_start)
             for part in self.indent_marker_regex.split(before):
                 in_try, loop = blocks[-1] if blocks else no_block
@@ -8746,6 +8764,10 @@ if TYPE_CHECKING:
         brackets = []
         last_end = 0
         for found in regex.finditer(inputstring):
+            line_start = inputstring.rfind("\n", last_end, found.start())
+            if line_start != -1:
+                brackets = []
+                last_end = line_start
             for bracket_match in self.bracket_regex.finditer(inputstring, last_end, found.start()):
                 c, ind = bracket_match.group(), bracket_match.start()
                 if c in open_chars:
@@ -8930,7 +8952,7 @@ if TYPE_CHECKING:
         super_refs = self.refs_with_super()
         finder = SuperFinder(self, self.target_info < (3, 12), super_code)
         inputstring = finder.add_super_args(
-            inputstring,
+            self.top_level_blocks(inputstring),
             lambda code: self.super_call_regex.search(code) is not None or any(ref in code for ref in super_refs),
         )
         for wrong_super in finder.wrong_supers:
@@ -8970,7 +8992,7 @@ if TYPE_CHECKING:
             or self.except_regex.search(inputstring) is None
         ):
             return inputstring
-        pieces = split_top_level_blocks(inputstring)
+        pieces = list(self.top_level_blocks(inputstring))
         for i, piece in enumerate(pieces):
             # (only what's between an except clause and an else clause ever gets moved)
             except_match = self.except_regex.search(piece)
@@ -8983,24 +9005,25 @@ if TYPE_CHECKING:
         """Show type checkers what they can check in a reasonable amount of time where there are nested calls (see
         coconut/compiler/nested_calls.py and show_none_aware)."""
         inputstring = self.show_none_aware_lambdas(inputstring)
-        # the line, where its code starts and ends, the comments at the end of that, the outermost Loop that it's in in the same
-        #  function, if it's in one, and whether it can't be split up
+
+        def needs_changes(block):
+            """Whether there might be anything to change in the given top-level block."""
+            return self.use_mypy_types or self.none_aware_test_regex.search(block) is not None or self.loop_regex.search("\n" + block) is not None
+
+        # any code that there's nothing to change in, or (the line, where its code starts and ends, the comments at the end of that,
+        #  the outermost Loop that it's in in the same function, if it's in one, whether it can't be split up)
         lines = []
         # for each block that the current line is in, the Loop that it's in, whether it's directly in the body of a class
         #  (whose variables would become part of the class) or hidden from type checkers, and whether only they see it
         blocks = []
         next_block = no_block = (None, False, False)
         after_shown = False
-        for line in literal_lines(inputstring, True):
+        for line in self.lines_of_blocks(inputstring, needs_changes, lines):
             code_start = self.leading_indent_regex.match(line).end()
             after_code = self.after_code_regex.search(line, code_start)
             code_end = len(line) if after_code is None else after_code.start()
             comments = ""
-            if line.endswith(unwrapper, code_start, code_end):
-                comments_match = self.comments_at_end_regex.search(line, code_start, code_end)
-                if comments_match is not None:
-                    comments = comments_match.group()
-            code = line[code_start:code_end - len(comments)]
+            code = line[code_start:code_end]
             for c in line[:code_start]:
                 if c == openindent:
                     blocks.append(next_block)
@@ -9019,6 +9042,11 @@ if TYPE_CHECKING:
                     code.startswith("if TYPE_CHECKING:"),
                 )
                 after_shown = False
+                if (loop is not None or self.use_mypy_types) and code.endswith(unwrapper):
+                    comments_match = self.comments_at_end_regex.search(line, code_start, code_end)
+                    if comments_match is not None:
+                        comments = comments_match.group()
+                        code = code[:-len(comments)]
                 if loop is not None:
                     loop.add_line(code)
             else:
@@ -9031,9 +9059,13 @@ if TYPE_CHECKING:
                     after_shown = blocks.pop()[-1]
 
         out = []
-        for line, code_start, code_end, comments, loop, is_excluded in lines:
+        for item in lines:
+            if not isinstance(item, tuple):
+                out.append(item)
+                continue
+            line, code_start, code_end, comments, loop, is_excluded = item
             shown_lines = None
-            if not is_excluded:
+            if not is_excluded and (loop is not None or self.use_mypy_types):
                 shown_lines = split_nested_calls(
                     line[code_start:code_end - len(comments)],
                     loop,

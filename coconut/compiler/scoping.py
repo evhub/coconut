@@ -48,7 +48,6 @@ from coconut.constants import (
 from coconut.compiler.util import (
     lazy_regex,
     ln_marker_pattern,
-    split_top_level_blocks,
 )
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -698,11 +697,11 @@ class SuperFinder(Renamer):
         #  ("lambda", "function", or "generator"), the first parameter of that) for each super() that can never work
         self.wrong_supers = []
 
-    def add_super_args(self, code, might_have_super):
-        """Get the given compiled code of a module with what super_code gives for the name of the class, that of the first
-        parameter of the function, whether the function is a method, and whether it's in something that Coconut makes in place
-        of each super() that needs that. might_have_super gets whether there might be any in the given part of the code."""
-        code_pieces = split_top_level_blocks(code)
+    def add_super_args(self, code_pieces, might_have_super):
+        """Get the given compiled code of a module (in pieces from split_top_level_blocks) with what super_code gives for the name of
+        the class, that of the first parameter of the function, whether the function is a method, and whether it's in something
+        that Coconut makes in place of each super() that needs that. might_have_super gets whether a piece might have any in it."""
+        new_pieces = list(code_pieces)
         # {the index of each piece with a super() in it: all of its tokens}
         found_toks = OrderedDict()
         scope = Scope("root")
@@ -741,12 +740,11 @@ class SuperFinder(Renamer):
                         marker = tok.text
                     markers[tok] = marker
             self.wrong_supers = [(markers[wrong_super[0]],) + wrong_super[1:] for wrong_super in self.wrong_supers]
-        if not changed:
-            return code
-        self.update_nested_code()
-        for i, toks in found_toks.items():
-            code_pieces[i] = join_toks(toks)
-        return "".join(code_pieces)
+        if changed:
+            self.update_nested_code()
+            for i, toks in found_toks.items():
+                new_pieces[i] = join_toks(toks)
+        return "".join(new_pieces)
 
     def get_func_scope(self, scope):
         """Get (the scope of the innermost lambda, function, or generator expression that the given scope is that of or in, other
