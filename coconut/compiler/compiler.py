@@ -6790,8 +6790,17 @@ else:
         func_code = "".join(lines)
         return func_code, tco, tre, bool(gen_returns_value), self_refs
 
+    # an annotation that reformatting has nothing to do for
+    plain_annotation_regex = lazy_compile_regex(r"[\w.,()\[\] ]*\Z", re.U)
+
     def compiled_annotation_source(self, annotation):
         """Get the Python source of the given compiled annotation (which might have been wrapped in a string)."""
+        if (
+            self.plain_annotation_regex.match(annotation)
+            and not self.replaced_name_chars
+            and not any(name in annotation for name in self.add_code_before)
+        ):
+            return annotation.strip()
         # (without making any of the code that has to go before it, e.g. for &:, or for statement lambdas, whose own annotations'
         #  sources would then each be found twice as many times at every level that they're nested)
         source = self.reformat(annotation.strip(), ignore_errors=True, ignore_names=tuple(self.add_code_before)).strip()

@@ -5210,6 +5210,13 @@ def split_def_annotations(def_stmt):
 def get_annotation_names(annotation, private_attrs=False):
     """Get the names that the given annotation (as Python source) looks up in its scope, as well as, if private_attrs, the
     private attributes that it uses, each with a dot before it (as in A.__attr, which gets the name .__attr)."""
+    return list(find_annotation_names(annotation, private_attrs))
+
+
+# (the same few annotations usually get used many times)
+@memoize(512)
+def find_annotation_names(annotation, private_attrs):
+    """get_annotation_names, but returns a tuple."""
     import io
     import keyword
     import tokenize
@@ -5222,7 +5229,7 @@ def get_annotation_names(annotation, private_attrs=False):
             if tok[0] not in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER)
         ]
     except (tokenize.TokenError, IndentationError, SyntaxError):
-        return []
+        return ()
     names = []
     for i, tok in enumerate(tokens):
         if (
@@ -5237,7 +5244,7 @@ def get_annotation_names(annotation, private_attrs=False):
             name = "." + tok[1] if is_attr else tok[1]
             if (not is_attr or private_attrs and is_private_name(tok[1])) and name not in names:
                 names.append(name)
-    return names
+    return tuple(names)
 
 
 def replace_names(code, replacements):
