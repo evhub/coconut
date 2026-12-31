@@ -145,6 +145,7 @@ logger.verbose = property(lambda self: True, lambda self, value: print("WARNING:
 os.environ["PYDEVD_DISABLE_FILE_VALIDATION"] = "1"
 
 # the pytests that these tests start only use the options that the tests give them, whatever the ones for running the tests are
+#  (a faulthandler_timeout would even replace the time limit that run_external_tests sets, since there's only one such timer)
 os.environ.pop("PYTEST_ADDOPTS", None)
 
 TEST_ALL = get_bool_env_var("COCONUT_TEST_ALL", True)
