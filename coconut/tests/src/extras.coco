@@ -6030,6 +6030,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         pass
     """)
     parse("from __future__ import print_function  # NOQA")
+    parse("from __future__ import annotations")
+    parse("from __future__ import annotations, print_function  # NOQA")
     # pure mode NOQA
     setup(line_numbers=False, strict=True, pure=True, target="sys")
     parse(d"""
@@ -9467,6 +9469,9 @@ def f[T](x):
             parse(deprecated_code)
         assert [warn.suggestion for warn in collected] == [suggestion], (deprecated_code, collected)
     assert error_of("# coconut: --strict\ndef f[T: int](x: T) = x\n").suggestion == ("T:", "T <:")
+    future_err = error_of("# coconut: --strict\nfrom __future__ import (division, annotations, print_function)\n")
+    assert future_err.suggestion == ("from __future__ import (division, annotations, print_function)", "from __future__ import annotations"), future_err.suggestion
+    assert "from __future__ import of 'division' and 'print_function' is unnecessary" in future_err.bare_message, future_err
     assert error_of("# coconut: --strict\ndef f(x) = match x:\n    case 1: 2\n    case _ = 3\n").suggestion == (":", " =")
     assert error_of("# coconut: --strict\ndef f(x) = match x:\n    case 1 = 2\n    else: 3\n").suggestion == ("else:", "case _ =")
     # (and --strict makes the deprecated '=x' pattern an error, rather than dropping the warning about it)
@@ -17699,6 +17704,7 @@ def test_formatter() -> bool:
         ('"""Doc."""\n\nfrom __future__ import division\nfrom __future__ import (\n  print_function,\n)\n\nimport os\n', '"""Doc."""\n\nimport os\n'),
         ("#!/usr/bin/env python\nfrom __future__ import division\nimport os\n", "#!/usr/bin/env python\nimport os\n"),
         ("# a\nfrom __future__ import division\nfrom __future__ import print_function  # b\nfrom __future__ import annotations\n", "# a\nfrom __future__ import division\nfrom __future__ import print_function  # b\nfrom __future__ import annotations\n"),
+        ("from __future__ import annotations, division\nfrom __future__ import (\n    division,\n    annotations,\n)\nfrom __future__ import division, annotations  # a\n", "from __future__ import annotations\nfrom __future__ import annotations\nfrom __future__ import division, annotations  # a\n"),
         ("class A(object):\n    x = u'a' + U\"b\";\nx = 1 ;  # c\ny\n", "class A:\n    x = 'a' + \"b\"\n\n\nx = 1  # c\ny\n"),
         ("from __future__ import division;\nx = a + \\\n  b ?? 1 == 2;\ny = 1\n", "x = (\n    (a +\n      b ?? 1) == 2\n)\ny = 1\n"),
         ("x = 1; y = a + \\\n  b ?? 1 == 2\n", "x = 1; y = (a +\n  b ?? 1) == 2\n"),

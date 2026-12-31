@@ -15879,6 +15879,9 @@ else:
             header = enclosing_header(original, header_start)
         return True
 
+    # a from __future__ import that's all on one line
+    future_import_regex = lazy_compile_regex(r"(from[ \t]+__future__[ \t]+import[ \t]+)(?:\([\w \t,]*\)|\w[\w \t,]*\w)")
+
     def import_handle(self, original, loc, tokens):
         """Universalizes imports."""
         if len(tokens) == 2:
@@ -15904,10 +15907,22 @@ else:
                 raise self.make_err(CoconutSyntaxError, "cannot lazy import from __future__", original, loc)
             # from __future__ import annotations turns annotations into strings (rather than lazily evaluating them),
             #  which the header only does itself when it's backporting lazy annotations (on 3.7 through 3.13)
-            if "annotations" in get_imported_names(imports)[0]:
+            future_names = get_imported_names(imports)[0]
+            if "annotations" in future_names:
                 self.explicit_future_annotations = True
                 if (self.no_wrap or self.target_info >= (3, 14)) and self.target_info >= (3, 7):
                     self.future_annotations = True
+                unnecessary = [name for name in future_names if name != "annotations"]
+                if unnecessary:
+                    match = self.future_import_regex.match(original, loc)
+                    self.strict_err_or_warn(
+                        "from __future__ import of " + " and ".join("'" + name + "'" for name in unnecessary) + " is unnecessary (Coconut does all of these automatically other than 'annotations')",
+                        original,
+                        loc,
+                        noqa_able=True,
+                        suggestion=(match.group(), match.group(1) + "annotations") if match else None,
+                        endpoint=match.end() if match else None,
+                    )
             else:
                 self.strict_err_or_warn("unnecessary from __future__ import (Coconut does these automatically)", original, loc, noqa_able=True)
             return ""
