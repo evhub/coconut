@@ -353,6 +353,9 @@ func_var = reserved_prefix + "_func"
 lazy_item_var = reserved_prefix + "_lazy_item"
 is_data_var = reserved_prefix + "_is_data"
 starred_data_var = reserved_prefix + "_data_starred"
+# (a variable of a comprehension that needed a new name has this before its name, with a number and an underscore in between if
+#  that's taken)
+comp_var_prefix = reserved_prefix + "_comp_"
 # (the base class of a union, which type checkers see as the Union of its variants, has this before its name)
 union_base_prefix = reserved_prefix + "_union_"
 data_fields_prefix = reserved_prefix + "_data_fields_"

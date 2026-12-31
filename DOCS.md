@@ -776,7 +776,13 @@ That includes partials with one positional `?`, such that `obj |> func$(?, arg)`
 
 The same is true of [update sections](#update-sections), and consecutive update sections in a pipe are additionally merged into a single update, such that `obj |> (.a.x = 1) |> (.b += 1)` copies `obj` only once. (Consecutive update sections in a [function composition](#function-composition), as in `(.a.x = 1) ..> (.b += 1)`, are merged the same way.)
 
-This applies even to in-place pipes such as `|>=`.
+This applies even to in-place pipes such as `|>=`, and to partials, operator sections, implicit partials, and [function compositions](#function-composition) that are called where they're written in any other way, such that `func$(arg)(obj)` is just `func(arg, obj)`, `(. + 1)(x)` is just `x + 1`, and `x |> (f ..> g)` is just `g(f(x))`.
+
+Pipelines that end by using up a `map` or `filter`, as in
+```coconut
+xs |> filter$(x => x > 0) |> map$(x => x * 2) |> list
+```
+are compiled to comprehensions, here `[x * 2 for x in xs if x > 0]`, which don't have to call a function for each item. That's done for `list`, `tuple`, `set`, `frozenset`, `dict`, `sorted`, `sum`, `min`, `max`, `any`, `all`, and the `.join` of a string literal, whether they're piped into or called, when the functions are lambdas with one parameter, implicit lambdas, [implicit partials](#implicit-partial-application), or operator sections with just a name or literal in them, and there's nothing in them that would do something else in a comprehension, such as an assignment expression, `next`, or a lambda that uses the parameter. The one difference that this can make is that a `StopIteration` from a function that one of the lambdas calls is raised, as it is in any other comprehension, rather than just ending the `map` or `filter`. A generator expression that's given to `list`, `set`, or the `.join` of a string literal, as in `list(f(x) for x in xs)`, is compiled to a comprehension as well, since that's faster for those (but not enough for the others to be worth it).
 
 ##### Examples
 

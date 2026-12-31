@@ -3880,6 +3880,7 @@ class Verifier(object):
             # (with --strict, for the fixes that its errors suggest, which don't stop it from compiling: see compile_for)
             comp = Compiler(target=target, line_numbers=False, strict=True)
             comp.hide_covered_warnings = False
+            comp.leave_out_calls = False
 
             # (--pure only adds errors, and so does --strict)
             def get_file_directives(inputstring, codepath=None):

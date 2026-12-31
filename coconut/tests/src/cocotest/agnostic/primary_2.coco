@@ -1479,6 +1479,114 @@ def one_arg_partials_test() -> bool:
     return True
 
 
+def eager_calls_test() -> bool:
+    """Test that maps, filters, and generator expressions that get used up right away do what they do when they aren't."""
+    calls: list = []
+    def noted(name: str, x: int) -> int:
+        calls.append((name, x))
+        return x
+    # every item goes through all the functions before the next one is needed
+    xs = [1, 2, 3]
+    assert (
+        xs
+        |> map$(x => noted("a", x) + 1)
+        |> filter$(x => noted("b", x) % 2 == 0)
+        |> map$(y => noted("c", y) * 10)
+        |> list
+    ) == [20, 40]
+    assert calls == [("a", 1), ("b", 2), ("c", 2), ("a", 2), ("b", 3), ("a", 3), ("b", 4), ("c", 4)]
+    del calls[:]
+    # and what stops early stops at the same item
+    assert xs |> map$(x => noted("a", x) > 1) |> any
+    assert not (xs |> map$(x => noted("b", x) > 1) |> all)
+    assert calls == [("a", 1), ("a", 2), ("b", 1)]
+    # with every kind of function
+    assert xs |> map$(. + 1) |> list == [2, 3, 4] == xs |> map$(1 + .) |> list
+    assert xs |> filter$(. in (1, 3)) |> tuple == (1, 3)
+    assert xs |> map$(.real) |> list == xs
+    assert ["a b", "c"] |> map$(.split(" ")) |> map$(.[0]) |> ",".join == "a,c"
+    assert xs |> map$(=> _ * 2) |> sum == 12
+    assert xs |> map$(str) |> map$(. + "!") |> list == ["1!", "2!", "3!"]
+    assert xs |> map$(x => str(x)) |> map$(x => x + "!") |> filter$(x => x != "2!") |> list == ["1!", "3!"]
+    assert xs |> map$(x => (x, x * x)) |> dict == {1: 1, 2: 4, 3: 9}
+    assert xs |> map$(x => x % 2) |> set == {0, 1}
+    assert xs |> map$(x => -x) |> sorted == [-3, -2, -1]
+    assert max(map(x => -x, xs)) == -1
+    assert max(map(x => x % 3, xs), key=str) == 2
+    assert list(map(max, xs, [2, 2, 2])) == [2, 2, 3]
+    # variables with the same names are still different variables
+    x = 10
+    assert xs |> map$(x => x + 1) |> list == [2, 3, 4]
+    assert x == 10
+    assert xs |> map$(y => y + x) |> list |> map$(x => x * 2) |> list == [22, 24, 26]
+    assert xs |> map$(x => xs |> filter$(y => y < x) |> map$(x => x * 2) |> list) |> list == [[], [2], [2, 4]]
+    assert [xs |> map$(y => k * y) |> list for k in [1, 2]] == [[1, 2, 3], [2, 4, 6]]
+    assert list(f() for f in [(def () => k) for k in xs]) == xs
+    def shares_names(v):
+        def inner():
+            added = xs |> map$(v => v + 1) |> list
+            return added, [v + u for u in xs], list(v + 2 for v in xs)
+        return inner()
+    assert shares_names(5) == ([2, 3, 4], [6, 7, 8], [3, 4, 5])
+    adders = xs |> map$(x => (y => x + y)) |> list
+    assert [add(1) for add in adders] == [2, 3, 4]
+    class HasNames:
+        x = 5
+        ys = [1, 2] |> map$(x => x + 1) |> list
+        zs = [1, 2] |> map$(. + x) |> list
+    assert (HasNames.x, HasNames.ys, HasNames.zs) == (5, [2, 3], [6, 7])
+    # (what's in an f-string too)
+    assert f"{xs |> map$(x => x + 1) |> list}" == "[2, 3, 4]"
+    # errors are the same
+    assert_raises(=> [1, 0] |> map$(1 / .) |> list, ZeroDivisionError)
+    assert_raises(=> xs |> map$(x => getattr(x, "missing")) |> list, AttributeError)
+    # and a function that calls next still ends its iterator
+    left = iter([4, 5])
+    assert xs |> map$(x => x + next(left)) |> list == [5, 7]
+    # consuming generator expressions
+    assert list(x + 1 for x in xs if x > 1) == [3, 4]
+    assert set(x % 2 for x in xs) == {0, 1}
+    assert ", ".join(str(x) for x in xs) == "1, 2, 3"
+    assert x == 10
+    return True
+
+
+def direct_calls_test() -> bool:
+    """Test that partials, sections, and compositions do the same thing when they're called where they're written."""
+    calls: list = []
+    def noted(x):
+        calls.append(x)
+        return x
+    def got(*args, **kwargs) = args, sorted(kwargs.items())
+    assert got$(1)(2) == ((1, 2), []) == got$(?, 2)(1)
+    assert got$(1, a=2)(3, b=4) == ((1, 3), [("a", 2), ("b", 4)])
+    assert got$(1, a=2)(a=3) == ((1,), [("a", 3)])
+    assert got$(1, a=2)(**{"a": 3}) == ((1,), [("a", 3)])
+    assert got$(1, a=?)(2) == ((1,), [("a", 2)])
+    assert got$(*[1, 2])(3, *[4]) == ((1, 2, 3, 4), [])
+    assert got$(1)$(2)(3) == ((1, 2, 3), []) == 3 |> got$(1)$(2)
+    assert 2 `got$(1)` 3 == ((1, 2, 3), [])
+    # everything's still evaluated in the order that it's written in
+    assert got$(noted(1), ?, noted(2))(noted(3)) == ((1, 3, 2), [])
+    assert calls == [1, 2, 3]
+    del calls[:]
+    assert got$(noted(1), a=noted(2))(noted(3), b=noted(4)) == ((1, 3), [("a", 2), ("b", 4)])
+    assert calls == [1, 2, 3, 4]
+    del calls[:]
+    assert (noted ..> (. + 1) ..> noted ..> got$(5))(1) == ((5, 2), [])
+    assert calls == [1, 2]
+    assert (. - 1)(3) == 2 == (3 - .)(1)
+    assert -(. + 1)(2) == -3 and (. + 1)(2) ** 2 == 9
+    assert (.real)(3) == 3 and (.split(","))("a,b") == ["a", "b"] and (.[1])("abc") == "b"
+    assert (.$[1])(iter("abc")) == "b"
+    assert (got .. noted)(1) == ((1,), [])
+    assert (got ..*> got)(1) == (((1,), []), [])
+    assert_raises(=> got$(1, ?, 2)(), TypeError)
+    recursive def count_down(n, acc=0) = count_down$(n - 1)(acc + 1) if n else acc
+    assert count_down(10000) == 10000
+    return True
+
+
 def mapped_sections_test() -> bool:
     """Test the built-ins that call the functions inside of right sections and compositions directly."""
     calls: list = []
@@ -6408,6 +6516,8 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert trailing_comma_params_test()
     assert one_arg_partials_test()
     assert mapped_sections_test()
+    assert eager_calls_test()
+    assert direct_calls_test()
     assert fmap_types_test()
     assert iter_getitem_fast_paths_test()
     assert pipe_into_starred_partial_test()

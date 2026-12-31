@@ -40,6 +40,7 @@ from coconut.constants import (
     unwrapper,
     early_passthrough_wrapper,
     reserved_prefix,
+    comp_var_prefix,
 )
 from coconut.compiler.util import lazy_compile_regex
 
@@ -67,6 +68,12 @@ token_regex = lazy_compile_regex(
     ),
     re.VERBOSE | re.U,
 )
+
+# (what eager_calls.py puts in place of what's in the source)
+renamed_regex = lazy_compile_regex(r"(?:" + re.escape(comp_var_prefix) + r"(?:\d+_)?|" + re.escape(reserved_prefix) + r"\.(?=(?:map|filter)\Z))(\w+)\Z", re.U)
+
+# (the variable that it uses for what an implicit partial like '(. + 1)' is applied to)
+section_arg_regex = lazy_compile_regex(r"_coconut_obj(?:_\d+)?\Z")
 
 # keywords that start an expression
 prefix_keywords = frozenset(("lambda", "not", "await", "yield"))
@@ -169,7 +176,19 @@ class Tokens(object):
         elif group == "number":
             kind = weak_kind
         else:
-            kind = generated_kind
+            renamed = renamed_regex.match(text)
+            if (
+                section_arg_regex.match(text)
+                and (not self.texts or self.texts[-1] not in ("for", "lambda"))
+                # (there's nothing before the '.' of '.attr' in the source)
+                and not match.string.startswith(".", match.end())
+            ):
+                text, kind = ".", weak_kind
+            elif renamed is None:
+                kind = generated_kind
+            else:
+                text, = renamed.groups()
+                kind = weak_kind if text in weak_names else name_kind
         self.texts.append(text)
         self.kinds.append(kind)
         self.starts.append(match.start())
@@ -186,7 +205,12 @@ class Tokens(object):
     def is_same(self, i, other, j):
         """Whether the ith token of this code could be the jth token of the other code."""
         text = self.texts[i]
-        return text == other.texts[j] and (text not in open_chars or self.is_after_operand(i) == other.is_after_operand(j))
+        return text == other.texts[j] and (
+            text not in open_chars
+            or self.is_after_operand(i) == other.is_after_operand(j)
+            # (the index of an implicit partial like '.[0]')
+            or i > 0 and j > 0 and self.texts[i - 1] == other.texts[j - 1] == "."
+        )
 
 
 class SourceTokens(Tokens):
@@ -200,7 +224,11 @@ class SourceTokens(Tokens):
         for line_ind, line in enumerate(lines):
             self.add_line(line, line_ind, string_origins, f_str_exprs)
         for i, kind in enumerate(self.kinds):
-            if kind in (name_kind, weak_kind):
+            if kind in (name_kind, weak_kind) or (
+                self.texts[i] == "."
+                and not self.is_after_operand(i)
+                and self.kinds[i + 1:i + 2] != [name_kind]
+            ):
                 self.inds_of[self.texts[i]].append(i)
         self.body_start = self.find_body_start()
 

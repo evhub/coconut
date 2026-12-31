@@ -2173,7 +2173,7 @@ duplicate data field 'x' (line 1)
     assert parse_with_state("$(ls \\\n  -la)", "xonsh").startswith("$(ls  -la)"), parse_with_state("$(ls \\\n  -la)", "xonsh")
     assert parse_with_state("x = 1 + \\\n  2", "xonsh").startswith("x = 1 + 2"), parse_with_state("x = 1 + \\\n  2", "xonsh")
     # Coconut code in @(...) Python substitutions (#883)
-    assert "(list)((map)(str, [1" in parse_with_state('rg -n x @([1] |> map$(str) |> list)  # NOQA', "xonsh")
+    assert "(list)((_coconut.map)(str, [1" in parse_with_state('rg -n x @([1] |> map$(str) |> list)  # NOQA', "xonsh")
     assert parse_with_state('x = $(echo @("a" |> .upper()))', "xonsh").startswith('x = $(echo @(("a").upper()))')
     assert parse_with_state('$(echo @($HOME))', "xonsh").startswith('$(echo @($HOME))')
     # a shell command at the end of a block doesn't take the next line's dedent with it
@@ -6234,6 +6234,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         ("x |> f$(?, 1) |> f$(?, 2) |> f$(3, ?)", "(f)(3, (f)((f)(x, 1), 2))"),
         ("x |?> f$(?, y)", "(None if x is None else (f)(x, y))"),
         ("f$(?, y) <?| x", "(None if x is None else (f)(x, y))"),
+        ("x |> f$(a=?)", "f(a=x)"),
         ("g(x) |?> f$(?, g(y))", "(None if (__coconut_none_coalesce_0__ := g(x)) is None else (f)(__coconut_none_coalesce_0__, g(y)))"),
         # (what's after the ? is evaluated first in all of these)
         ("g(x) |> f$(?, g(y))", "(_coconut_complex_partial(f, {1: g(y)}, 2, ()))(g(x))"),
@@ -6246,8 +6247,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         # (and these aren't always a call with one more argument)
         ("x |*> f$(?, y)", "(_coconut_complex_partial(f, {1: y}, 2, ()))(*x)"),
         ("x |> f$(?, ?, y)", "(_coconut_complex_partial(f, {2: y}, 3, ()))(x)"),
-        ("x |> f$(a=?)", "(_coconut_complex_partial(f, {}, 0, ('a',)))(x)"),
-        ("x |> f$(?, y)$(1)", "(_coconut_partial(_coconut_complex_partial(f, {1: y}, 2, ()), 1))(x)"),
+        ("x |> f$(?, y)$(1)", "_coconut_complex_partial(f, {1: y}, 2, ())(1, x)"),
     ):
         assert parse("def h(x, y, z):\n    n = " + placeholder_pipe + "\n    return n", "block") == "def h(x, y, z):\n    n = " + placeholder_call + "\n    return n\n", placeholder_pipe
     for placeholder_pipe, placeholder_call in (
@@ -6479,7 +6479,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         (recursive_func("match [x] + y in f(n - 2):", "    pass", "return f(n - 1) if n else 0"), all_of_recursion + not_tail_call, 2, "f(n - 2)"),
         (recursive_func('x = f"{n}{f(n - 2)}"', "return f(n - 1) if n else 0"), all_of_recursion + not_tail_call, 2, 'x = f"{n}{f(n - 2)}"'),
         (recursive_func("return sum(map(f, xs)) if xs else 0"), all_of_recursion + not_called, 2, "f"),
-        (recursive_func("return f$(n - 1)(xs) if n else 0"), all_of_recursion + not_called, 2, "f"),
+        (recursive_func("return map(f$(n - 1), xs) if n else 0"), all_of_recursion + not_called, 2, "f"),
         (recursive_func("g = f", "return g(n - 1) if n else 0"), all_of_recursion + not_called, 2, "f"),
         (recursive_func("return f.__call__(n - 1) if n else 0"), all_of_recursion + not_called, 2, "f"),
         (recursive_func("def g() = f(n - 1)", "return g() if n else 0"), all_of_recursion + in_inner_func, 2, "f(n - 1)"),
@@ -6775,7 +6775,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         "X", "ys = X", "ys = a and X or b", "ys = X if a else b", "ys = [X for a in b]", "assert X", "f(1, b=X)", "x[X]", "f(1); X", "a = f'{X}'",
         "for a in X:\n    a", "while X:\n    a", "if a:\n    a\nelif X:\n    a", "@f(X)\ndef g():\n    a", "def g():\n    return X", "f(lambda a: X)",
     ):
-        long_code = long_stmt.replace("X", "(" + long_pipe + " |> list)")
+        long_code = long_stmt.replace("X", "(" + long_pipe + " |> enumerate)")
         orig_code = parse(long_code, "block")
         assert orig_code.count(orig_long) == 1, orig_code
         setup(line_numbers=False, target="3.8", use_mypy_types=True)
@@ -6783,16 +6783,18 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         setup(line_numbers=False, target="3.8")
     setup(line_numbers=False, target="3.8", use_mypy_types=True)
     #  (which is only there once for a lambda in something else that it's there for)
-    in_lambda = f"a |> map$(xs => {long_pipe} |> list) |> list"
-    shown_in_lambda = f"(map)(lambda xs: (list)({shown_long}), a)"
-    assert parse(in_lambda, "block") == "(list)(" + only_shown(shown=shown_in_lambda, orig=f"(map)(lambda xs: (list)({orig_long}), a)") + ")\n"
+    in_lambda = f"a |> map$(xs => {long_pipe} |> enumerate) |> enumerate"
+    shown_in_lambda = f"(map)(lambda xs: (enumerate)({shown_long}), a)"
+    assert parse(in_lambda, "block") == "(enumerate)(" + only_shown(shown=shown_in_lambda, orig=f"(map)(lambda xs: (enumerate)({orig_long}), a)") + ")\n"
     #  (assignment expressions can't be in what a generator expression iterates over)
     assert "(((_coconut_stage_0 := (filter)(lambda x: y, (xs := a))), (_coconut_stage_1 := (map)(lambda x: z, _coconut_stage_0)), (filter)(lambda x: y, _coconut_stage_1))[-1]" in parse(
-        "ys = (xs := a)" + long_pipe[len("xs"):] + " |> list", "block"
+        "ys = (xs := a)" + long_pipe[len("xs"):] + " |> enumerate", "block"
     )
     #  (nor can the names in the body of a class be used in one)
-    assert "_coconut_stage" not in parse(f"class A:\n    ys = {long_pipe} |> list", "block")
-    assert "_coconut_stage" in parse(f"class A:\n    def f(xs) = {long_pipe} |> list", "block")
+    assert "_coconut_stage" not in parse(f"class A:\n    ys = {long_pipe} |> enumerate", "block")
+    assert "_coconut_stage" in parse(f"class A:\n    def f(xs) = {long_pipe} |> enumerate", "block")
+    #  (nor does anything that's compiled to a comprehension need it)
+    assert parse(f"ys = {long_pipe} |> list", "block") == "ys = [z for x in xs if y if y]\n"
     #  (in a loop, it gets the same thing as Pyright, but without what's only for Pyright)
     assert parse("while a:\n    " + loop_pipe, "block") == "while a:\n" + (
         indented(split_pipe[:1] + split_pipe[2:], 4).replace("  # pyright: ignore", "").replace("stage_1", "stage_0").replace("stage_2", "stage_1").replace("stage_3", "stage_2")
@@ -10811,7 +10813,7 @@ def f[T](x):
             ("f = (.[0].a)", '_coconut_forward_compose(_coconut_attritemgetter(None, (False, (0))), _coconut.operator.attrgetter("a"))', "_coconut_complex_partial"),
             ("f = (.$[0].a)", '_coconut_forward_compose(_coconut_attritemgetter(None, (True, (0))), _coconut.operator.attrgetter("a"))', "_coconut_complex_partial"),
             ("f = (.$[0].m(1)$[1:])", "_coconut_forward_compose(_coconut_attritemgetter(None, (True, (0))), _coconut.operator.methodcaller(\"m\", 1), _coconut_attritemgetter(None, (True, (_coconut.slice(1, None)))))", "_coconut_complex_partial"),
-            ("g = 1\nf = (.$[0].a)(g)", '_coconut_forward_compose(_coconut_attritemgetter(None, (True, (0))), _coconut.operator.attrgetter("a"))', "_coconut_complex_partial"),
+            ("g = 1\nf = (.$[0].a)(g)", "f = _coconut_iter_getitem((g), (0)).a", "_coconut_forward_compose"),
             ("g = 1\nf = g |> (.$[0].a)", "f = _coconut_iter_getitem((g), (0)).a", "_coconut_complex_partial"),
             ("g = 1\nf = g |> (.a[0].b)", "f = (g).a[0].b", "_coconut_forward_compose"),
             ("g = 1\nf = map((.a[0].b), g)", "_coconut_forward_compose(_coconut_attritemgetter('a', (False, (0))), _coconut.operator.attrgetter(\"b\"))", "_coconut_updater"),
@@ -13508,6 +13510,29 @@ def test_stdlib_asts() -> bool:
             for_runtime = "\n".join(ast.unparse(stmt) for stmt in node.orelse)
             return node.body if ast.unparse(node.test) == "TYPE_CHECKING" and "_coconut" in for_runtime else node
 
+        def visit_Call(self, node: Any):
+            self.generic_visit(node)
+            # (generator expressions that are used up right away are compiled to comprehensions)
+            if len(node.args) == 1 and not node.keywords and isinstance(node.args[0], ast.GeneratorExp):
+                elt, generators = node.args[0].elt, node.args[0].generators
+                match node.func:
+                    case ast.Name(id="list"):
+                        return ast.ListComp(elt, generators)
+                    case ast.Name(id="set"):
+                        return ast.SetComp(elt, generators)
+                    case ast.Attribute(value=ast.Constant(value=str()), attr="join"):
+                        node.args = [ast.ListComp(elt, generators)]
+            return node
+
+        def visit_Attribute(self, node):
+            self.generic_visit(node)
+            # (maps and filters that are used up right away are Python's own)
+            return ast.Name(node.attr, node.ctx) if ast.unparse(node) in ("_coconut.map", "_coconut.filter") else node
+
+        def visit_Name(self, node):
+            node.id = node.id.removeprefix("_coconut_comp_")
+            return node
+
         def visit_Assert(self, node):
             self.generic_visit(node)
             if node.msg is not None and "_coconut_assert_msg(" in ast.unparse(node.msg):
@@ -14012,6 +14037,182 @@ def make_annotated(T, seen):
     return True
 
 
+def test_eager_calls() -> bool:
+    """Test that using up a map or filter right away compiles to a comprehension only where that does the same thing."""
+    setup(target="3.13", line_numbers=False)
+    def compiled(line, before="") = parse(before + "a = " + line + "\n", "block").rstrip().rsplit("a = ", 1)[-1]
+    for line, out in (
+        ("list(map(x => x + 1, xs))", "[x + 1 for x in xs]"),
+        ("xs |> map$(x => x + 1) |> list", "[x + 1 for x in xs]"),
+        ("xs |> filter$(x => x % 2) |> list", "[x for x in xs if x % 2]"),
+        # (evaluating each of the functions once for each item, one item at a time)
+        ("xs |> map$(x => x + 1) |> filter$(x => x % 2) |> list", "[_coconut_comp_x for x in xs for _coconut_comp_x in [x + 1] if _coconut_comp_x % 2]"),
+        ("xs |> filter$(x => x % 2) |> map$(y => y + 1) |> list", "[x + 1 for x in xs if x % 2]"),
+        ("xs |> filter$(x => x % 2) |> map$(x => x + 1) |> list", "[x + 1 for x in xs if x % 2]"),
+        ("xs |> filter$(x => x if x else y) |> list", "[x for x in xs if (x if x else y)]"),
+        ("(xs if y else ys) |> map$(x => x + 1) |> list", "[x + 1 for x in (xs if y else ys)]"),
+        # sections and implicit lambdas
+        ("xs |> map$(. + 1) |> list", "[_coconut_obj + 1 for _coconut_obj in xs]"),
+        ("xs |> map$(2 ** .) |> list", "[2 ** _coconut_obj for _coconut_obj in xs]"),
+        ("xs |> filter$(. in (1, 2)) |> list", "[_coconut_obj for _coconut_obj in xs if _coconut_obj in (1, 2)]"),
+        ("xs |> filter$(. is not None) |> list", "[_coconut_obj for _coconut_obj in xs if _coconut_obj is not None]"),
+        ("xs |> map$(.x) |> list", "[_coconut_obj.x for _coconut_obj in xs]"),
+        ("xs |> map$(.x.y(1)[0]) |> list", "[_coconut_obj.x.y(1)[0] for _coconut_obj in xs]"),
+        ("xs |> map$(.[0]) |> list", "[_coconut_obj[0] for _coconut_obj in xs]"),
+        ("xs |> map$(=> _ + 1) |> list", "[_ + 1 for _ in xs]"),
+        ("xs |> map$(str) |> map$(. + 'a') |> list", "[(str(_coconut_obj)) + 'a' for _coconut_obj in xs]"),
+        ("xs |> map$(x => 1) |> map$(.real) |> list", "[(1).real for x in xs]"),
+        # what gets all the items before doing anything with them can be given a list, but what looks at each one as it gets it can't
+        ("xs |> map$(x => x + 1) |> tuple", "(tuple)([x + 1 for x in xs])"),
+        ("xs |> map$(x => x + 1) |> sorted", "(sorted)([x + 1 for x in xs])"),
+        ("sorted(map(x => x + 1, xs), key=str)", "sorted([x + 1 for x in xs], key=str)"),
+        ("xs |> map$(x => x + 'a') |> ','.join", "(','.join)([x + 'a' for x in xs])"),
+        ("xs |> map$(x => x + 1) |> set", "{x + 1 for x in xs}"),
+        ("xs |> map$(x => x + 1) |> frozenset", "(frozenset)(x + 1 for x in xs)"),
+        ("xs |> map$(x => x + 1) |> sum", "(sum)(x + 1 for x in xs)"),
+        ("xs |> map$(x => x > 1) |> any", "(any)(x > 1 for x in xs)"),
+        ("max(map(x => x + 1, xs), default=0)", "max((x + 1 for x in xs), default=0)"),
+        ("xs |> map$(x => (x, x + 1)) |> dict", "{x: x + 1 for x in xs}"),
+        ("xs |> map$(x => x.item) |> dict", "(dict)(x.item for x in xs)"),
+        # inside of others and f-strings
+        ("xs |> map$(x => x |> map$(y => x + y) |> list) |> list", "[[x + y for y in x] for x in xs]"),
+        ('f"{xs |> map$(x => x + 1) |> list}"', 'f"{[x + 1 for x in xs]}"'),
+        # (generator expressions that are used up right there don't outlive the variables that they use)
+        ("xs |> map$(x => sum(x + y for y in ys)) |> list", "[sum((x + y for y in ys)) for x in xs]"),
+        # Python's own map is only faster than Coconut's with what can't be a section or composition
+        ("xs |> map$(str) |> list", "(list)((_coconut.map)(str, xs))"),
+        ("xs |> map$(str.strip) |> map$(len) |> sum", "(sum)((_coconut.map)(len, (_coconut.map)(str.strip, xs)))"),
+        ("list(map(max, xs, ys))", "list(_coconut.map(max, xs, ys))"),
+        ("xs |> filter$(None, ?) |> list", "(list)((_coconut.filter)(None, xs))"),
+        ("xs |> map$(f) |> list", "(list)((map)(f, xs))"),
+        ("xs |> map$(. + y.z) |> list", "(list)((map)(_coconut_complex_partial(_coconut.operator.add, {1: y.z}, 2, ()), xs))"),
+    ):
+        assert compiled(line, "f, xs, ys, y = g\n") == out, (line, compiled(line, "f, xs, ys, y = g\n"), out)
+    # what could tell the difference
+    for body in (
+        "next(x)", "locals()", "(y := x)", "eval('x')", "[=> x]", "(x + y for y in ys)", "(def () => x)", "x.__next__()", "x.send(1)",
+    ):
+        assert "for x in" not in compiled(f"list(map(x => {body}, xs))"), body
+    for before in ("list = f\n", "map = f\n", "from f import *\n", "def g():\n    global map\n    map = 1\n", "globals()['map'] = 1\n"):
+        assert "for x in" not in compiled("list(map(x => x + 1, xs))", before), before
+    for line in (
+        "(map => list(map(x => x + 1, xs)))", "[list(map(x => x + 1, xs)) for list in xs]",
+        "list(map(x => x + 1, xs), 1)", "list(map(x => x + 1, xs, ys))", "list(map((x, y) => x + 1, xs))", "list(map((x=1) => x + 1, xs))",
+        "list(map((*x) => x, xs))", "sorted(map(x => x + 1, xs), key=f(1))", "list(map(x => x + 1, *xs))", "xs.list(map(x => x + 1, xs))",
+        "map(x => x + 1, xs)", "iter(map(x => x + 1, xs))",
+    ):
+        assert "for x in" not in compiled(line), (line, compiled(line))
+    # a variable can't be mistaken for one that something else uses
+    assert compiled("xs |> map$(x => x + 1) |> filter$(y => y > x) |> list") == "[y for y in (_coconut.map)(lambda x: x + 1, xs) if y > x]"
+    assert compiled("(x => xs |> map$(x => x + 1) |> list |> .append(x))") == "(lambda x: ([_coconut_comp_x + 1 for _coconut_comp_x in xs]).append(x))"
+    nested = "def f(v):\n    def g():\n        a = xs |> map$(v => v + 1) |> list\n        return [v + u for u in a]\n    return g()\n"
+    assert "a = [_coconut_comp_v + 1 for _coconut_comp_v in xs]" in parse(nested, "block")
+    # (sections in a class body can't use its names in a comprehension)
+    in_class = parse("class A:\n    n = 1\n    a = xs |> map$(. + n) |> list\n    b = xs |> map$(x => x + 1) |> list\n", "block")
+    assert "a = (list)((map)(" in in_class and "b = [x + 1 for x in xs]" in in_class, in_class
+    # Python 2 evaluates list comprehensions in the scope around them
+    setup(target="2", line_numbers=False)
+    assert compiled("xs |> map$(x => x + 1) |> list") == "[_coconut_comp_x + 1 for _coconut_comp_x in xs]"
+    assert compiled("xs |> map$(x => x + 1) |> set") == "{x + 1 for x in xs}"
+    assert compiled("xs |> map$(x => (x, x())) |> dict") == "(dict)((x, x()) for x in xs)"
+    assert "for x in" not in (parse("class A:\n    b = xs |> map$(x => x + 1) |> list\n", "block"))
+    # each part of a pipeline keeps its own line
+    setup(target="3.13", line_numbers=True)
+    lines = parse("a = (\n    xs\n    |> map$(x => x + 1)\n    |> filter$(\n        x => x > 0\n    )\n    |> list\n)\n", "block")
+    for ln, part in ((2, "xs for"), (3, "[x + 1] if"), (5, "_coconut_comp_x > 0")):
+        assert any(part in line and f"  #{ln} (line" in line for line in lines.splitlines()), lines
+    setup()
+    return True
+
+
+def test_eager_generator_expressions() -> bool:
+    """Test that using up a generator expression right away compiles to a comprehension only where that does the same thing."""
+    setup(target="3.13", line_numbers=False)
+    def compiled(line) = parse("a = " + line + "\n", "block").rstrip()[len("a = "):]
+    for line, out in (
+        ("list(x + 1 for x in xs)", "[x + 1 for x in xs]"),
+        ("list((x, y) for x in xs if x for y in x)", "[(x, y) for x in xs if x for y in x]"),
+        ("(x + 1 for x in xs) |> list", "[x + 1 for x in xs]"),
+        ("set(x + 1 for x in xs)", "{x + 1 for x in xs}"),
+        ("','.join(str(x) for x in xs)", "','.join([str(x) for x in xs])"),
+        # what's not much faster with a list, or uses more memory with one
+        ("sum(x + 1 for x in xs)", "sum((x + 1 for x in xs))"),
+        ("any(x > 1 for x in xs)", "any((x > 1 for x in xs))"),
+        ("tuple(x + 1 for x in xs)", "tuple((x + 1 for x in xs))"),
+        ("sorted(x + 1 for x in xs)", "sorted((x + 1 for x in xs))"),
+        # (a StopIteration in a generator expression is a RuntimeError)
+        ("list(next(x) for x in xs)", "list((next(x) for x in xs))"),
+        ("list((x + 1 for x in xs), 1)", "list((x + 1 for x in xs), 1)"),
+        ("f.join(x + 1 for x in xs)", "f.join((x + 1 for x in xs))"),
+    ):
+        assert compiled(line) == out, (line, compiled(line), out)
+    setup()
+    return True
+
+
+def test_direct_calls() -> bool:
+    """Test that calling a partial, section, or composition where it's written doesn't make one."""
+    setup(target="3.13", line_numbers=False)
+    def compiled(line) = parse("def h(f, g, o, x, y, z):\n    a = " + line + "\n    return a\n", "block").split("    a = ", 1)[1].rsplit("\n    return a", 1)[0]
+    for line, out in (
+        ("f$(x)(y)", "f(x, y)"),
+        ("f$(?, x)(y)", "f(y, x)"),
+        ("f$(x, ?, a=y)(z)", "f(x, z, a=y)"),
+        ("f$(a=?)(x)", "f(a=x)"),
+        ("f$(*x)(y, *z)", "f(*x, y, *z)"),
+        ("f$(x)$(y)(z)", "f(x, y, z)"),
+        ("f$(x)()", "f(x)"),
+        ("f$(x)(n for n in y)", "f(x, (n for n in y))"),
+        ("f$(g(1))(g(2), b=g(3))", "f(g(1), g(2), b=g(3))"),
+        ("(f$(x))(y)", "f(x, y)"),
+        ("f$(n => n + 1)(x)", "f(lambda n: n + 1, x)"),
+        ("(n => n + 1)$(x)()", "(lambda n: n + 1)(x)"),
+        ("x `f$(1)` y", "f(1, x, y)"),
+        ("(. + 1)(x)", "((x) + (1))"),
+        ("(1 - .)(x)", "((1) - (x))"),
+        ("(.a)(x)", "(x).a"),
+        ("(.a.b(1)[0])(x)", "(x).a.b(1)[(0)]"),
+        ("(.[0])(x)", "(x)[(0)]"),
+        ("(.$[0])(x)", "_coconut_iter_getitem((x), (0))"),
+        ("(f ..> g)(x)", "g(f(x))"),
+        ("(f .. g)(x, y)", "f(g(x, y))"),
+        ("(f ..*> g ..**> o.p)(x)", "o.p(**g(*f(x)))"),
+        ("x |> (f ..> g$(1) ..> (. + 1))", "((g(1, f(x))) + (1))"),
+        ("x |> f$(y, a=?)", "f(y, a=x)"),
+        # what would evaluate things in a different order, call something with different arguments, or run none of them
+        ("f$(?, g(1))(g(2))", "_coconut_complex_partial(f, {1: g(1)}, 2, ())(g(2))"),
+        ("f$(a=g(1))(g(2))", "_coconut_partial(f, a=g(1))(g(2))"),
+        ("f$(x, a=1)(a=2)", "_coconut_partial(f, x, a=1)(a=2)"),
+        ("f$(x, a=1)(**y)", "_coconut_partial(f, x, a=1)(**y)"),
+        ("f$(?, x)(*y)", "_coconut_complex_partial(f, {1: x}, 2, ())(*y)"),
+        ("f$(?, x)()", "_coconut_complex_partial(f, {1: x}, 2, ())()"),
+        ("(. + 1)(x, y)", "(_coconut_complex_partial(_coconut.operator.add, {1: 1}, 2, ()))(x, y)"),
+        ("(f ..> g(1))(x)", "(_coconut_base_compose(f, (g(1), 0, False)))(x)"),
+        ("(f ..?> g)(x)", "(_coconut_base_compose(f, (g, 0, True)))(x)"),
+        # (type checkers don't understand calls of a lambda with star arguments)
+        ("(f ..*> ((a, b) => a))(x)", "(_coconut_base_compose(f, ((lambda a, b: a), 1, False)))(x)"),
+        # what isn't called
+        ("f$(x)", "_coconut_partial(f, x)"),
+        ("f$(x).func(y)", "_coconut_partial(f, x).func(y)"),
+    ):
+        assert strip_parens(compiled(line)) == strip_parens(out), (line, compiled(line), out)
+    # (which are normal tail calls)
+    assert "return _coconut_tail_call_of(f)(x, y)" in parse("def h(f, x, y) = f$(x)(y)", "block")
+    setup(target="2", line_numbers=False)
+    assert "_coconut_partial(f, *x)(y)" in compiled("f$(*x)(y)")
+    setup()
+    return True
+
+
+def strip_parens(code: str) -> str:
+    """Remove the parentheses around names, numbers, and the function in a call from the given code."""
+    prev_code = None
+    while code != prev_code:
+        prev_code = code
+        code = re.sub(r"(?<![\w)\]])\(([\w.]+)\)", r"\1", code)
+    return code
+
+
 def test_expression_lines() -> bool:
     """Check that each line of a statement that spans several gets a line of its own in the compiled code, wherever it's
     in brackets, with the right line number."""
@@ -14062,9 +14263,36 @@ z = 1  #6
 """,
             """def f(text):  #1
     return ((list)(  #5
-        (map)(int,  #4
-        (map)(int,  #3
+        (_coconut.map)(int,  #4
+        (_coconut.map)(int,  #3
         text.split(",")))))  #2
+""",
+        ),
+        # (as do sections that are put into a comprehension)
+        (
+            """def f(xs) = (
+    xs
+    |> map$(1 / .)
+    |> list
+)
+""",
+            """def f(xs):  #1
+    return (  #2
+        [1 / _coconut_obj for _coconut_obj in xs])  #3
+""",
+        ),
+        (
+            """y = (
+    xs
+    |> map$(.[0])
+    |> filter$(. > 2)
+    |> list
+)
+""",
+            """y = ([_coconut_obj_1 for _coconut_obj in  #1
+    xs for _coconut_obj_1 in  #2
+    [_coconut_obj[0]] if  #3
+    _coconut_obj_1 > 2])  #4
 """,
         ),
         (
@@ -17092,6 +17320,9 @@ def test_extras() -> bool:
         assert test_annotations_in_threads() is True
         assert test_shown_patterns() is True
         assert test_match_explanations() is True
+        assert test_eager_calls() is True
+        assert test_eager_generator_expressions() is True
+        assert test_direct_calls() is True
         assert test_expression_lines() is True
         assert test_line_numbers() is True
         assert test_comments() is True

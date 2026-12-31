@@ -1567,7 +1567,8 @@ def fmap_typing_test() -> bool:
         list_box_of_str: ListBox[str] = fmap(str, ListBox([1]))
         assert_type(list_box_of_str, ListBox[str])
         # (a partial of fmap with a lambda can be used on anything, and what it gives back is an Any)
-        assert_type(fmap$(x => x + 1)([1, 2]), Any)
+        fmap_inc = fmap$(x => x + 1)
+        assert_type(fmap_inc([1, 2]), Any)
         assert_type(fmap(fmap$(x => str(x)), Box(Box(1))), Box[Any])
         assert_type([[1], [2]] |> fmap$(fmap$(x => str(x))), List[Any])
         assert_type(([1], [2]) |> fmap$(fmap$(x => str(x))), Tuple[Any, ...])
@@ -2278,11 +2279,13 @@ def syntax_typing_test() -> bool:
 
     # right operator sections get the types their operators give
     if TYPE_CHECKING:
-        assert_type((.*2)(3), int)
-        assert_type((.*2)(1.5), float)
-        assert_type((.*2)("ab"), str)
-        assert_type((.+1)(2), int)
-        assert_type((.-1)(3), int)
+        # (sections that are called where they're written are compiled to just the operator)
+        times_two, plus_one, minus_one = (.*2), (.+1), (.-1)
+        assert_type(times_two(3), int)
+        assert_type(times_two(1.5), float)
+        assert_type(times_two("ab"), str)
+        assert_type(plus_one(2), int)
+        assert_type(minus_one(3), int)
         assert_type((./2)(3), float)
         assert_type((.<2)(1), bool)
         assert_type(range(5) |> map$(.*2) |> list, List[int])
@@ -2299,7 +2302,8 @@ def syntax_typing_test() -> bool:
         assert_type(map((-), [1, 2]) |> list, List[int])
         assert_type([1, 2] |> filter$((. > 1)) |> list, List[int])
         # (power sections with literal integer exponents get the types that powers with them get)
-        assert_type((.**2)(3), int)
+        squared = (.**2)
+        assert_type(squared(3), int)
         assert_type((.**2)(1.5), float)
         assert_type((.**-1)(2), float)
         assert_type(range(3) |> map$(.**2) |> list, List[int])
@@ -2316,7 +2320,8 @@ def syntax_typing_test() -> bool:
     # left operator sections get the types their operators give too (while still being functools.partials at runtime)
     if TYPE_CHECKING:
         assert_type((1 < .)(2), bool)
-        assert_type((10 - .)(3), int)
+        ten_minus = (10 - .)
+        assert_type(ten_minus(3), int)
         assert_type((1 / .)(2), float)
         assert_type([1, 2] |> map$(10 - .) |> list, List[int])
         assert_type([1, 2] |> filter$(1 < .) |> list, List[int])
@@ -2460,18 +2465,20 @@ def syntax_typing_test() -> bool:
     # implicit itemgetter partials get the types of indexing with their index (for tuples, the types of their items, if
     #  the index is 0, 1, 2, 3, or -1, and otherwise Any)
     if TYPE_CHECKING:
-        assert_type((.[0])([1, 2]), int)
-        assert_type((.["a"])({"a": 1.5}), float)
-        assert_type((.[1:])([1, 2]), List[int])
+        # (sections that are called where they're written are compiled to just the indexing)
+        item_0, item_a, items_after_0, item_1, last_item, item_4 = (.[0]), (.["a"]), (.[1:]), (.[1]), (.[-1]), (.[4])
+        assert_type(item_0([1, 2]), int)
+        assert_type(item_a({"a": 1.5}), float)
+        assert_type(items_after_0([1, 2]), List[int])
         assert_type([[1], [2]] |> map$(.[0]) |> list, List[int])
-        assert_type((.[1])((1, "a")), str)
-        assert_type((.[-1])((1, "a", 2.5)), float)
+        assert_type(item_1((1, "a")), str)
+        assert_type(last_item((1, "a", 2.5)), float)
         assert_type(enumerate(["a"]) |> map$(.[1]) |> list, List[str])
         assert_type({"a": 1}.items() |> map$(.[0]) |> list, List[str])
         assert_type(sorted([(1, "b"), (2, "a")], key=.[1]), List[Tuple[int, str]])
-        assert_type((.[4])((1, 2, 3, 4, "a")), Any)
+        assert_type(item_4((1, 2, 3, 4, "a")), Any)
         homogeneous: Tuple[int, ...] = (1, 2)
-        assert_type((.[0])(homogeneous), int)
+        assert_type(item_0(homogeneous), int)
         (.[0])(1)  # type: ignore[call-overload]
     assert (.[0])([1, 2]) == 1 and (.["a"])({"a": 1.5}) == 1.5 and (.[1:])([1, 2]) == [2]
     assert [[1], [2]] |> map$(.[0]) |> list == [1, 2] and (.[1])((1, "a")) == "a"
@@ -3053,7 +3060,8 @@ def check_time_typing_test() -> bool:
     assert group_nums([[1, 2, 5], [0]], 1, None) == [[11, 5], [3]]
     assert group_nums([[1], [0]], 1, [0, 1, 2]) == [[3], [3], [3, 5]]
     if TYPE_CHECKING:
-        assert_type(queue.jobs |> map$(.left) |> list, List[int])
+        nums_left = queue.jobs |> map$(.left)
+        assert_type(nums_left |> list, List[int])
     words = (
         ["ab", "c", "def", "ghij"]
         |> map$(word => (word, len(word)))
