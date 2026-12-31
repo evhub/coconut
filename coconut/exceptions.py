@@ -198,6 +198,9 @@ class CoconutSyntaxError(CoconutException):
     # whether it's a parse error that just says what the parser didn't expect, since the compiler couldn't tell what's wrong (see
     #  Compiler.explain_with_fix)
     is_unexplained = False
+    # for an error in a format string's expression, (where in the source it starts, the expression, on one line), until the compiler has
+    #  tried to say more about it (see Compiler.explain_f_str_expr_err)
+    f_str_expr = None
 
     # the other errors to show along with this one: the rest of the syntax errors and --strict errors in the same code, since
     #  only the first one that's found gets raised (see Compiler.parse)
