@@ -11015,7 +11015,7 @@ import mixed_pkg
 from mixed_pkg import plain
 assert mixed_pkg.x == 2 and plain.helper(2) == 4 and plain.helper_mod is sys.modules["mixed_pkg.helper"]
 package_dir = os.path.join(os.path.realpath(os.getcwd()), "mixed_pkg")
-assert mixed_pkg.__file__.replace(".pyc", ".py") == os.path.join(package_dir, "__init__.py"), mixed_pkg.__file__  # (Python 2 gives the .pyc the second time)
+assert os.path.realpath(mixed_pkg.__file__.replace(".pyc", ".py")) == os.path.join(package_dir, "__init__.py"), mixed_pkg.__file__  # (Python 2 gives the .pyc the second time)
 assert os.path.realpath(mixed_pkg.__path__[0]) == package_dir, mixed_pkg.__path__
 import mixed_pkg.python_only.mod
 assert mixed_pkg.python_only.mod.z == 12
