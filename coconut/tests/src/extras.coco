@@ -12957,7 +12957,12 @@ def test_wrong_super_warnings() -> bool:
     lambda_msg = "'super()' in a lambda uses the lambda's own first argument (here 'x') rather than 'self' (give it its arguments, as in 'super(B, self)') (add '# NOQA' to suppress)"
     no_params_msg = "'super()' always fails in a {kind} without any positional parameters, since it uses the {kind}'s own first argument rather than 'self' (give it its arguments, as in 'super(B, self)')"
     generator_msg = "'super()' always fails in a generator expression, since it only knows what the object is directly in a method (use a list comprehension, or give it its arguments, as in 'super(B, self)')"
+    in_class_msg = "'super()' always fails outside of a method, such as directly in the body of a class or in the default of a field (give it its arguments, as in 'super(B, self)')"
     for method, expected in (
+        ("def g(self):\n        data C(y=super().f(1))\n        return C()", in_class_msg),
+        ("def g(self):\n        data C(x, y: int = super().f(1), *z) from A\n        return C(1)", in_class_msg),
+        ("def g(self):\n        class C:\n            y = super().f(1)\n        return C()", in_class_msg),
+        ("def g(self):\n        class C:\n            def h(self, y=super().f(1)) = y\n        return C()", in_class_msg),
         ("def g(self, xs) = xs |> map$(x => super().f(x)) |> list", lambda_msg),
         ("def g(self, xs) = [(x => super().f(y=[x])) for _ in xs]", lambda_msg),
         ("def g(self, xs) = (| (x => [super().f(x)]) |)", lambda_msg),
@@ -12994,8 +12999,37 @@ def test_wrong_super_warnings() -> bool:
                     parse(code.replace(old, new) + "\n", "file")
                     parse("\n".join(line + "  # NOQA" for line in code.split("\n")) + "\n", "file")
                 assert not fixed_collected, (code, target, strict, fixed_collected)
+    # with several in the same statement, each warning points at its own
+    for target in ("2.7", "3.14"):
+        setup(target=target)
+        for method, lines in (
+            ("def g(self, xs) = [\n        super().f(1),\n        *(xs |> map$(x => super().f(x))),\n        *(xs |> map$(y => super().f(y))),\n    ]", (5, 6)),
+            ("def g(self, xs) = [\n        super().f(1),\n        *(xs |> map$(x => super().f(x))),\n        *(xs |> map$(def (y) => super().f(y))),\n    ]", (5, 6)),
+            ("def g(self, xs):\n        return list((\n            super().f(1),\n            sum(super().f(x) for x in xs),\n            f'{(x => super().f(x + 1))(2)}',\n            super().f(2)))", (6, 7)),
+            ("def g(self, xs):\n        data C(\n            x,\n            y=super().f(1),\n            z=super().f(2),\n        )\n        return C(1)", (6, 7)),
+        ):
+            with collect_warnings() as collected:
+                parse("from a import A\nclass B(A):\n    " + method + "\n", "file")
+            assert sorted(warning.kwargs["ln"] for warning in collected) == list(lines), (method, target, collected)
+            for warning in collected:
+                assert "^~~~~~~/" in str(warning), (method, target, str(warning))
+    # it's never right outside of any methods either, but then there's nothing to suggest
+    for code in (
+        "class B(A):\n    x = super().f(1)",
+        "data B(x=super().f(1)) from A",
+    ):
+        with collect_warnings() as collected:
+            parse("from a import A\n" + code + "\n", "file")
+        assert len(collected) == 1, (code, collected)
+        assert "outside of a method" in collected[0].bare_message and collected[0].suggestion is None, (code, collected[0].bare_message)
     setup(target="sys", strict=True)
     for method in (
+        # the defaults of functions in a method are run in the method
+        "def g(self):\n        def h(x=super().f(1)) = x\n        return h",
+        "def g(self):\n        copyclosure def h(x=super().f(1)) = x\n        return h",
+        "def g(self) = (x=super().f(1)) => x",
+        "def g(self):\n        match data C(int(y)=super().f(1))\n        return C",
+        "def g(self):\n        data C(y):\n            def h(self) = super().f(1)\n        return C",
         # where the first parameter is, or could be, the object
         "g = property(def (self) => super().f(1))",
         "g = property(obj => super().f(1))",

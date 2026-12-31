@@ -9013,15 +9013,18 @@ if TYPE_CHECKING:
             self.wrong_super_err_or_warn(*wrong_super)
         return inputstring
 
-    def wrong_super_err_or_warn(self, ln_marker, cls_name, method_param, kind, param):
+    def wrong_super_err_or_warn(self, ln, find_in_source, cls_name, method_param, kind, param):
         """Warn about a super() that can't work, given what SuperFinder.wrong_supers has for it."""
-        ln_match = None if ln_marker is None else self.ln_number_regex.match(ln_marker)
-        ln = None if ln_match is None else self.adjust(int(ln_match.group(1)))
+        if ln is not None:
+            ln = self.adjust(ln)
         # (interpreter input and the like might not have any lines)
         if ln is None or not 1 <= ln <= len(self.original_lines):
             return
-        fix = "'super(" + cls_name + ", " + (method_param or "<object>") + ")'"
-        if kind == "generator":
+        fix = "'super(" + (cls_name or "<class>") + ", " + (method_param or "<object>") + ")'"
+        if kind == "class":
+            msg = "'super()' always fails outside of a method, such as directly in the body of a class or in the default of a field"
+            msg += " (give it its arguments, as in " + fix + ")" if cls_name else " (use the name of the class that it's for instead)"
+        elif kind == "generator":
             msg = "'super()' always fails in a generator expression, since it only knows what the object is directly in a method (use a list comprehension, or give it its arguments, as in " + fix + ")"
         else:
             instead_of = " rather than " + ("'" + method_param + "'" if method_param else "the method's")
@@ -9030,7 +9033,7 @@ if TYPE_CHECKING:
             else:
                 msg = "'super()' in a " + kind + " uses the " + kind + "'s own first argument (here '" + param + "')" + instead_of
             msg += " (give it its arguments, as in " + fix + ")"
-        self.strict_err_or_warn_on_ln(msg, ln, "super()", "super(" + cls_name + ", " + method_param + ")" if method_param else None)
+        self.strict_err_or_warn_on_ln(msg, ln, "super()", "super(" + cls_name + ", " + method_param + ")" if method_param else None, find_text=find_in_source)
 
     declaration_stmt_regex = lazy_compile_regex(r"\b(?:global|nonlocal)[ \t]")
     except_regex = lazy_compile_regex(r"\bexcept\b")
@@ -9292,9 +9295,10 @@ if TYPE_CHECKING:
             return int(ln_match.group(1)) if ln_match else None
         return extract_line_num_from_comment(line)
 
-    def python_err_source_loc(self, ln, text="", code_lines=None):
-        """Get (original source, start, end, line number) of text in source line ln, if text is there just once,
-        or else of the whole line (also looking for text in the lines after ln that don't have compiled lines of their own,
+    def python_err_source_loc(self, ln, text="", code_lines=None, find_text=None):
+        """Get (original source, start, end, line number) of text in source line ln, if text is there just once (or if
+        find_text is given, and gets where the right one of them is in the code that it's called with), or else of the whole
+        line (also looking for text in the lines after ln that don't have compiled lines of their own,
         like the rest of a statement in brackets, if code_lines, the lines of the compiled code, are given (which are only ever
         left out while the source is being compiled), and then in the rest of the statement that ln is part of, if it spans
         several lines)."""
@@ -9312,8 +9316,12 @@ if TYPE_CHECKING:
             )
         for first_ln, last_ln in line_ranges:
             source_lines = "\n".join(self.original_lines[first_ln - 1:last_ln])
+            text_ind = None
             if text and source_lines.count(text) == 1:
                 text_ind = source_lines.index(text)
+            elif find_text is not None:
+                text_ind = find_text(source_lines)
+            if text_ind is not None:
                 loc = sum(len(line) + 1 for line in self.original_lines[:first_ln - 1]) + text_ind
                 endpoint = loc + len(text)
                 ln = first_ln + source_lines.count("\n", 0, text_ind)
@@ -9421,10 +9429,10 @@ if TYPE_CHECKING:
                 break
         self.strict_err_or_warn_on_ln(message, ln, text, fixed_text, code_lines)
 
-    def strict_err_or_warn_on_ln(self, message, ln, text="", fixed_text=None, code_lines=None):
+    def strict_err_or_warn_on_ln(self, message, ln, text="", fixed_text=None, code_lines=None, find_text=None):
         """Like strict_err_or_warn, but for once everything has been parsed, about the given text, which fixed_text would fix, in
         source line ln or in the rest of its statement (see python_err_source_loc)."""
-        original, loc, endpoint, text_ln = self.python_err_source_loc(ln, text, code_lines)
+        original, loc, endpoint, text_ln = self.python_err_source_loc(ln, text, code_lines, find_text)
         # (warnings with a NOQA comment on the line they're about, or on the first line of its statement, are left out too)
         if self.noqa_regex.search(self.original_lines[ln - 1]) or self.noqa_regex.search(self.original_lines[text_ln - 1]):
             return

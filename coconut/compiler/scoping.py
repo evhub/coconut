@@ -235,7 +235,8 @@ class Scope(object):
         self.def_scope = None
         # if it's that of a class body or a function (other than a lambda), what that's called
         self.name = None
-        # whether it's that of a function, lambda, or generator expression that Coconut makes for code that isn't in one
+        # whether it's that of a function, lambda, or generator expression that Coconut makes for code that isn't in one, or of the
+        #  code in an exec
         self.is_made = False
         # if it's that of a comprehension whose first iterable is just a name, that name
         self.first_iterable = None
@@ -435,6 +436,10 @@ class Renamer(object):
     def add_lazy_list(self, walker, i, scope, uses_start):
         """Do whatever has to be done about the lazy list that the token of the given CodeWalker at i makes in the given scope,
         after going through it, where uses_start is how many uses of names came before those in it."""
+
+    def add_field_defaults(self, walker, i, scope):
+        """Do whatever has to be done about the defaults of the fields of a data type in the given scope, which are those of the
+        __new__ at i in the tokens of the given CodeWalker, and are gone through as if they were outside of the class."""
 
     def add_funcdef(self, walker, i, params_ind, scope):
         """Do whatever has to be done about the function whose definition in the given scope has its name at i and its parameters
@@ -681,7 +686,7 @@ class SuperFinder(Renamer):
     - list, set, and dict comprehensions, which Python 3.12 and up run in the function that they're in (while below that, they're run
       in one of their own, which super() doesn't work in), if comps_are_funcs, and
     - anything that Coconut compiles to a function or generator expression, such as what's in a lazy list or a pattern in an
-      expression.
+      expression, or to code in an exec, such as the defaults of a copyclosure function.
     Both the class and the first parameter of the function are looked up when super() is called, as Python does.
 
     Any other super() that can never work is instead added to wrong_supers (see check_super)."""
@@ -693,9 +698,14 @@ class SuperFinder(Renamer):
         super(SuperFinder, self).__init__(comp, ("super",), in_module=True)
         self.comps_are_funcs = comps_are_funcs
         self.super_code = super_code
-        # (the marker of the line of the source that it's on, the class, the first parameter of the method that it's in, what it's in
-        #  ("lambda", "function", or "generator"), the first parameter of that) for each super() that can never work
+        # (the number of the line of the source that it's on, before any adjusting, how to find it there (see find_in_source), the
+        #  class (or None if it's not in a method), the first parameter of the method that it's in, what it's in ("lambda",
+        #  "function", "generator", or "class"), the first parameter of that) for each super() that can never work
         self.wrong_supers = []
+        # (its token (or what refers to the code that it's in), its token, the plain code that comes after it) for each super()
+        self.super_calls = []
+        # {each token of the defaults of a data type's fields, which are run in the body of its class: the scope that it's in}
+        self.field_default_toks = {}
 
     def add_super_args(self, code_pieces, might_have_super):
         """Get the given compiled code of a module (in pieces from split_top_level_blocks) with what super_code gives for the name of
@@ -719,6 +729,12 @@ class SuperFinder(Renamer):
             for i, tok in enumerate(toks):
                 if tok in super_uses and [next_tok.text for next_tok in toks[i + 1:i + 3]] == ["(", ")"]:
                     scope = super_uses[tok].scope
+                    outer_tok = outer_toks.get(tok, tok)
+                    self.super_calls.append((outer_tok, tok, self.get_code_after(toks, i + 3)))
+                    default_scope = self.field_default_toks.get(outer_tok)
+                    if default_scope is not None and self.get_func_scope(scope)[0] is self.get_func_scope(default_scope)[0]:
+                        self.wrong_supers.append((self.super_calls[-1],) + self.check_class_super(default_scope))
+                        continue
                     super_args = self.get_super_args(scope)
                     if super_args is not None:
                         tok.text = self.super_code(*super_args)
@@ -727,24 +743,75 @@ class SuperFinder(Renamer):
                     else:
                         wrong_super = self.check_super(scope, toks, i + 3)
                         if wrong_super is not None:
-                            self.wrong_supers.append((outer_toks.get(tok, tok),) + wrong_super)
+                            self.wrong_supers.append((self.super_calls[-1],) + wrong_super)
 
         if self.wrong_supers:
-            markers = {}
-            marker = None
+            # {token: (the number of its line, before any adjusting, (how many lines after it, how many tokens after it))}
+            places = {}
+            ln = None
+            line = 0
             for toks in reversed(list(found_toks.values())):
                 for tok in reversed(toks):
                     if tok.text == "\n":
-                        marker = None
+                        ln = None
+                        line += 1
                     elif tok.kind == OTHER and tok.text.startswith(lnwrapper):
-                        marker = tok.text
-                    markers[tok] = marker
-            self.wrong_supers = [(markers[wrong_super[0]],) + wrong_super[1:] for wrong_super in self.wrong_supers]
+                        ln_match = self.comp.ln_number_regex.match(tok.text)
+                        ln = None if ln_match is None else int(ln_match.group(1))
+                    places[tok] = ln, (line, len(places))
+            # (as for the line number comments, a line without a marker is from the line after that of the last one with a marker;
+            #  see Compiler.endline_repl)
+            next_ln = None
+            for toks in found_toks.values():
+                for tok in toks:
+                    ln, place = places[tok]
+                    if ln is None:
+                        places[tok] = next_ln, place
+                    else:
+                        next_ln = ln + 1
+            self.wrong_supers = [
+                (places[super_call[0]][0], self.find_in_source(super_call, places)) + wrong_super[1:]
+                for wrong_super in self.wrong_supers
+                for super_call in (wrong_super[0],)
+            ]
         if changed:
             self.update_nested_code()
             for i, toks in found_toks.items():
                 new_pieces[i] = join_toks(toks)
         return "".join(new_pieces)
+
+    def add_field_defaults(self, walker, i, scope):
+        params_ind = next(ind for ind in range(i, len(walker.toks)) if walker.toks[ind].text == "(")
+        self.field_default_toks.update(dict.fromkeys(walker.toks[params_ind:walker.toks[params_ind].close], scope))
+
+    def get_code_after(self, toks, ind):
+        """Get what the code at toks[ind], after a super(), starts with that would be the same in the source, such as '.f(x'."""
+        code = ""
+        for tok in [tok for tok in toks[ind:ind + 8] if tok.text.strip()][:4]:
+            if tok.kind not in (NAME, OP) or tok.text.startswith((reserved_prefix, "lambda", closeindent, openindent)):
+                break
+            code += tok.text
+        return code
+
+    def find_in_source(self, super_call, places):
+        """Get a function that gets where the given one of super_calls is in the code of its statement in the source, or None if
+        that's not certain, where places has the place of each token."""
+        outer_tok, tok, code_after = super_call
+        ln, (line, _) = places[outer_tok]
+        # (all of those that look the same, which are in the same order in the source unless Coconut split them up into several lines)
+        same = [call for call in self.super_calls if places[call[0]][0] == ln and call[2] == code_after]
+        same.sort(key=lambda call: -places[call[0]][1][1])
+        ordinal = [call[1] for call in same].index(tok) if all(places[call[0]][1][0] == line for call in same) else None
+
+        def find(source):
+            inds = [
+                match.start() for match in re.finditer(r"(?<!\w)super\(\)", source, re.U)
+                if re.sub(r"\s+", "", source[match.end():]).startswith(code_after)
+            ]
+            if len(inds) == 1:
+                return inds[0]
+            return inds[ordinal] if ordinal is not None and len(inds) == len(same) else None
+        return find
 
     def get_func_scope(self, scope):
         """Get (the scope of the innermost lambda, function, or generator expression that the given scope is that of or in, other
@@ -797,9 +864,11 @@ class SuperFinder(Renamer):
 
     def check_super(self, scope, toks, end_ind):
         """Get what wrong_supers needs for a super() in the given scope that ends before toks[end_ind], if it can never work because
-        it's in a lambda, function, or generator expression in a method, otherwise None. That's only if it's certain, since what
-        it's in can be a method itself, such as one that a decorator adds to a class."""
+        it's in a lambda, function, or generator expression in a method, or directly in the body of a class, otherwise None. That's
+        only if it's certain, since what it's in can be a method itself, such as one that a decorator adds to a class."""
         func_scope, _, _ = self.get_func_scope(scope)
+        if func_scope is not None and func_scope.kind == "class":
+            return self.check_class_super(func_scope.parent)
         cls_scope, funcs = self.get_class_scope(scope)
         if func_scope is None or cls_scope is None or not funcs:
             return None
@@ -821,11 +890,22 @@ class SuperFinder(Renamer):
                 or param != wildcard and not self.is_super_given(param, toks, end_ind)
             ):
                 return None
+        return self.get_class_name(cls_scope), self.get_method_param(method), kind, param
+
+    def check_class_super(self, scope):
+        """Get what wrong_supers needs for a super() directly in the body of a class that's in the given scope."""
+        cls_scope, funcs = self.get_class_scope(scope)
+        if cls_scope is None or not funcs:
+            return None, None, "class", None
+        return self.get_class_name(cls_scope), self.get_method_param(funcs[-1]), "class", None
+
+    def get_method_param(self, method):
+        """Get what the first parameter of the method with the given scope is called, or None if it isn't certain."""
         method_param = method.first_param
         if method_param is not None and method_param.startswith(reserved_prefix):
             # (a pattern-matching function's parameters are bound in its body)
             method_param = next((name for name in self.usual_self_names if name in method.bound), None)
-        return self.get_class_name(cls_scope), method_param, kind, param
+        return method_param
 
     def is_super_given(self, name, toks, end_ind):
         """Whether anything that's called on a super() that ends before toks[end_ind] is given the variable with the given name, or
@@ -1325,6 +1405,7 @@ class CodeWalker(object):
         # (unlike anything else in its body, a data type's fields come from outside of it)
         if scope.field_defaults and toks[i].text == "__new__":
             scope.field_defaults = False
+            self.renamer.add_field_defaults(self, i, scope.parent)
             scope = scope.parent
         i, outer_scope = self.type_params(i + 1, scope)
         self.renamer.add_funcdef(self, name_ind, i, def_scope)
@@ -1543,7 +1624,9 @@ class CodeWalker(object):
             code = comp.exec_str_code[tok.ref]
             walker = CodeWalker(self.renamer, code)
             self.renamer.nested_code.append((tok, [(code, walker.all_toks)], comp.wrap_exec_str))
-            walker.code(Scope("transparent", scope))
+            exec_scope = Scope("transparent", scope)
+            exec_scope.is_made = True
+            walker.code(exec_scope)
         elif in_annotation or tok.ref in comp.annotation_strs:
             text, strchar = comp.get_ref("str", tok.ref)
             self.annotation_str(tok, strchar + text + strchar, scope, comp.wrap_annotation_str)
