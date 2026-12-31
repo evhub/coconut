@@ -12399,6 +12399,57 @@ def test_match_iterators() -> bool:
     return True
 
 
+def test_item_functions() -> bool:
+    for code, expected_msg in (
+        ("z = xs |> map$((a, b) => a + b) |> list", "'map' calls its function with one item at a time, so '(a, b) => ...' raises a TypeError (to unpack each item, use 'starmap' instead, or 'def ((a, b)) => ...')"),
+        ("z = xs.items() |> filter$(def (k, v) => k > v)", "'filter' calls its function with one item at a time, so 'def (k, v) => ...' raises a TypeError (to unpack each item, use 'def ((k, v)) => ...')"),
+        ("z = sorted(xs, reverse=True, key=(k, v, *_) => v)", "'sorted' calls its key with one item at a time, so '(k, v, *_) => ...' raises a TypeError (to unpack each item, use 'def ((k, v, *_)) => ...')"),
+        ("z = xs |?> max$(key=def (i, (a, b)) => a)", "use 'def ((i, (a, b))) => ...'"),
+        ("z = map((a, b) => a, xs)", "use 'starmap' instead"),
+        ("z = xs |> process_map$(\n    (a, b) => a,\n)", "use 'starmap.using_processes' instead"),
+        ("z = zip ..> map$((a, b, c=1) => a) ..> list", "'(a, b, c=1) => ...'"),
+    ):
+        for strict in (False, True):
+            setup(target="sys", strict=strict)
+            with collect_warnings(strict_errors=True) as collected:
+                parse("xs = {}\n" + code + "\n", "file")
+            assert len(collected) == 1, (code, collected)
+            assert expected_msg in str(collected[0]), (code, str(collected[0]))
+            with collect_warnings(strict_errors=True) as collected:
+                parse("xs = {}\n" + code.replace("\n", "  # NOQA\n") + "  # NOQA\n", "file")
+            assert not collected, (code, collected)
+    # (but not where the function could be called with several arguments, or isn't that built-in's)
+    setup(target="sys", strict=True)
+    for code in (
+        "z = xs |> starmap$((a, b) => a + b)",
+        "z = xs |> map$((a, b) => a + b, xs)",
+        "z = xs |> map$((a, b) => a + b, ?, xs)",
+        "z = (xs, xs) |*> map$((a, b) => a + b)",
+        "z = xs |> map$((a, b) => a + b)$(?, xs)",
+        "z = map$((a, b) => a + b)",
+        "z = map((a, b) => a + b, xs, xs)",
+        "z = map((a, b) => a + b, *xs)",
+        "z = xs |> map$((a, b=2) => a + b)",
+        "z = xs |> map$((a, *b) => a)",
+        "z = xs |> map$((*, a=1, b=2) => a)",
+        "z = xs |> map$(def ((a, b)) => a)",
+        "z = xs |> map$(def (a) => (a, 1))",
+        "z = xs |> map$(((a, b) => a + b)$(1))",
+        "z = xs |> map$(a => ((b, c) => a + b + c))",
+        "z = sorted(xs, key=(a, b=1) => a)",
+        "z = sorted(xs, key=(def ((a, b)) => a), reverse=True)",
+        "z = dict(key=(a, b) => a)",
+        "key = (a, b) => a\nz = key(1, 2)",
+        "z = xs.map((a, b) => a, xs)",
+        "def \\map(f, xs) = f(1, xs)\nz = xs |> map$((a, b) => a)",
+    ):
+        with collect_warnings(strict_errors=True) as collected:
+            parse("xs = {}\n" + code + "\n", "file")
+        assert not collected, (code, collected)
+    setup()
+    return True
+
+
 def test_reused_iterators() -> bool:
     for code, *lns in (
         # (code that iterates over the items again, the lines that the warning is about, starting with the one that it's on)
@@ -17760,6 +17811,7 @@ def test_extras() -> bool:
     assert test_one_warning_per_mistake() is True
     assert test_warnings_in_long_statement() is True
     assert test_match_iterators() is True
+    assert test_item_functions() is True
     assert test_reused_iterators() is True
     assert test_non_sequences_taken() is True
     assert test_interpreter_input() is True

@@ -4178,6 +4178,7 @@ class Compiler(Grammar, CompilerSettings):
         self.check_other_language_operators(original)
         self.check_annotation_typing_forms(original)
         self.check_reused_iterators(original)
+        self.check_item_functions(original)
         self.check_all_from_namespace(original)
         for index_original, index_loc, indexed in self.possible_sequence_types:
             self.check_sequence_type(index_original, index_loc, indexed, done_parsing=True)
@@ -24218,6 +24219,104 @@ else:
     group_size_regex = lazy_compile_regex(r"\s*,\s*(\w+)\s*,?\s*\)", re.U)
     range_call_regex = lazy_compile_regex(r"\s*range\s*\(")
     next_reversed_range_regex = lazy_compile_regex(r"(?<![\w.])next\s*\(\s*(reversed\s*\(\s*range\s*\()")
+
+    # what calls its function with one item at a time if it's given only one iterable, and what does that with the items of each item
+    item_func_alternatives = {
+        "map": "starmap",
+        "thread_map": "starmap.using_threads",
+        "process_map": "starmap.using_processes",
+        "filter": None,
+        "takewhile": None,
+        "dropwhile": None,
+        "collectby": None,
+        "mapreduce": None,
+    }
+    # (as in 'xs |> map$(...)', 'map(..., xs)', and 'sorted(xs, key=...)')
+    item_func_start_regex = lazy_compile_regex(
+        r"(?:(?P<pipe>\|\??>|\.\.\??>)\s*(?P<piped_into>" + "|".join(sorted(item_func_alternatives)) + r")\s*\$"
+        + r"|(?<![\w.$])(?P<called>" + "|".join(sorted(item_func_alternatives)) + r"))\s*\("
+        + r"|(?<!\w)(?P<key>key)\s*=(?!=)",
+        re.U,
+    )
+    key_func_before_regex = lazy_compile_regex(r"(?<![\w.])(sorted|min|max)\s*\$?\s*\Z", re.U)
+    after_piped_partial_regex = lazy_compile_regex(r"\s*(?:[)\]},;#" + lnwrapper + openindent + closeindent + r"]|\|\??>|\.\.\??>|\Z)|[ \t]*\n")
+    item_lambda_start_regex = lazy_compile_regex(r"\s*(?:(?P<def_kwd>def)\s*)?\(|\s*lambda\s+(?P<old_params>[^():]*):", re.U)
+    item_lambda_arrow_regex = lazy_compile_regex(r"\s*(?:=>|->|\u21d2|\u2192)", re.U)
+    item_def_lambda_arrow_regex = lazy_compile_regex(r"\s*(?:if\b[^:;]*?|->[^:;]*?)?(?:=>|\u21d2)", re.U)
+
+    def get_required_lambda_params(self, code):
+        """Get (how to show the parameters of the lambda that the given code is, how many arguments it can't be called without,
+        whether it's a statement lambda), or None if it isn't a lambda."""
+        start_match = self.item_lambda_start_regex.match(code)
+        if start_match is None:
+            return None
+        params, params_end = start_match.group("old_params"), start_match.end()
+        if params is None:
+            close_index = closing_bracket(code, params_end, len(code))
+            if close_index is None:
+                return None
+            params, params_end = code[params_end:close_index], close_index + 1
+            arrow_regex = self.item_def_lambda_arrow_regex if start_match.group("def_kwd") else self.item_lambda_arrow_regex
+            if not arrow_regex.match(code, params_end):
+                return None
+        required = 0
+        for param in split_top_level(params, ","):
+            param = param.strip()
+            if param.startswith("*"):
+                break
+            if param and param != "/" and not re.search(r"(?<![=!<>])=(?!=)", top_level_text(param)):
+                required += 1
+        return self.shown_lambda_params("(" + params.strip().rstrip(",") + ")"), required, bool(start_match.group("def_kwd"))
+
+    def check_item_functions(self, original):
+        """Warn when a built-in that calls its function with one item at a time is given a lambda that needs more arguments, as in
+        'xs.items() |> map$((k, v) => ...)', which raises a TypeError for the first item."""
+        if self.shadowing_star_import_locs:
+            return
+        for start_match in self.item_func_start_regex.finditer(original):
+            args_loc = start_match.end()
+            close_index = closing_bracket(original, args_loc, len(original))
+            if close_index is None:
+                continue
+            args = split_top_level(original[args_loc:close_index], ",")
+            func = start_match.group("piped_into") or start_match.group("called")
+            if start_match.group("key"):
+                open_index = unclosed_bracket(original, start_match.start())
+                func_match = None if open_index is None else self.key_func_before_regex.search(original, max(0, open_index - 20), open_index)
+                if func_match is None:
+                    continue
+                func = func_match.group(1)
+            else:
+                if len(args) > 1 and not args[-1].strip():
+                    args.pop()
+                # (which could be given other iterables too)
+                if start_match.group("piped_into"):
+                    if len(args) != 1 or not self.after_piped_partial_regex.match(original, close_index + 1):
+                        continue
+                elif len(args) != 2 or re.match(r"\s*(?:\*|\w+\s*=(?!=))", args[1], re.U):
+                    continue
+            lambda_params = self.get_required_lambda_params(args[0])
+            if lambda_params is None:
+                continue
+            shown_params, required, is_stmt_lambda = lambda_params
+            # (the commas after a statement lambda are part of it)
+            if required < 2 or is_stmt_lambda and len(args) > 1 or self.is_shadowed_builtin(func):
+                continue
+            alternative = self.item_func_alternatives.get(func)
+            self.strict_err_or_warn(
+                "'{func}' calls {its_func} with one item at a time, so '{lambda_kwd}{params} => ...' raises a TypeError (to unpack each item, use {alternative}'def ({params}) => ...')".format(
+                    func=func,
+                    its_func="its key" if start_match.group("key") else "its function",
+                    lambda_kwd="def " if is_stmt_lambda else "",
+                    params=shown_params,
+                    alternative="'" + alternative + "' instead, or " if alternative else "",
+                ),
+                original,
+                move_loc_to_non_whitespace(original, args_loc),
+                noqa_able=True,
+                endpoint=args_loc + len(args[0].rstrip()),
+                suggestion=(func, alternative) if alternative else None,
+            )
 
     def check_reused_iterators(self, original):
         """Warn when a name that's only assigned a call of Coconut's version of one of Python's iterator built-ins, as in
