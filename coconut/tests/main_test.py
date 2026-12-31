@@ -145,6 +145,7 @@ logger.verbose = property(lambda self: True, lambda self, value: print("WARNING:
 os.environ["PYDEVD_DISABLE_FILE_VALIDATION"] = "1"
 
 # the pytests that these tests start only use the options that the tests give them, whatever the ones for running the tests are
+#  (a faulthandler_timeout would even replace the time limit that run_external_tests sets, since there's only one such timer)
 os.environ.pop("PYTEST_ADDOPTS", None)
 
 TEST_ALL = get_bool_env_var("COCONUT_TEST_ALL", True)
@@ -8518,7 +8519,9 @@ from .missing import *
         #  error for anything that Coconut writes itself
         run_dir = tempfile.mkdtemp()
         try:
-            env = dict(os.environ, PYTHONIOENCODING="cp1252", PYTHONUTF8="0")
+            # (not dict(os.environ, ...), since on Python 2, Coconut's dict's keys() isn't the list that starting a process needs)
+            env = os.environ.copy()
+            env.update(PYTHONIOENCODING="cp1252", PYTHONUTF8="0")
 
             def run(args, stdin=b""):
                 process = subprocess.Popen([sys.executable, "-m"] + args, cwd=run_dir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -11012,7 +11015,7 @@ import mixed_pkg
 from mixed_pkg import plain
 assert mixed_pkg.x == 2 and plain.helper(2) == 4 and plain.helper_mod is sys.modules["mixed_pkg.helper"]
 package_dir = os.path.join(os.path.realpath(os.getcwd()), "mixed_pkg")
-assert mixed_pkg.__file__.replace(".pyc", ".py") == os.path.join(package_dir, "__init__.py"), mixed_pkg.__file__  # (Python 2 gives the .pyc the second time)
+assert os.path.realpath(mixed_pkg.__file__.replace(".pyc", ".py")) == os.path.join(package_dir, "__init__.py"), mixed_pkg.__file__  # (Python 2 gives the .pyc the second time)
 assert os.path.realpath(mixed_pkg.__path__[0]) == package_dir, mixed_pkg.__path__
 import mixed_pkg.python_only.mod
 assert mixed_pkg.python_only.mod.z == 12

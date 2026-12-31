@@ -39,4 +39,4 @@ jobs:
       - name: Rerun the tests that failed
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          for i in 1 2 3; do pytest ./coconut/tests/main_test.py -k "test_installing_stubs_at_once or test_pytest_plugin" || exit 1; done
+          pytest ./coconut/tests/main_test.py -k "test_import_hook"
