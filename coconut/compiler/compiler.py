@@ -571,6 +571,7 @@ from coconut.compiler.case_checks import (
     type_ignore_pyright,
     any_if_misfit_code,
     any_takes_non_sequences,
+    EarlierCases,
     case_checks_code,
     checks_other_names,
     own_flow_regex,
@@ -19785,8 +19786,10 @@ if not TYPE_CHECKING:
         """Warn about cases that can never run since an earlier case matches everything that they do, where each case is (the
         location, [(a pattern, the names that what it matches can be passed by), ...], the guard or None). Returns an error to
         return if there is one, otherwise None. See check_unreachable_cases for pattern_endpoints."""
+        earlier_cases = EarlierCases()
         for i, (case_loc, patterns, _) in enumerate(cases):
-            for earlier_loc, earlier_patterns, earlier_guard in cases[:i]:
+            to_check = [cases[ind] for ind in earlier_cases.add(self, i, [pattern for pattern, _ in patterns])]
+            for earlier_loc, earlier_patterns, earlier_guard in to_check:
                 if earlier_guard is not None or len(patterns) != len(earlier_patterns):
                     continue
                 bound_names = []
@@ -19811,20 +19814,20 @@ if not TYPE_CHECKING:
                     return err
                 break
             else:
-                err = self.check_case_gets_non_sequences(original, cases, i, pattern_endpoints, **kwargs)
+                err = self.check_case_gets_non_sequences(original, cases, i, to_check, pattern_endpoints, **kwargs)
                 if err is not None:
                     return err
         return None
 
-    def check_case_gets_non_sequences(self, original, cases, ind, pattern_endpoints=None, **kwargs):
-        """Warn if an earlier case has a sequence pattern that takes strings or other iterables from the case with the given index,
-        which it doesn't in Python, where sequence patterns don't match those (and neither will Coconut's in v4). Takes and returns
-        what check_covered_cases does."""
+    def check_case_gets_non_sequences(self, original, cases, ind, earlier_cases, pattern_endpoints=None, **kwargs):
+        """Warn if one of the given earlier cases has a sequence pattern that takes strings or other iterables from the case with the
+        given index, which it doesn't in Python, where sequence patterns don't match those (and neither will Coconut's in v4). Takes
+        and returns what check_covered_cases does."""
         case_loc, patterns, guard = cases[ind]
         # (a guard could be there to leave those out)
         if guard is not None:
             return None
-        for earlier_loc, earlier_patterns, earlier_guard in cases[:ind]:
+        for earlier_loc, earlier_patterns, earlier_guard in earlier_cases:
             if earlier_guard is not None or len(patterns) != len(earlier_patterns):
                 continue
             what = any_takes_non_sequences(self, [(earlier, later) for (earlier, _), (later, _) in zip(earlier_patterns, patterns)])
