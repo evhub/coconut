@@ -9725,6 +9725,24 @@ assert not imported, imported
                 assert lines[start:start + len(expected)] == [line.format(path=test_path) for line in expected], stdout
                 assert test_path + ":2" in lines, stdout
 
+                # errors importing the conftest.py are shown in terms of the source too
+                for code, expected in (
+                    ("import nope\ndef double(x) = x * 2\n", "fix_mod.coco:1: in <module>\n    import nope\nE   ModuleNotFoundError: No module named 'nope'\n"),
+                    ("x = (1\n", "conftest.py:2: in <module>\n    from fix_mod import double\nE     File \"{path}\", line 1\n".format(
+                        path=os.path.join(os.path.dirname(test_path), "fix_mod.coco"),
+                    )),
+                ):
+                    with univ_open(os.path.join(temp_dir, "fix_mod.coco"), "w") as opened:
+                        opened.write(code)
+                    _, stderr, retcode = call_output(
+                        [sys.executable, "-m", "pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider"],
+                        color=False,
+                        cwd=temp_dir,
+                        env=dict(os.environ, PYTHONPATH=os.pathsep.join([temp_dir] + os.environ.get("PYTHONPATH", "").split(os.pathsep))),
+                    )
+                    output = stderr.replace("\r\n", "\n")
+                    assert retcode == 4 and "ImportError while loading conftest" in output and expected in output, output
+
     if LSP:
         def test_lsp(self):
             import json

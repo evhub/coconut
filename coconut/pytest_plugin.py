@@ -33,6 +33,7 @@ from traceback import format_exception_only
 from contextlib import contextmanager
 
 import pytest
+from _pytest.config import ConftestImportFailure
 from _pytest.doctest import DoctestItem, DoctestModule
 
 from coconut.constants import (
@@ -193,11 +194,16 @@ in_place_importer = InPlaceCoconutImporter()
 # -----------------------------------------------------------------------------------------------------------------------
 
 
-@pytest.hookimpl(tryfirst=True)
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_load_initial_conftests(early_config):
-    """Compile Coconut modules imported by a conftest.py that's loaded before pytest_configure in-place too (this only gets called if
-    it isn't a conftest.py that loads this plugin)."""
+    """Compile Coconut modules imported by a conftest.py that's loaded before pytest_configure in-place too, and show errors importing it
+    in terms of the Coconut source (this only gets called if it isn't a conftest.py that loads this plugin)."""
     use_in_place_importer(early_config)
+    outcome = yield
+    err = getattr(outcome, "excinfo", None)
+    # (without force_exception, which was added in pluggy 1.1, pytest just shows the compiled code)
+    if err is not None and isinstance(err[1], ConftestImportFailure) and hasattr(outcome, "force_exception"):
+        outcome.force_exception(pytest.UsageError(format_conftest_error(err[1])))
 
 
 def pytest_configure(config):
@@ -369,6 +375,22 @@ fixture_error_loc_regex = re.compile(r"file (.+), line (\d+)$")
 local_var_regex = re.compile(r"(\w+) +=")
 # matches a line with nothing but closing brackets
 closing_line_regex = re.compile(r"\s*[)\]}|]+,?\s*$")
+
+
+def is_conftest_import_entry(entry):
+    """Whether to show an entry of the traceback of an error importing a conftest.py, rather than it being part of how pytest imports it."""
+    return not {"_pytest", "pluggy", "importlib"}.intersection(str(entry.path).split(os.sep)) and not str(entry.path).startswith("<frozen ")
+
+
+def format_conftest_error(err):
+    """Get what pytest shows for an error importing a conftest.py, but in terms of the Coconut source."""
+    # (where the error is depends on the version of pytest)
+    cause = getattr(err, "cause", None) or err.excinfo[1]
+    hide_headers()
+    excinfo = pytest.ExceptionInfo.from_exc_info((type(cause), cause, cause.__traceback__))
+    excinfo.traceback = excinfo.traceback.filter(is_conftest_import_entry)
+    shown = str(excinfo.getrepr(style="short", chain=False) if excinfo.traceback else excinfo.exconly())
+    return "ImportError while loading conftest '{path}'.\n".format(path=err.path) + show_source_in_text(shown)
 
 
 def hide_headers():
