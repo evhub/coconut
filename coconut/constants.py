@@ -987,6 +987,16 @@ untcoable_funcs = (
     + untcoable_header_funcs
 )
 
+# the built-ins that are generic types, so what they're subscripted with in a type annotation is always types
+generic_builtins = (
+    "dict",
+    "frozenset",
+    "list",
+    "set",
+    "tuple",
+    "type",
+)
+
 # calls of these built-ins with a generator expression use it up before they return, so the generator expression
 #  can't go on to use its function's variables after tail recursion elimination has given them new values (which is only
 #  relied on where the name is known to be the built-in; see Compiler.known_import_targets)

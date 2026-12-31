@@ -3114,8 +3114,9 @@ assert ImplementsAll().total == 1 == HasLambdas().get_n() - 1
 #  from MyPy, which doesn't infer the variance of a data type's type parameters, and so treats them all as invariant)
 # (what's wrong here has to be an error, and nothing else)
 type_unions_snip = r"""
+import re
 from typing import Any, List, cast
-from typing_extensions import assert_type
+from typing_extensions import Annotated, Annotated as An, assert_type
 
 class A
 class B
@@ -3145,6 +3146,23 @@ def casts(x: object) -> None:
     assert_type(x |> cast$(A | B), A | B)
     if TYPE_CHECKING:
         cast(A | B, x).upper()  # ERR
+
+# '|' in an annotation can also be between things that aren't types
+class Note[T]:
+    def __init__(self, flags: T, *rest: object) -> None: ...
+
+flags = re.I
+
+def annotated(
+    x: Annotated[int | None, flags | re.M, Note(re.I | re.M, int, {1} | {2})],
+    y: Annotated[Note[A | B], Note(Note[A | None])],
+    z: An[int, flags | re.M, lambda x: isinstance(x, A | B)],
+) -> None:
+    assert_type(x, int | None)
+    assert_type(y, Note[A | B])
+    assert_type(z, int)
+    if TYPE_CHECKING:
+        z.upper()  # ERR
 """
 
 unpacking_comprehensions_snip = """
@@ -7546,7 +7564,7 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
                 with open(unions_coco, "w") as unions_file:
                     unions_file.write(type_unions_snip)
                 expected_errors = set(i + 1 for i, line in enumerate(type_unions_snip.splitlines()) if "# ERR" in line)
-                for target in ("3.9", "3.10"):
+                for target in ("", "3.9", "3.10"):
                     for checker_args in (["--pyright"], ["--mypy", "--cache-dir", os.path.join(unions_dir, ".mypy_cache")]):
                         stdout, stderr, retcode = call_output(
                             ["coconut", unions_coco, "--force", "--no-cache", "--target", target] + checker_args,

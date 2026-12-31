@@ -166,6 +166,7 @@ from coconut.constants import (
     implicit_cls_methods,
     import_existing,
     external_packages,
+    generic_builtins,
     frame_inspecting_funcs,
     frame_inspecting_imports,
     use_adaptive_any_of,
@@ -666,6 +667,7 @@ looser_than_bitor_regex = lazy_regex(r"[()\[\]{},:!=]|(?<!<)<(?!<)|(?<!>)>(?!>)|
 comprehension_for_regex = lazy_regex(r"[()\[\]{}]|\bfor\b", re.U)
 # the (possibly dotted) name at the start of an expression, if there's one
 subscripted_name_regex = lazy_regex(r"[\w.]*", re.U)
+bracket_or_comma_regex = lazy_regex(r"[()\[\]{},]")
 # a call of a name (for finding calls that are piped into)
 pipe_into_call_start_regex = lazy_regex(r"([^\W\d]\w*)[ \t]*\(", re.U)
 # the end of a forward pipe (|>, |*>, |?>, ..., or a unicode one like ↦), or the start of a backward pipe (<|, ..., or ↤)
@@ -20917,12 +20919,81 @@ if not TYPE_CHECKING:
         self.check_empty_tuple_types(original, loc, args + [tokens[-1]])
         return typedef_callable_handle(loc, tokens)
 
+    # what comes before a bracket that starts a call or a subscript, with the name of what's called or subscripted
+    before_trailer_regex = lazy_compile_regex(r"(?:(\w+)|[)\]}?" + unwrapper + r"])\s*(`?|\??\$?)\s*\Z", re.U)
+    # what comes after the parentheses around the parameters of a function type
+    after_type_parens_regex = lazy_compile_regex(r"\)\s*(?:->|\u2192)", re.U)
+    # an operand of '|' that isn't a type
+    not_a_type_regex = lazy_compile_regex(r"\s*(?:[-+~{\[]|\.?\d)")
+
+    def get_typing_form(self, original, name):
+        """Get what the given name of what's subscripted in a type annotation is in typing, if it's Annotated or Literal, including
+        if it's imported as something else (types are compiled as soon as they're parsed, when the imports might not have been)."""
+        for form in ("Annotated", "Literal"):
+            if name == form or (
+                any(target.endswith("." + form) for target in self.earlier_names["import_targets"].get(name, ()))
+                or name is not None and re.search(r"\b" + form + r"[ \t\f]+as[ \t\f]+" + name + r"\b", original, re.U)
+            ):
+                return form
+        return None
+
+    def get_typedef_bitor_position(self, original, loc):
+        """Get whether the '|' at loc, in a type annotation (or anything else that's a type), is between "types", between
+        "values", which could be types as well, in the arguments of a call or the metadata of an Annotated, or in a
+        "subscript" of something whose items could be either, or is in the second argument of an "isinstance" or issubclass."""
+        start = self.current_parsing_context("typedef")["start"]
+        # (where each bracket that the '|' is in starts, and how many commas are before the '|' in it)
+        brackets = []
+        for match in bracket_or_comma_regex.finditer(original, start, loc):
+            if match.group() in open_chars:
+                brackets.append([match.start(), 0])
+            elif not brackets:
+                break
+            elif match.group() in close_chars:
+                brackets.pop()
+            else:
+                brackets[-1][1] += 1
+        position = "types"
+        for ind, num_commas in reversed(brackets):
+            before = self.before_trailer_regex.search(original, start, ind)
+            name = before and before.group(1)
+            if before is None or name in keyword_vars or original[ind] == "{":
+                # (the parameters of a function type are types)
+                if original[ind] == "(":
+                    _, close_ind = split_at_top_level(original, "", start=ind + 1, stop_at=close_chars)
+                    if self.after_type_parens_regex.match(original, close_ind):
+                        position = "subscript"
+            elif original[ind] == "(":
+                if name in ("isinstance", "issubclass"):
+                    return "isinstance"
+                elif name == "cast" and not num_commas:
+                    return "subscript"
+                return "values" if position == "types" else position
+            elif position == "types" and name in generic_builtins and not self.is_shadowed_builtin(name):
+                return position
+            else:
+                form = self.get_typing_form(original, name)
+                if form == "Annotated" and not num_commas:
+                    return position
+                elif form in ("Annotated", "Literal"):
+                    return "values" if position == "types" else position
+                position = "subscript"
+        return position
+
     def unsafe_typedef_or_expr_handle(self, original, loc, tokens):
         """Handle Type | Type typedefs."""
         internal_assert(len(tokens) >= 2, "invalid union typedef tokens", tokens)
         self.check_empty_tuple_types(original, loc, tokens)
-        if self.target_info >= (3, 10):
+        if self.target_info >= (3, 10) or any(self.not_a_type_regex.match(token) for token in tokens):
             return " | ".join(tokens)
+        position = self.get_typedef_bitor_position(original, loc)
+        if position == "isinstance":
+            # (which compile_type_arg handles)
+            return " | ".join(tokens)
+        elif position == "values":
+            return "_coconut.type_or(" + ", ".join(tokens) + ")"
+        elif position == "subscript":
+            return "_coconut.Union[" + ", ".join(tokens) + "]"
         else:
             return "_coconut.typing.Union[" + ", ".join(tokens) + "]"
 
@@ -24414,13 +24485,13 @@ else:
     @contextmanager
     def typedef_manage(self, original, loc, item):
         """Manage type annotations."""
-        with self.add_to_parsing_context({"typedef": {"is_type_expr": False}}):
+        with self.add_to_parsing_context({"typedef": {"is_type_expr": False, "start": loc}}):
             yield
 
     @contextmanager
     def type_expr_manage(self, original, loc, item):
         """Manage type expressions."""
-        with self.add_to_parsing_context({"typedef": {"is_type_expr": True}}):
+        with self.add_to_parsing_context({"typedef": {"is_type_expr": True, "start": loc}}):
             yield
 
     def is_undefined_name(self, original, loc, name, scope, expr_setnames_context, handled_early=False):

@@ -169,6 +169,10 @@ from typing_extensions import TypeAliasType as TypeAliasType
 # (what makes the type aliases for type expressions, type <type>, which type checkers see as Annotated[<type>, ...]; the name has
 #  to stay the same, since type checkers don't recognize Annotated under another name that a stub gives it)
 from typing_extensions import Annotated as Annotated
+# (what the '|'s in a type annotation compile to below --target 3.10 where they might not be between types; see _coconut_type_or
+#  in the header)
+from typing import Union as Union
+def type_or(__first: _t.Any, *rest: _t.Any) -> _t.Any: ...
 class data_items:
     """What the classes that type checkers see the fields of generic data types as coming from have in addition
     to those fields, namely everything else that a NamedTuple has.

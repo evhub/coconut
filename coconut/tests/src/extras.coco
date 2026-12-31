@@ -10978,6 +10978,32 @@ def f[T](x):
         for target in ("2", "3.9", "3.10"):
             assert last_line(code, target) == code.rsplit("\n", 1)[-1], (code, target, last_line(code, target))
 
+    # '|' in a type annotation, which is Python's own operator wherever it might not be between types
+    for typedef, below_310, above_310 in (
+        ("A | B | None", "_coconut.typing.Union[A, B, None]", None),
+        ("dict[str, A | B]", "dict[str, _coconut.typing.Union[A, B]]", None),
+        ("D[A | B]", "D[_coconut.Union[A, B]]", None),
+        ("Annotated[A | B, C | D, {a | b}, 1 | 2, f(a | 3, k={a} | {b})]", "Annotated[_coconut.typing.Union[A, B], _coconut.type_or(C, D), {_coconut.type_or(a, b)}, 1 | 2, f(a | 3, k={a} | {b})]", None),
+        ("An[A | B, a | b] | None", "_coconut.typing.Union[An[_coconut.typing.Union[A, B], _coconut.type_or(a, b)], None]", None),
+        ("Annotated[A, D[a | b], list[A | B], f(D[a, a | b])]", "Annotated[A, D[_coconut.Union[a, b]], list[_coconut.typing.Union[A, B]], f(D[a, _coconut.Union[a, b]])]", None),
+        ("Annotated[A, f((A | B) -> C)]", "Annotated[A, f(_coconut.typing.Callable[[_coconut.Union[A, B]], C])]", "Annotated[A, f(_coconut.typing.Callable[[A | B], C])]"),
+        ("Annotated[A, f(Annotated[A | B, a | b])]", "Annotated[A, f(Annotated[_coconut.typing.Union[A, B], _coconut.type_or(a, b)])]", None),
+        ("Annotated[A, lambda x: isinstance(x, A | B)]", "Annotated[A, lambda x: isinstance(x, _coconut_unionable(A) | B)]", None),
+        ("Annotated[A, a if (a | b) else b]", "Annotated[A, a if (_coconut.type_or(a, b)) else b]", None),
+        ("Annotated[A, a.f(a | b)(a | b)]", "Annotated[A, a.f(_coconut.type_or(a, b))(_coconut.type_or(a, b))]", None),
+    ):
+        for target, expected_annotation in (("3.9", below_310), ("3.10", above_310 or typedef)):
+            setup(line_numbers=False, target=target)
+            with collect_warnings():
+                annotated_out = parse("from typing import Annotated, Annotated as An\nT: " + typedef + " = f(Annotated, An)", "lenient")
+            assert "\nT: " + expected_annotation + " = f(" in annotated_out, (typedef, target, annotated_out)
+    if sys.version_info >= (3, 7):
+        # (forward references can only be used with '|' from Python 3.14 on, but have always been able to be in a Union)
+        setup(line_numbers=False, target="3.7")
+        forward_ref_vars: dict = {}
+        exec(parse("import typing\ndef args(*xs) = xs\ndef f(x: args(int | 'C', 'C' | int)): pass\n", "exec"), forward_ref_vars)
+        assert eval("f.__annotations__['x'] == (typing.Union[int, 'C'], typing.Union['C', int])", forward_ref_vars)
+
     setup()
     return True
 
@@ -12890,6 +12916,36 @@ def test_same_on_every_target() -> bool:
     same order as it does natively, and that it can use the same things."""
     # each is (what's needed to run it, the first target that it works on, the code, what it sets results to)
     snippets = [
+        # '|' in a type annotation can be between types or anything else
+        ("3.7", "3", '''
+import re
+import typing
+from typing_extensions import Annotated, Annotated as An
+class Flags:
+    def __class_getitem__(cls, item) = item
+class C
+def note(*args, **kwargs) = (args, kwargs)
+flags = re.I
+type P = Annotated[int | None, flags | re.M, note(flags | re.M, k=flags | re.S), {1} | {2}, 1 | 2]
+type Q = An[int, flags | re.M, Flags[flags | re.M], {"k": [flags | re.M]}]
+type R = Flags[flags | re.M]
+type S = Annotated[int, note(int | None, C | (int | None), Annotated[C | int, flags | re.M])]
+type T = Annotated[int, lambda x: isinstance(x, C | int), lambda x: x | flags]
+type U = Annotated[C, note(1 | C)]
+union: typing.Any = typing.Union
+results = [
+    P.__value__ == Annotated[union[int, None], re.I | re.M, note(re.I | re.M, k=re.I | re.S), {1, 2}, 3],
+    Q.__value__ == Annotated[int, re.I | re.M, re.I | re.M, {"k": [re.I | re.M]}],
+    R.__value__ == re.I | re.M,
+    S.__value__.__metadata__[0][0] == (union[int, None], union[C, int, None], Annotated[union[C, int], re.I | re.M]),
+    [T.__value__.__metadata__[0](x) for x in (1, C(), "")] == [True, True, False],
+    T.__value__.__metadata__[1](re.M) == re.I | re.M,
+]
+try:
+    U.__value__
+except TypeError:
+    results.append(True)
+''', [True] * 7),
         # each item is unpacked before the ones after it are evaluated
         ("", "", '''
 def items() = iter([1, 2, 3, 4])

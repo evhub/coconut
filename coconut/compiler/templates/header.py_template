@@ -4492,6 +4492,27 @@ class _coconut_type_expr_maker{object}:
             self.type_stmts[module] = namespace["type_stmt"]
         return self.type_stmts[module](evaluate)
 _coconut.Annotated = _coconut_type_expr_maker()
+def _coconut_could_be_type(obj):
+    """Whether typing.Union accepts the given object in a type annotation where '|' does too, at least on the newest Python."""
+    return obj is None or _coconut.isinstance(obj, (_coconut_type, _coconut.getattr(_coconut.types, "ClassType", _coconut_type), _coconut.str, _coconut_py_str)) or _coconut_type(obj).__module__ in ("typing", "typing_extensions", "types") or _coconut.hasattr(obj, "__supertype__")
+def _coconut_type_or(result, *rest):
+    """Python's '|' operator, except that it also works on the types in type annotations that only have it on later Pythons."""
+    for obj in rest:
+        try:
+            result = result | obj
+        except _coconut.TypeError:
+            is_str = [_coconut.isinstance(operand, (_coconut.str, _coconut_py_str)) for operand in (result, obj)]
+            if _coconut.all(is_str) or not (_coconut_could_be_type(result) and _coconut_could_be_type(obj)) or not _coconut.hasattr(_coconut.typing, "Union"):
+                raise
+            result = _coconut.typing.Union[result, obj]
+    return result
+class _coconut_type_or_maker{object}:
+    """The type of _coconut.Union, where _coconut.Union[x, y] is _coconut_type_or(x, y), which type checkers see as typing.Union[x, y]."""
+    __slots__ = ()
+    def __getitem__(self, operands):
+        return _coconut_type_or(*operands)
+_coconut.type_or = _coconut_type_or
+_coconut.Union = _coconut_type_or_maker()
 def addpattern(base_func, *add_funcs, **kwargs):
     """Decorator to add new cases to a pattern-matching function (where the new case is checked last).
 
