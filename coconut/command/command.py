@@ -249,6 +249,7 @@ class Command(object):
     errmsg = None  # error message to display
     output_is_closed = False  # whether we're exiting because what was reading our output has gone away
     stop_watching = None  # stops --watch, while it's running
+    paths_with_pyright_errs = frozenset()  # the compiled files that had errors the last time that --pyright checked them
     pyright_command = None  # how the pyright package last ran Pyright, without the arguments for Pyright itself
 
     display = False  # corresponds to --display flag
@@ -2044,7 +2045,7 @@ class Command(object):
         #  and, if the PyrightCache was used, to the key for them (see check_dependents)
         self.pyright_msgs = {}
         # the compiled files that had errors the last time that their diagnostics were shown
-        self.paths_with_pyright_errs = set()
+        self.paths_with_pyright_errs = frozenset()
         self.pyright_keys = {}
 
     def run_type_checking(self, paths=(), code=None, project_paths=None):
@@ -2235,7 +2236,7 @@ class Command(object):
             norm_path = os.path.normcase(os.path.abspath(path))
             old_msgs |= self.pyright_msgs.pop(norm_path, set())
             if norm_path in self.paths_with_pyright_errs:
-                self.paths_with_pyright_errs.remove(norm_path)
+                self.paths_with_pyright_errs -= {norm_path}
                 paths_with_old_errs[norm_path] = path
         # (Pyright reports an error in code that the compiled code has twice, such as the body of a statement
         #  lambda passed to a call (see stmt_lambdef_handle), twice, at the same Coconut line, so identical
@@ -2265,7 +2266,7 @@ class Command(object):
             self.pyright_msgs.setdefault(norm_path, set()).add(msg_without_source)
             if is_error:
                 num_errors += 1
-                self.paths_with_pyright_errs.add(norm_path)
+                self.paths_with_pyright_errs |= {norm_path}
             if only_new and msg_without_source in old_msgs:
                 continue
             if is_error:

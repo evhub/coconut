@@ -6044,7 +6044,7 @@ class C(B):
     ):
         assert old_code in lambda_supers, old_code
         lambda_supers = lambda_supers.replace(old_code, new_code)
-    lambda_super_vars = {"__name__": "lambda_supers"}
+    lambda_super_vars: dict = {"__name__": "lambda_supers"}
     exec(lambda_supers, lambda_super_vars)
     lambda_super = lambda_super_vars["C"]()
     assert lambda_super.plain() == ((), {})
