@@ -6648,7 +6648,7 @@ The same analysis is also available from the command line, for scripts, CI, and 
 - `python -m coconut.lsp symbols <file>` lists what's defined in a file,
 - `python -m coconut.lsp missing-cases <files or dirs>` finds the `match` blocks and `case def`s that don't handle everything, and what to add to them,
 - `python -m coconut.lsp format <files or dirs>` [formats](#formatting) files in place (or, with `--check`, lists the files that would change), and
-- `python -m coconut.lsp docs <name>` looks up Coconut's documentation for a built-in, keyword, or operator.
+- `python -m coconut.lsp docs <name>` looks up Coconut's documentation for a built-in, keyword, operator, or other feature (such as `docs "update sections"`).
 
 The commands that take files also work on [Jupyter notebooks](#ipythonjupyter-support) (`.ipynb` files, including the ones in directories), in the same way as in an editor (see above), including type checking. In a Python notebook, that's only for its `%%coconut` cells. Positions in a notebook are in a cell, written as in [Ruff](https://docs.astral.sh/ruff/): `notebook.ipynb:cell 3:2:5` is line 2, column 5 of the third cell, counting all of the cells, including the ones with text. In the JSON, that's `"cell": 3, "line": 2, "column": 5`, and for the commands that take a position, it's `python -m coconut.lsp definition notebook.ipynb 2 5 --cell 3`.
 

@@ -478,7 +478,7 @@ def make_parser():
     p = sub.add_parser("format", help="format Coconut files in place (only changing layout and deprecated syntax, without changing what the code does)")
     p.add_argument("paths", nargs="+", help="Coconut files, notebooks, or directories")
     p.add_argument("--check", action="store_true", help="don't write anything; list the files that would change, exiting with code 1 if any would")
-    p = sub.add_parser("docs", help="look up Coconut documentation for a built-in, keyword, or operator")
+    p = sub.add_parser("docs", help="look up Coconut documentation for a built-in, keyword, operator, or other feature")
     p.add_argument("query", nargs="?", default=None)
     p.add_argument("--list", action="store_true", help="list all documented names")
     p.add_argument("--json", action="store_true")

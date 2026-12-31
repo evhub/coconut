@@ -5728,6 +5728,17 @@ def test_docs():
     max_workers_docs = docs.format_results(docs.search("max_workers"))
     assert '\n\n... (look up "process_map" to see the rest)\n' in max_workers_docs, max_workers_docs
     assert sorted(key for key, _ in docs.search("tail recursion")[:2]) == ["recursive", "tco"]
+    # (including for what isn't a built-in, keyword, or operator)
+    for query, title in (
+        ("update section", "Update Sections"),
+        ("array literal", "Multidimensional Array Literal/Concatenation Syntax"),
+        (";;", "Multidimensional Array Literal/Concatenation Syntax"),
+        ("Implicit Lambdas", "Implicit Lambdas"),
+        ("d-strings", "Dedented Strings"),
+        ("dedent", "Dedented Strings"),
+        ('df"', "Dedented Strings"),
+    ):
+        assert [entry["title"] for _, entry in docs.search(query)] == [title], query
     # (and editors show even less)
     hover_docs = docs.format_entry(docs.lookup("match"), max_chars=600)
     assert "\n\n...\n\nExample:\n" in hover_docs and hover_docs.endswith("\n3 |> factorial |> print\n\n...\n```\n\n[Coconut documentation](" + docs.lookup("match")["url"] + ")"), hover_docs

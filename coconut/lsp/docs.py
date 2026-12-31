@@ -65,6 +65,8 @@ def search(query, limit=10):
     docs = all_docs()
     if query in docs:
         return [(query, docs[query])]
+    if query_l in docs:
+        return [(query_l, docs[query_l])]
     results = []
     seen_titles = set()
     for key, entry in sorted(docs.items(), key=lambda kv: (len(kv[0]), kv[0])):
@@ -72,14 +74,18 @@ def search(query, limit=10):
         if query_l in hay and entry["title"] not in seen_titles:
             seen_titles.add(entry["title"])
             results.append((key, entry))
-    if not results:
-        words = [w for w in re.split(r"\W+", query_l) if w]
+    # (if nothing mentions the whole query, then what mentions all of the words in it)
+    for phrases in ([query_l], [w for w in re.split(r"\W+", query_l) if w]):
+        if results or not phrases:
+            break
+        # (a short one, like the 'd' in 'd-strings', is only looked for as a word of its own)
+        phrase_res = [re.compile(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)" if len(phrase) < 3 else re.escape(phrase), re.U) for phrase in phrases]
         found = []
         for key, entry in sorted(docs.items()):
             # (without the backslashes in e.g. max\_workers)
             hay = (key + " " + entry["title"] + " " + entry["description"]).lower().replace("\\", "")
             # (the more an entry mentions the word that it mentions the least, the more it's about what's being searched for)
-            mentions = min(hay.count(w) for w in words) if words else 0
+            mentions = min(len(phrase_re.findall(hay)) for phrase_re in phrase_res)
             if mentions and entry["title"] not in seen_titles:
                 seen_titles.add(entry["title"])
                 found.append((-mentions, key, entry))
