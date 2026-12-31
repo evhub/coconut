@@ -1204,22 +1204,24 @@ class Compiler(Grammar, CompilerSettings):
     #  turns off for comparing what different ways of writing the same calls compile to
     leave_out_calls = True
 
-    # while compiling input for the interpreter, the names that its earlier input defined, and whether it shows the value of
-    #  every statement, rather than just that of the last one (see interactive)
+    # while compiling input for the interpreter, the names that its earlier input defined, whether it shows the value of every
+    #  statement, rather than just that of the last one, and whether there might be more input after it (see interactive)
     interpreter_names = None
     interpreter_shows_all_values = False
+    interpreter_has_more_input = True
     # what the interpreter's earlier input defined (see remember_module_names)
     earlier_names = None
 
     @contextmanager
-    def interactive(self, names, shows_all_values=False):
+    def interactive(self, names, shows_all_values=False, has_more_input=True):
         """While in this, code is compiled as input for an interpreter that runs it with the given variables, so that it can get
-        the same warnings as a file, other than those about names being undefined or unused that aren't in one input alone."""
-        self.interpreter_names, self.interpreter_shows_all_values = names, shows_all_values
+        the same warnings as a file, other than those about names being unused, and (if has_more_input, since later input could
+        define them) undefined, that aren't in one input alone."""
+        self.interpreter_names, self.interpreter_shows_all_values, self.interpreter_has_more_input = names, shows_all_values, has_more_input
         try:
             yield
         finally:
-            self.interpreter_names, self.interpreter_shows_all_values = None, False
+            self.interpreter_names, self.interpreter_shows_all_values, self.interpreter_has_more_input = None, False, True
 
     def get_empty_scope(self, inner=False):
         """Get an empty scope for the parsing_context."""
@@ -25568,7 +25570,7 @@ else:
             where_scope = where_scope["parent"]
         # (the interpreter shows a NameError for an undefined name when it runs the code anyway, so it only warns when
         #  there's more to say about it, as in 'square(n) = n * n')
-        if self.interpreter_names is not None and message == generic_message and name not in self.interpreter_names:
+        if self.interpreter_names is not None and self.interpreter_has_more_input and message == generic_message and name not in self.interpreter_names:
             return
         # each mistake only needs one warning
         if mistake in self.explained_mistakes or message == generic_message and self.is_explained_name(name, scope):

@@ -412,10 +412,10 @@ class Command(object):
         else:
             self._comp.warm_up(**kwargs)
 
-    def parse_block(self, code):
-        """Compile a block of code for the interpreter."""
+    def parse_block(self, code, has_more_input=True):
+        """Compile a block of code for the interpreter (or, if not has_more_input, all of the code from -c or a pipe)."""
         self.finish_background_setup()
-        with self.comp.interactive(self.runner.vars if self.runner is not None else {}):
+        with self.comp.interactive(self.runner.vars if self.runner is not None else Runner.build_vars(), has_more_input=has_more_input):
             return self.comp.parse_block(code, keep_state=True, python_check=True)
 
     def exit_on_error(self):
@@ -746,7 +746,7 @@ class Command(object):
                 self.set_current_dir_first()
                 if not args.source:
                     self.use_interpreter_target()
-                self.execute(self.parse_block(args.code), filename="<coconut -c>", register_errors=True, source=args.code)
+                self.execute(self.parse_block(args.code, has_more_input=args.interact), filename="<coconut -c>", register_errors=True, source=args.code)
             got_stdin = False
             if args.jupyter is not None:
                 self.start_jupyter(args.jupyter)
@@ -759,7 +759,7 @@ class Command(object):
                     self.set_current_dir_first()
                     if not args.source:
                         self.use_interpreter_target()
-                    self.execute(self.parse_block(read_stdin), filename="<stdin>", register_errors=True, source=read_stdin)
+                    self.execute(self.parse_block(read_stdin, has_more_input=args.interact), filename="<stdin>", register_errors=True, source=read_stdin)
                     got_stdin = True
             if args.interact or (
                 interact and not (

@@ -6621,6 +6621,13 @@ for i in range(20):
             ["coconut", "-c", "import inspect\n('__file__' in globals(), inspect.getmodule(compile('1', 'x', 'exec'))) |> print"],
             assert_output="(False, None)",
         )
+        # (what's used without being defined is reported, since, unlike in the interpreter, nothing after the code can define it)
+        undefined_code = "def f(x) = x + undefined_name\nprint(reload is not None)"
+        for args, stdin in ((["-c", undefined_code], None), ([], undefined_code.encode("utf-8"))):
+            stdout, stderr, _ = call_output(["coconut"] + args, stdin=stdin)
+            assert "found undefined name 'undefined_name'" in "".join(stderr), stderr
+            assert "'reload'" not in "".join(stderr), stderr
+            assert "True" in "".join(stdout), stdout
 
     def test_code_path_order(self):
         # as in Python, the current directory comes first when running code that isn't in a file, but not when running a script

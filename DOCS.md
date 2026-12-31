@@ -320,7 +320,7 @@ In the interpreter, `await`, `async for`, and `async with` can be used outside o
 
 As in Python's interpreter, `_` is the value of the last expression you entered, and Tab completes the name before the cursor: a variable you've defined, a name in what you're entering (such as a function's parameters), a built-in, a keyword, a module in an `import` statement, or an attribute, as in `xs.app` for `xs.append`. Attributes are only completed when finding them doesn't run any of your code, so not for what a function call or a property returns, or for a [lazy import](#lazy-import) that hasn't been used yet. At the start of a line in an indented block, Tab indents instead.
 
-What you enter gets the same warnings as it would in a file (and errors, with `--strict`), taking into account what you've entered before, except for the ones about names that aren't used yet or that you haven't defined yet (since using an undefined name raises a `NameError` anyway) and about redefining things. The same goes for [Jupyter notebooks](#ipythonjupyter-support).
+What you enter gets the same warnings as it would in a file (and errors, with `--strict`), taking into account what you've entered before, except for the ones about names that aren't used yet or that you haven't defined yet (since using an undefined name raises a `NameError` anyway) and about redefining things. (Code that's passed with `-c` or piped in is all there is, so it gets the ones about undefined names too.) The same goes for [Jupyter notebooks](#ipythonjupyter-support).
 
 #### Coconut Scripts
 
