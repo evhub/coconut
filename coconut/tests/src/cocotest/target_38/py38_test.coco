@@ -129,10 +129,10 @@ def walrus_pipes(nums: List[int], steps: int) -> (List[int]; List[int]):
     """Pipelines with assignment expressions that type checkers would take forever on if they compiled to the simplest thing."""
     kept: List[int] = []
     for step in range(steps):
-        nums = (kept := nums |> map$(n => n + step) |> filter$(n => n > 1) |> list) |> map$(n => n + 1) |> filter$(n => n > 3) |> list
-        if (few := nums |> filter$(n => n > step) |> map$(n => n + 1) |> filter$(n => n < 9) |> list):
+        nums = (kept := nums |> map$(n => n + step) |> filter$(n => n > 1) |> list) |> map$(n => n + 1) |> filter$(n => n > 3) |> list  # NOQA
+        if (few := nums |> filter$(n => n > step) |> map$(n => n + 1) |> filter$(n => n < 9) |> list):  # NOQA
             nums = few
-    return nums, (last := kept) |> filter$(n => n > 1) |> map$(n => n + 1) |> filter$(n => n > 2) |> map$(n => n - 1) |> filter$(n => n < 9) |> list
+    return nums, (last := kept) |> filter$(n => n > 1) |> map$(n => n + 1) |> filter$(n => n > 2) |> map$(n => n - 1) |> filter$(n => n < 9) |> list  # NOQA
 
 
 def py38_test() -> bool:

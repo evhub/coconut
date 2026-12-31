@@ -542,15 +542,15 @@ def suite_test_part_2() -> bool:
     for u, Point_test in [("", Point), ("_", Point_)]:
         p = Point_test()
         assert p.x == 0 == p.y  # type: ignore
-        assert repr(p) == "Point{u}(x=0, y=0)".format(u=u)
+        assert repr(p) == f"Point{u}(x=0, y=0)"
         p = Point_test(1)
         assert p.x == 1  # type: ignore
         assert p.y == 0  # type: ignore
-        assert repr(p) == "Point{u}(x=1, y=0)".format(u=u)
+        assert repr(p) == f"Point{u}(x=1, y=0)"
         p = Point_test(2, 3)
         assert p.x == 2  # type: ignore
         assert p.y == 3  # type: ignore
-        assert repr(p) == "Point{u}(x=2, y=3)".format(u=u)
+        assert repr(p) == f"Point{u}(x=2, y=3)"
     try:
         RadialVector()  # type: ignore
     except TypeError:
@@ -579,17 +579,17 @@ def suite_test_part_2() -> bool:
         assert abc.a == 2  # type: ignore
         assert abc.b == 1  # type: ignore
         assert abc.c == ()  # type: ignore
-        assert repr(abc) == "ABC{u}(a=2, b=1, *c=())".format(u=u)
+        assert repr(abc) == f"ABC{u}(a=2, b=1, *c=())"
         abc = ABC_test(3, 4, 5)
         assert abc.a == 3  # type: ignore
         assert abc.b == 4  # type: ignore
         assert abc.c == (5,)  # type: ignore
-        assert repr(abc) == "ABC{u}(a=3, b=4, *c=(5,))".format(u=u)
+        assert repr(abc) == f"ABC{u}(a=3, b=4, *c=(5,))"
         abc = ABC_test(5, 6, 7, 8)
         assert abc.a == 5  # type: ignore
         assert abc.b == 6  # type: ignore
         assert abc.c == (7, 8)  # type: ignore
-        assert repr(abc) == "ABC{u}(a=5, b=6, *c=(7, 8))".format(u=u)
+        assert repr(abc) == f"ABC{u}(a=5, b=6, *c=(7, 8))"
     tv = typed_vector(3, 4)
     assert repr(tv) == "typed_vector(x=3, y=4)"
     assert abs(tv) == 5

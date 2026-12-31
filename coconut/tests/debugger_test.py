@@ -84,7 +84,7 @@ total = (
     shapes
     |> map$(area)
     |> map$(.*2)
-    |> sum
+    |> iter |> sum
 )
 [first] + rest = shapes
 case total:  # NOQA
@@ -112,12 +112,33 @@ result = countdown(3)
 print(result, sys.argv[1:])
 '''
 
+# (iter keeps the maps here and above from being turned into comprehensions, unlike the ones in this)
+eager_calls_code = '''def double(x) =
+    x * 2
+
+def main(xs):
+    ys = (
+        xs
+        |> map$(x => double(x))
+        |> filter$(. > 2)
+        |> list
+    )
+    total = (
+        ys
+        |> map$(1 / .)
+        |> sum
+    )
+    return ys, total
+
+print(main([1, 2]))
+'''
+
 failing_code = '''from helper import shout
 
 def inverses(xs) = (
     xs
     |> map$(1 / .)
-    |> list
+    |> iter |> list
 )
 
 def main(xs):
@@ -133,7 +154,7 @@ main([1, 0])
 failing_traceback = [
     ("failing.coco", "15", "<module>", "main([1, 0])"),
     ("failing.coco", "12", "main", "return inverses(xs)"),
-    ("failing.coco", "6", "inverses", "|> list"),
+    ("failing.coco", "6", "inverses", "|> iter |> list"),
 ]
 
 breakpoint_code = '''from coconut.debugger import set_trace, post_mortem
@@ -362,6 +383,7 @@ stops_at_set_trace = sys.version_info >= (3, 13)
 all_code = {
     "helper.coco": helper_code,
     "main.coco": main_code,
+    "eager_calls.coco": eager_calls_code,
     "failing.coco": failing_code,
     "breakpoints.coco": breakpoint_code,
     "set_trace.coco": set_trace_code,
@@ -467,7 +489,7 @@ def debug(args, cwd, steps, cmd=debugger_cmd, expected_retcode=0):
 
 def test_breakpoints(code_dir):
     # (each item is only gone through by sum)
-    in_total = "20)<module>()\n-> |> sum" if has_expr_line_numbers else "16)<module>()\n-> total = ("
+    in_total = "20)<module>()\n-> |> iter |> sum" if has_expr_line_numbers else "16)<module>()\n-> total = ("
     debug(["main.coco"], code_dir, [
         (None, "main.coco(1)<module>()\n-> import sys"),
         ("break 16", "main.coco:16"),
@@ -481,7 +503,7 @@ def test_breakpoints(code_dir):
         ("p h", "4"),
         ("up", "main.coco(" + in_total),
         ("p len(shapes)", "3"),
-        ("list", " 20  ->\t    |> sum" if has_expr_line_numbers else " 16 B->\ttotal = ("),
+        ("list", " 20  ->\t    |> iter |> sum" if has_expr_line_numbers else " 16 B->\ttotal = ("),
         ("clear 1 2", ""),
         # (after a multi-line string)
         ("tbreak 34", "main.coco:34"),
@@ -547,7 +569,7 @@ def test_stepping_through_expressions(code_dir):
         ("continue", "main.coco(16)<module>()\n-> total = ("),
         ("next", "main.coco(18)<module>()\n-> |> map$(area)"),
         ("next", "main.coco(19)<module>()\n-> |> map$(.*2)"),
-        ("next", "main.coco(20)<module>()\n-> |> sum"),
+        ("next", "main.coco(20)<module>()\n-> |> iter |> sum"),
         ("next", "main.coco(22)<module>()\n-> [first] + rest = shapes"),
         ("quit", ""),
     ])
@@ -557,8 +579,26 @@ def test_stepping_through_expressions(code_dir):
         ("continue", "failing.coco(15)<module>()\n-> main([1, 0])"),
         ("tbreak inverses", "failing.coco:"),
         ("continue", "failing.coco(5)inverses()\n-> |> map$(1 / .)"),
-        ("next", "failing.coco(6)inverses()\n-> |> list"),
+        ("next", "failing.coco(6)inverses()\n-> |> iter |> list"),
         ("next", "ZeroDivisionError"),
+        ("quit", ""),
+    ])
+
+
+@needs_expr_line_numbers
+def test_eager_calls(code_dir):
+    debug(["eager_calls.coco"], code_dir, [
+        ("tbreak 2", "eager_calls.coco:2"),
+        ("continue", "eager_calls.coco(2)double()\n-> x * 2"),
+        ("up", "eager_calls.coco(7)"),
+        # (Python 3.12 itself loses the variables of comprehensions that aren't in a function when they're debugged)
+        # (generator expressions are functions of their own, and so are list comprehensions before Python 3.12)
+        ("break 13", "eager_calls.coco:13"),
+        ("continue", "eager_calls.coco(13)main()\n-> |> map$(1 / .)"),
+        ("continue", "eager_calls.coco(13)<genexpr>()\n-> |> map$(1 / .)"),
+        ("up", "eager_calls.coco(14)main()\n-> |> sum"),
+        ("clear 2", ""),
+        ("continue", "([4], 0.25)"),
         ("quit", ""),
     ])
 
@@ -677,7 +717,7 @@ def test_stepping_into_functions(code_dir):
         ("continue", "main.coco(16)<module>()"),
     ] + [
         ("tbreak 20", "main.coco:20"),
-        ("continue", "main.coco(20)<module>()\n-> |> sum"),
+        ("continue", "main.coco(20)<module>()\n-> |> iter |> sum"),
     ] * has_expr_line_numbers + [
         # (this skips the code of map and |>)
         ("step", "--Call--\n> " + os.path.normcase(os.path.join(code_dir, "main.coco")) + "(8)area()\n-> case def area:"),
