@@ -365,7 +365,7 @@ union_type_prefix = reserved_prefix + "_union_type_"
 # the class that makes them look at a generic union before its variants, and the alias for Never that makes them look at what the
 #  variants are tuples of before it, have these (see Compiler.recursive_union_types)
 type_first_prefix = reserved_prefix + "_type_first_"
-union_never_prefix = reserved_prefix + "_never_"
+union_never_prefix = reserved_prefix + "_never_type_"
 data_fields_prefix = reserved_prefix + "_data_fields_"
 data_items_prefix = reserved_prefix + "_data_items_"
 data_tuple_prefix = reserved_prefix + "_data_tuple_"

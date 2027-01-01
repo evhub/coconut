@@ -8625,15 +8625,15 @@ match a.b:
     recursive_union_out = parse(recursive_union, "lenient")
     for expected in (
         "if TYPE_CHECKING:\n    class _coconut_type_first_Tree(_coconut.type_first['Tree']): pass  # pyright: ignore[reportMissingTypeArgument]\nclass _coconut_union_Tree(",
-        "    class _coconut_data_tuple_Node(_coconut.typing.Tuple[_coconut.typing.Union['Tree[_coconut_typevar_A_0]', '_coconut_never_Tree'], 'Tree[_coconut_typevar_A_0]'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_A_0]):\n        pass\n"
+        "    class _coconut_data_tuple_Node(_coconut.typing.Tuple[_coconut.typing.Union['Tree[_coconut_typevar_A_0]', '_coconut_never_type_Tree'], 'Tree[_coconut_typevar_A_0]'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_A_0]):\n        pass\n"
         + "    class _coconut_data_fields_Node(_coconut_type_first_Tree, _coconut_data_tuple_Node[_coconut_typevar_A_0], _coconut.typing.Generic[_coconut_typevar_A_0]):\n",
         "    class _coconut_data_tuple_Forest(_coconut.typing.Tuple['list[Tree[_coconut_typevar_A_0]]', 'int'], ",
-        "    _coconut_never_Tree: _coconut.typing.TypeAlias = _coconut.Annotated[_coconut.typing.NoReturn, _coconut.type_first['_coconut.typing.Tuple[_coconut_data_tuple_Leaf[_coconut.typing.Any], _coconut_data_tuple_Node[_coconut.typing.Any], _coconut_data_tuple_Forest[_coconut.typing.Any]]']]  # pyright: ignore[reportMissingTypeArgument]\n"
-        + "    Tree: _coconut.typing.TypeAlias = _coconut.typing.Union[_coconut_never_Tree, Leaf[",
+        "    _coconut_never_type_Tree: _coconut.typing.TypeAlias = _coconut.Annotated[_coconut.typing.NoReturn, _coconut.type_first['_coconut.typing.Tuple[_coconut_data_tuple_Leaf[_coconut.typing.Any], _coconut_data_tuple_Node[_coconut.typing.Any], _coconut_data_tuple_Forest[_coconut.typing.Any]]']]  # pyright: ignore[reportMissingTypeArgument]\n"
+        + "    Tree: _coconut.typing.TypeAlias = _coconut.typing.Union[_coconut_never_type_Tree, Leaf[",
     ):
         assert expected in recursive_union_out, (expected, recursive_union_out)
     # (none of which is there at runtime, or if nothing refers to the union, or in a function, where type aliases can't be)
-    runtime_lines = (code) => [line for line in code.split("\n") if "_coconut_type_first_" in line or "_coconut_never_" in line or "_coconut_data_tuple_" in line]
+    runtime_lines = (code) => [line for line in code.split("\n") if "_coconut_type_first_" in line or "_coconut_never_type_" in line or "_coconut_data_tuple_" in line]
     assert all(line.startswith("    ") for line in runtime_lines(recursive_union_out))
     assert runtime_lines(parse(recursive_union.replace("Tree[A]", "Other[A]").replace("union Other[A]", "union Tree[A]"), "lenient")) == []
     assert runtime_lines(parse(recursive_union.replace("[A]", "").replace("(x: A)", "(x: int)"), "lenient")) == []
@@ -8644,7 +8644,7 @@ match a.b:
     setup(line_numbers=False, target="3.12", use_mypy_types=True)
     assert (
         "    if _coconut.MYPY:\n        type Tree[A] = Leaf[A] | Node[A] | Forest[A]  # pyright: ignore[reportRedeclaration]\n        _coconut.only_for_mypy()\n"
-        + "    else:\n        type _coconut_never_Tree = "
+        + "    else:\n        type _coconut_never_type_Tree = "
     ) in parse(recursive_union, "lenient")
     setup(line_numbers=False, target="3.8")
     # (but not if their bounds, constraints, or defaults use names that the class body defines, which only it can see)
@@ -9361,7 +9361,7 @@ def f(v):
         "        def l(self) -> 'T[X]':  #3 (line in Coconut source)",
         "        l: T[X]  #3 (line in Coconut source)",
         "class N[X](_coconut_union_T[X], _coconut_data_fields_N[X], _coconut.union_variant):  #3 (line in Coconut source)",
-        "    type T[X] = _coconut_never_T | L[X] | N[X]  #1 (line in Coconut source)",
+        "    type T[X] = _coconut_never_type_T | L[X] | N[X]  #1 (line in Coconut source)",
         "z = 1  #5 (line in Coconut source)",
     ):
         assert expected in union_line_numbers_out, (expected, union_line_numbers_out)
@@ -16775,8 +16775,8 @@ def test_typecheck_messages() -> bool:
             'Base classes of B are mutually incompatible\n  Base class "A" derives from "Tuple[int]" which is incompatible with type "Tuple[str]"',
         ),
         # (and the Never that the type of a field that's just a generic union is in a Union with)
-        ('Type "Tree | _coconut_never_Tree" is not assignable to return type "int"', 'Type "Tree" is not assignable to return type "int"'),
-        ('Type "Tree[A@Tree] | NoReturn | None" is not assignable to return type "Outer._coconut_never_Tree | Leaf[int]"', 'Type "Tree[A@Tree] | None" is not assignable to return type "Leaf[int]"'),
+        ('Type "Tree | _coconut_never_type_Tree" is not assignable to return type "int"', 'Type "Tree" is not assignable to return type "int"'),
+        ('Type "Tree[A@Tree] | NoReturn | None" is not assignable to return type "Outer._coconut_never_type_Tree | Leaf[int]"', 'Type "Tree[A@Tree] | None" is not assignable to return type "Leaf[int]"'),
         ('Type "NoReturn" is not assignable to type "int"', 'Type "NoReturn" is not assignable to type "int"'),
         (
             'Method "__lt__" overrides class "tuple" in an incompatible manner\n  Parameter 2 type mismatch: base parameter is type "tuple[int, ...]", override parameter is type "Version"',
