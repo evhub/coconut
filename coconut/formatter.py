@@ -839,10 +839,8 @@ def comes_after_defined_name(tokens, i):
             return True
         while i > 1 and tokens[i - 1].kind == DOT and tokens[i - 2].kind == NAME:
             i -= 2
-    elif tokens[i].text == ")":
-        # (an operator's name can be two words, as in 'not in')
-        while i > 0 and tokens[i].text != "(":
-            i -= 1
+    elif i >= 2 and tokens[i].text == ")" and tokens[i - 2].text == "(":
+        i -= 2
     else:
         return False
     return i > 0 and tokens[i - 1].text == "def"
