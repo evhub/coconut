@@ -1345,7 +1345,7 @@ else:
             if _coconut.any(_coconut.issubclass(base, _coconut.typing.Protocol) and not _coconut.isinstance(base, _coconut_ProtocolMeta) for base in bases):
                 raise _coconut.TypeError("Instance and class checks for protocols need the typing_extensions package below Python 3.8")
             return _coconut.all(_coconut.issubclass(subcls, base) for base in bases)
-    _coconut_Protocol = _coconut_OpProtocol = _coconut_ProtocolMeta("_coconut_OpProtocol", (_coconut_Protocol,), _coconut_py_dict())
+    _coconut_Protocol = _coconut_OpProtocol = _coconut_ProtocolMeta(_coconut_py_str("_coconut_OpProtocol"), (_coconut_Protocol,), _coconut_py_dict())
     def _coconut_runtime_checkable(cls):
         cls._coconut_op_methods = [name for name, value in cls.__dict__.items() if _coconut.isinstance(value, _coconut.types.FunctionType)]
         return cls

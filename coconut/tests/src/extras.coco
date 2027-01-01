@@ -16986,9 +16986,11 @@ def test_isinstance() -> bool:
         compiled = parse("match m.A(y) in x: pass", "lenient")
         assert "_coconut_isinstance(_coconut_match_to_0, m.A)" in compiled, compiled
         # patterns don't use an isinstance that shadows the built-in one
+        setup(line_numbers=False, target="sys")
         shadowed_vars: dict = {}
         exec(parse("type A = int\ndef f(isinstance, x):\n    match A() in x:\n        return 'matched'\n    return isinstance(x, A)", "exec"), shadowed_vars)
         assert [shadowed_vars["f"]((x, y) => "mine", x) for x in (1, "a")] == ["matched", "mine"]
+        setup(target="3.12", line_numbers=False, no_tco=True)
         # type checkers see what the type aliases of this file are for
         compiled = parse("type A = int | str\nisinstance(x, A)\nmatch A() in x: pass", "lenient")
         assert "isinstance(x, A if _coconut.at_runtime and not TYPE_CHECKING else (int, str))" in compiled, compiled
@@ -17022,7 +17024,8 @@ def test_isinstance() -> bool:
                 parse(code, "lenient")
             except CoconutStyleError as err:
                 assert "found an operator function in an '&:' outside of a type" in str(err), (code, str(err))
-                old, new = err.suggestion
+                suggestion: Any = err.suggestion
+                old, new = suggestion
                 assert code.replace(old, new, 1) == suggested, (code, err.suggestion)
             else:
                 assert False, code
