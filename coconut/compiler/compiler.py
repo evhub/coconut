@@ -560,6 +560,7 @@ from coconut.compiler.scoping import (
     case_names_start,
     case_names_end,
     names_always_used,
+    used_when_run,
     names_in_target,
     separate_case_names,
 )
@@ -13041,6 +13042,7 @@ else:
         data_loc = self.get_data_loc(original, loc, decorators)
         ln_markers, matcher.guard_ln_marker = self.get_param_ln_markers(original, data_loc, cond is not None)
         matcher.match_function_toks(matches, ln_markers=ln_markers)
+        self.check_early_uses(original, loc, matcher, in_func=True)
         unsure_checks = self.unsure_name_checks(original, loc, matcher)
         if cond is not None:
             matcher.add_guard(cond)
@@ -17462,8 +17464,11 @@ if TYPE_CHECKING:
             matched, unmatched = else_suite, stmts
         else:
             matched, unmatched = stmts, else_suite
-        if matched is not None:
-            self.check_unsure_stmt_names(original, self.stmt_pattern_loc(original, loc), matching, cond, "".join(matched))
+        pattern_loc = self.stmt_pattern_loc(original, loc)
+        if matched is None:
+            self.check_early_uses(original, pattern_loc, matching, stmt_info=((), None))
+        else:
+            self.check_unsure_stmt_names(original, pattern_loc, matching, cond, "".join(matched))
         narrowing = self.get_match_narrowing(item, [(matches, cond, matched)], unmatched)
         matching.subject_check = narrowing.matched[0]
         matching.hides_guards = narrowing.hides_guards[0]
@@ -17625,6 +17630,7 @@ if TYPE_CHECKING:
         those of a function's patterns, could have been bound before it, given its guard (or None), the code that runs if it matches,
         where the earlier cases of the same statement that can't have bound anything are, as (start, end) for each, and the
         loop_header_loc of the statement if it's a loop."""
+        self.check_early_uses(original, loc, matcher, stmt_info=(failed_case_spans, loop))
         unsure_checks = self.unsure_name_checks(original, loc, matcher)
         # (if there's a guard, it could be what checks which alternative matched)
         used_names = self.unsure_names_used(unsure_checks, body if guard is None else guard, is_expr=guard is not None)
@@ -17654,6 +17660,88 @@ if TYPE_CHECKING:
         ]
         if unbound_names:
             self.unsure_names_err_or_warn(original, unsure_checks, unbound_names, ln=outer_ln)
+
+    def check_early_uses(self, original, loc, matcher, stmt_info=None, in_func=False, in_comp=False):
+        """Warn about any code in the given matcher's pattern, which comes after loc, that uses a name that only a later part of the
+        pattern binds, if nothing gives that name a value before the match, once everything has been parsed. For the pattern of a
+        statement, whose names are variables of what the statement is in, stmt_info is (failed_case_spans, loop) as for
+        check_unsure_stmt_names. Otherwise, in_func is whether the current scope is that of the function that the pattern is for, and
+        in_comp is whether it's the pattern of a comprehension."""
+        early_uses = OrderedDict()
+        for code, name, can_move in matcher.get_early_uses():
+            if stmt_info is not None:
+                # (a function that it makes but doesn't call could still see what the match binds)
+                is_used = used_when_run(self, code, name)
+            else:
+                is_used = Renamer(self, (name,)).get_outer_names(piece for piece, _ in self.code_used_by([code]))
+            if is_used:
+                early_uses[name] = early_uses.get(name, True) and can_move
+        if not early_uses:
+            return
+        scope = self.current_parsing_context("scope")
+        expr_setnames_context = self.current_parsing_context("expr_setnames")
+        if stmt_info is not None:
+            failed_case_spans, loop = stmt_info
+            outer_loop = self.outermost_loop(scope)
+            check = partial(
+                self.is_unbound_in_stmt_pattern,
+                scope=scope,
+                failed_case_spans=failed_case_spans,
+                loop=loop if outer_loop is None else outer_loop,
+            )
+        # (the interpreter's later input could still define it)
+        elif self.may_get_defined_later(scope, expr_setnames_context):
+            return
+        else:
+            early_uses = OrderedDict((name, can_move) for name, can_move in early_uses.items() if name not in all_builtins and name not in unshadow_checked_builtins)
+            check = partial(
+                self.is_undefined_name,
+                scope=scope["parent"] if in_func else scope,
+                expr_setnames_context=expr_setnames_context["parent"] if in_comp and expr_setnames_context is not None else expr_setnames_context,
+                handled_early=in_comp,
+            )
+        pattern_span = loc, comp_target_end(original, loc) if in_comp else line_bounds(original, loc)[1]
+        self.root_scope(scope)["callbacks"].append(partial(self.warn_early_uses, original, loc, early_uses, check, pattern_span, scope, self.outer_ln))
+
+    def is_unbound_in_stmt_pattern(self, original, loc, name, scope, failed_case_spans, loop, not_in):
+        """Determine whether the given name can't have a value yet when the pattern of the statement after loc in the given scope, which
+        binds it, gets matched. See check_unsure_stmt_names for failed_case_spans and loop; not_in is the span of the pattern."""
+        return not (
+            self.might_be_bound_before(name, scope, loc, failed_case_spans, loop, not_in)
+            or self.declares_nonlocal(outer_text(original, loc)[0], name)
+            or in_try_for_name_error(*outer_text(original, loc))
+        )
+
+    def warn_early_uses(self, original, loc, early_uses, check, pattern_span, scope, outer_ln):
+        """Run a deferred check from check_early_uses, where early_uses is {name: whether what binds it could go before what uses it}, and
+        check determines whether a name doesn't have a value before the match."""
+        for name, can_move in early_uses.items():
+            if (
+                name in self.passthrough_names
+                or name in self.namedexpr_targets
+                # (what's right before the pattern isn't in it, but is in everything that the pattern is in)
+                or not check(original, max(loc - 1, 0), name, not_in=pattern_span)
+            ):
+                continue
+            # what a statement in a function binds is a variable of the function, whatever it is outside of it
+            hides_outer = False
+            outer_scope = scope["parent"] if check.func == self.is_unbound_in_stmt_pattern and not scope.get("is_class") else None
+            while outer_scope is not None:
+                hides_outer = hides_outer or name in all_builtins or name in (outer_scope["all_vars"] or ())
+                outer_scope = outer_scope["parent"]
+            use_match = re.compile(r"(?<![\w.])" + re.escape(name) + r"(?!\w|\s*=(?!=))", re.U).search(original, loc)
+            self.strict_err_or_warn(
+                "'{name}' is used before the part of the pattern that binds it, which is an error, since {reason} ({hint} after the pattern, as in a guard)".format(
+                    name=name,
+                    reason="that makes it a variable of this function rather than the one outside of it" if hides_outer else "it doesn't have a value yet",
+                    hint=("put the part that binds '{name}' first, or only use it" if can_move else "only use '{name}'").format(name=name),
+                ),
+                original,
+                loc if use_match is None else use_match.start(),
+                ln=outer_ln,
+                noqa_able=True,
+                endpoint=None if use_match is None else use_match.end(),
+            )
 
     def might_be_bound_before(self, name, scope, loc, failed_case_spans, loop, own_span):
         """Determine whether the given name might already have a value when what's at loc in the given scope runs, erring on the side
@@ -17719,6 +17807,7 @@ if TYPE_CHECKING:
         matcher = self.get_matcher(original, loc, check_var)
         ln_markers, matcher.guard_ln_marker = self.get_param_ln_markers(original, loc, cond is not None) if mark_ln else ([], None)
         matcher.match_function_toks(matches, first_arg=first_arg, ln_markers=ln_markers)
+        self.check_early_uses(original, loc, matcher, in_func=True)
         unsure_checks = self.unsure_name_checks(original, loc, matcher)
         if cond is not None:
             matcher.add_guard(cond)
@@ -18053,6 +18142,7 @@ if TYPE_CHECKING:
                 matcher.left_out_var = left_out_var
                 matcher.hidden_from_all_type_checkers = is_typed
                 matcher.match_function_toks(case_toks[2], include_setup=False)
+                self.check_early_uses(original, int(case_toks[1]), matcher, in_func=True)
                 unsure_checks = self.unsure_name_checks(original, int(case_toks[1]), matcher)
                 has_guard = len(case_toks) == 5
                 if has_guard:
@@ -19766,6 +19856,7 @@ if TYPE_CHECKING:
         matcher.outer_params = []
         matcher.left_out_var = self.get_temp_var("match_left_out", loc_in_context)
         matcher.match(matches, item_var)
+        self.check_early_uses(original, self.stmt_pattern_loc(original, loc), matcher, in_comp=True)
 
         # type checkers only infer what an unannotated function returns from the argument it's called with when
         #  the function is simple enough, which the matching code often isn't, so if Python's match statement
@@ -20102,6 +20193,7 @@ def {builder_name}({params}):
         matcher.shown_endpoint = int(pattern_end)
         matcher.could_match_text = False
         matcher.match(pattern, match_to_var)
+        self.check_early_uses(original, int(pattern_start), matcher)
         self.check_inner_pattern_names(matcher, original, pattern_start, pattern, pattern_end, inner_names, inner_kind)
         match_code = matcher.build()
         disallow_yield_and_await(self.with_f_str_exprs(match_code), loc, "a 'matches' pattern", "patterns in expressions are matched in a function of their own")
@@ -26325,8 +26417,9 @@ else:
         with self.add_to_parsing_context({"typedef": {"is_type_expr": True, "start": start}}):
             yield
 
-    def is_undefined_name(self, original, loc, name, scope, expr_setnames_context, handled_early=False):
-        """Determine whether name, at loc, is undefined in the scope chain, once everything that could define it has been parsed."""
+    def is_undefined_name(self, original, loc, name, scope, expr_setnames_context, handled_early=False, not_in=None):
+        """Determine whether name, at loc, is undefined in the scope chain, once everything that could define it has been parsed. If given,
+        not_in is the (start, end) of a pattern after loc that it doesn't matter if the name is bound in."""
         # names might have been defined by modifying globals(), or by a star import after them
         if self.globals_modified or self.star_import:
             return False
@@ -26367,6 +26460,7 @@ else:
             same_line_locs = [
                 assign_loc for assign_loc in self.name_info[name]["expr_assigned"]
                 if assign_loc != outer_loc and "\n" not in outer_original[min(outer_loc, assign_loc):max(outer_loc, assign_loc)]
+                and not (not_in is not None and not_in[0] <= assign_loc < not_in[1])
             ]
             # (which might only be bound in a parse that failed, so later parses of this code with incremental parsing have to
             #  do that parse again to get the same answer)

@@ -11305,6 +11305,106 @@ def f[T](x):
     assert_raises(=> parse_or_pattern("x = ((def (A() or B() as x) => x), 1 1)"), CoconutSyntaxError, not_Exc=CoconutStyleError)
     setup(line_numbers=False)
 
+    # names that code in a pattern uses before the part of the pattern that binds them
+    def early_use_warnings(code) =
+        with collect_warnings() as collected:
+            compiled = parse_or_pattern("k = xs = (1, 2)\n" + code)
+        (compiled, [warn.bare_message for warn in collected if "before the part of the pattern" in warn.bare_message])
+    early_use_warning = (
+        "'n' is used before the part of the pattern that binds it, which is an error, since {} ({}only use {} after the pattern, as in a guard) (add '# NOQA' to suppress)"
+    ).format
+    first_early_warning = early_use_warning("it doesn't have a value yet", "put the part that binds 'n' first, or ", "it")
+    hiding_early_warning = early_use_warning("that makes it a variable of this function rather than the one outside of it", "put the part that binds 'n' first, or ", "it")
+    for early_target in ("2.7", "3.8", "sys", "3.15"):
+        setup(line_numbers=False, target=early_target)
+        for early_code, early_warning in (
+            ("match def f(==n, n) = 1\nf(1, 2)", first_early_warning),
+            ("match def f([*_, ==n, *_], n) = 1\nf([1], 2)", first_early_warning),
+            ("match def f(x=n, *, n) = 1\nf(n=1)", first_early_warning),
+            ("class A:\n    match def f(self, ==n, n) = 1\nA().f(1, 2)", first_early_warning),
+            ("case def f:\n    case(n, ==n) = 1\n    case(==n, n) = 2\nf(1, 2)", first_early_warning),
+            ("f = (def (==n, n) => n)\nf(1, 2)", first_early_warning),
+            ("match data D(==n, n)\nD(1, 2)", first_early_warning),
+            ("[1 for (==n, n) in [xs]]", first_early_warning),
+            ("match xs:\n    case (==n, n):\n        pass\nn = 1", first_early_warning),
+            ("match xs:\n    case ((. + n) -> y, n):\n        pass", first_early_warning),
+            ("match xs:\n    case ((x => x + n) -> y, n):\n        pass", first_early_warning),
+            ("match xs:\n    case (_ `isinstance` n, n):\n        pass", first_early_warning),
+            ("match xs:\n    case (==n.y, n):\n        pass", first_early_warning),
+            ("match xs:\n    case (in n, n):\n        pass", first_early_warning),
+            ("match {1: 2}:\n    case {==n: 1, 1: n}:\n        pass", first_early_warning),
+            ("match xs:\n    case (1, 3, n):\n        pass\n    case (==n, n):\n        pass", first_early_warning),
+            ("for x in [xs]:\n    (==n, n) = x", first_early_warning),
+            ("match for (==n, n) in [xs]:\n    pass", first_early_warning),
+            # (where what binds it can't go first)
+            ("match k:\n    case ((. + (n,)) -> n):\n        pass", early_use_warning("it doesn't have a value yet", "", "'n'")),
+            ("match k:\n    case ==n as n:\n        pass", early_use_warning("it doesn't have a value yet", "", "'n'")),
+            # (where what it is outside of the function doesn't matter)
+            ("n = 1\ndef f(x):\n    (==n, n) = x\nf(xs)", hiding_early_warning),
+            ("def f(x):\n    (==id, \\id) = x\nf(xs)", hiding_early_warning.replace("'n'", "'id'")),
+            ("def f(n):\n    def g(x):\n        match x:\n            case (==n, n):\n                pass\n    return g\nf(1)(xs)", hiding_early_warning),
+        ):
+            early_compiled, early_msgs = early_use_warnings(early_code)
+            assert early_msgs == [early_warning], (early_code, early_target, early_msgs)
+            if early_target == "sys":
+                assert_raises(=> exec(early_compiled, {}), NameError)
+        for early_code in ("xs matches (==_n, _n)", "xs |> (. matches (==_n, _n))", "xs matches not (==_n, _n)"):
+            early_compiled, early_msgs = early_use_warnings(early_code)
+            assert early_msgs == [first_early_warning.replace("'n'", "'_n'")], (early_code, early_target, early_msgs)
+            if early_target == "sys":
+                assert_raises(=> exec(early_compiled, {}), NameError)
+        for early_code in (
+            "match xs:\n    case (n, ==n):\n        pass",
+            "match xs:\n    case {1: n, ==n: 1}:\n        pass",
+            "match xs:\n    case (n `isinstance` n):\n        pass",
+            # (where it's what it was before the match)
+            "n = 1\nmatch xs:\n    case (==n, n):\n        pass",
+            "n = 1\nmatch def f(==n, n) = 1",
+            "match def f(==n, n) = 1\nn = 1",
+            "import os as n\ncase def f:\n    case(==n, n) = 1",
+            "match def f(==id, \\id) = 1",
+            "def f(n) = [1 for (==n, n) in xs]",
+            "def f(n):\n    match data D(==n, n)\n    return D",
+            "def f(_n) = xs matches (==_n, _n)",
+            "[1 for n in xs for (==n, n) in xs]",
+            "[[1 for (==n, n) in xs] for n in xs]",
+            "def f(n):\n    match xs:\n        case (==n, n):\n            pass",
+            "def f():\n    global n\n    match xs:\n        case (==n, n):\n            pass",
+            "def f(x):\n    if x:\n        n = 1\n    (==n, n) = xs",
+            "for x in xs:\n    match x:\n        case (1, n):\n            pass\n        case (==n, n):\n            pass",
+            "for x in xs:\n    match x:\n        case (1, ==n, n):\n            pass\n    n = 1",
+            "class A:\n    n = 1\n    match xs:\n        case (==n, n):\n            pass",
+            "n = 1\nclass A:\n    match xs:\n        case (==n, n):\n            pass",
+            "globals()['n'] = 1\nmatch xs:\n    case (==n, n):\n        pass",
+            "try:\n    match xs:\n        case (==n, n):\n            pass\nexcept NameError:\n    pass",
+            "\\\\n = 1\nmatch xs:\n    case (==n, n):\n        pass",
+            # (where another alternative might have bound it)
+            "match def f((n, 1) or 2, ==n) = 1",
+            # (where it isn't the name that the pattern binds)
+            "match def f(k(), k) = 1",
+            "match xs:\n    case (k(n=1) -> y, n):\n        pass",
+            "match xs:\n    case ('n' + y, k.n, n):\n        pass",
+            "match xs:\n    case ((n => n + 1) -> y, n):\n        pass",
+            "match xs:\n    case ((ys => [n for n in ys]) -> y, n):\n        pass",
+            # (where it might only be used once the pattern has bound it)
+            "match xs:\n    case ((x => (=> n)) -> g, n):\n        pass",
+            "match xs:\n    case (k$((=> n)) -> g, n):\n        pass",
+        ):
+            early_msgs = early_use_warnings(early_code)[1]
+            assert early_msgs == [], (early_code, early_target, early_msgs)
+    setup(line_numbers=False, target="3.8")
+    early_msgs = early_use_warnings("def f():\n    n = 1\n    def g():\n        nonlocal n\n        (==n, n) = xs")[1]
+    assert early_msgs == [], early_msgs
+    setup(line_numbers=False, target="sys", strict=True)
+    try:
+        parse_or_pattern("match def f(1, x, ==n, n) = 1")
+    except CoconutStyleError as err:
+        assert "'n' is used before the part of the pattern that binds it" in str(err), str(err)
+        assert str(err).endswith("\n  match def f(1, x, ==n, n) = 1\n                      ^~"), str(err)
+    else:
+        assert False
+    setup(line_numbers=False)
+
     # lazy lists only capture the variables of the comprehensions that they're in, and otherwise compile to what they always do
     for lazy_list in (
         "(| |)",

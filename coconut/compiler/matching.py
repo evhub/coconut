@@ -1331,6 +1331,64 @@ class Matcher(object):
                 used_names |= Renamer(self.comp, names).get_outer_names(code)
         return [name for name in all_names if name in used_names]
 
+    def find_early_uses(self, match, bound_names, later_names, early_uses):
+        """Add what get_early_uses gets for the given match (or function argument) to early_uses, where bound_names is the set of the names
+        that what comes before the match binds (in any alternative), to which this adds those that it binds, and later_names is a dict
+        from the names that anything in the whole pattern binds to whether what binds them could go before the match."""
+        if isinstance(match, str) or match is None:
+            return
+
+        def add_uses(code_pieces, own_names=()):
+            """Add the early uses in the given code, which runs right before something that binds own_names."""
+            for code in code_pieces:
+                for name in self.comp.names_used_by([code]):
+                    if name in later_names and name not in bound_names:
+                        early_uses.append((code, name, later_names[name] and name not in own_names))
+
+        default = ()
+        if isinstance(match, tuple):
+            match, default = match
+        add_uses(default or ())
+        if "dict" in match:
+            for pair in match[0]:
+                add_uses(self.get_used_code("dict", [[pair]])[0], get_all_match_names(pair[1]))
+                self.find_early_uses(pair[1], bound_names, later_names, early_uses)
+            bound_names.update(name for name in match[1:] if name is not None)
+            return
+        if "not" in match:
+            # (what's in a not pattern can't bind anything outside of it)
+            bound_names = set(bound_names)
+            later_names = dict(dict((name, True) for name in get_all_match_names(match[1])), **later_names)
+        as_names = match[1:] if "as" in match else ()
+        later_names = dict(later_names, **dict((name, False) for name in as_names))
+        code_pieces = [code for flag in self.matchers if flag in match for code in self.get_used_code(flag, match)[0]]
+        # (an infix check that uses names from its own pattern comes after it)
+        comes_after = "infix" in match and self.infix_uses_own_names(match)
+        if not comes_after:
+            add_uses(code_pieces, get_all_match_names(match))
+        if "var" in match:
+            bound_names.add(match[0])
+        for toks in match:
+            self.find_early_uses(toks, bound_names, later_names, early_uses)
+        bound_names.update(as_names)
+        if comes_after:
+            add_uses(code_pieces)
+
+    def get_early_uses(self):
+        """Get [(the code, the name that it uses, whether what binds the name could go before the code instead)] for each use in the
+        whole pattern (or in the default of an argument) of a name that only something after it in the pattern binds, so that the name
+        is what it was before the match there."""
+        early_uses = []
+        bound_names = set()
+        later_names = dict((name, True) for name in self.get_whole_pattern_names())
+        for match in self.whole_pattern:
+            self.find_early_uses(match, bound_names, later_names, early_uses)
+        # (what a search or an or pattern has to find can come after what's after it in the pattern)
+        return [
+            (code, name, can_move) for code, name, can_move in early_uses
+            if not any(name in names and code in used_code for used_code, names in self.all_used_code)
+        ]
+
     def names_to_restore(self, last=True):
         """Get the names that have to be restored if what this matcher is part of fails, which are those that it or any of its
         children might assign before then. last is whether this matcher is the last thing in it that has to match."""
