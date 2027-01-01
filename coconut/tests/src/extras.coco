@@ -16786,6 +16786,13 @@ def test_typecheck_messages() -> bool:
         ignore_note = f'Error code "arg-type" not covered by "type: ignore[{own_ignore}]" comment'
         for ignore_line, on_method in (("    def f(self: U) -> int:  #1", True), ("    @overload  #1", True), ("    y = f(1)  #1", False)):
             assert is_internal_note(ignore_note, [ignore_line], 0) is (is_own and on_method), (own_ignore, ignore_line)
+    # (a type parameter's variance is inferred, which MyPy doesn't support below 3.12, but that of a TypeVar has to be declared)
+    variance_err = 'Invariant type variable "T" used in\nprotocol where covariant one is expected  [misc]'
+    for protocol_line, is_own in (
+        ("    class P(typing.Protocol, _coconut.typing.Generic[_coconut_typevar_T_0]):  #1", True),
+        ("class P(typing.Protocol[T]):  #1", False),
+    ):
+        assert is_internal_note(variance_err, [protocol_line], 0) is is_own, protocol_line
     assert mentions_internals('"_coconut_case_def_exhaustiveness_check_0"') and mentions_internals('Import "__coconut__" could not be resolved')
     assert not mentions_internals('"is_coconut_file" is not defined') and not mentions_internals(clean_message('"_coconut_partial[int]"'))
     assert mentions_internals('"_coconut_op_U3c_U2b_U3e" is not defined') and not mentions_internals(clean_message('"_coconut_op_U3c_U2b_U3e" is not defined'))
