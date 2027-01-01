@@ -29,6 +29,12 @@ rest of it, type checkers get the statements, before the one that the calls are 
 for them that aren't there, since it has to check them before it knows what the type of ys is. So it gets shown the nested calls too
 (other than the outermost one, which doesn't get split off), for it to only look for errors in those. That's quick, since it works
 out the type of ys from the statements that don't have any nested calls in them.
+
+MyPy also checks what a method of a union is called with once for each type in the union, so for methods called on a union with a lot
+of types in lambdas in each other, as in x.bind(a => y.bind(b => z.bind(...))), that multiplies. It doesn't do that where what's
+called isn't the attribute itself, so it gets shown:
+
+    (x.bind,)[0](a => y.bind(b => z.bind(...)))
 """
 
 # -----------------------------------------------------------------------------------------------------------------------
@@ -53,6 +59,7 @@ from coconut.constants import (
     max_match_nesting,
     max_nested_call_checks,
     max_nested_call_checks_in_loop,
+    max_nested_method_calls,
 )
 from coconut.compiler.util import (
     lazy_compile_regex,
@@ -158,6 +165,8 @@ class Expr(object):
     kind is "call"; "group" for anything else in brackets; "if", "and", or "or" for what those are between; "local" for lambdas and
     comprehensions, which have variables of their own; or None for anything else."""
     func_name = None  # what it's the name of, if that's all it is (other than any parentheses)
+    method_end = None  # where what's called ends, if it's an attribute that's called with something with a lambda in it
+    own_method_depth = 0  # method_depth, but only for what it's called with, if it's one of those
     is_known = False  # whether it's a call whose type doesn't depend on what it's expected to be (other than any parentheses)
     can_split_off = False  # whether that's also the case for it as an argument of the call that it's in
 
@@ -167,6 +176,10 @@ class Expr(object):
         self.end = end
         self.children = children
         self.num_checks = num_checks * max([1] + [child.num_checks for child in children])
+        # whether there's a lambda anywhere in it, and how many method calls that are each in what the one before is called with,
+        #  which are all called with something with a lambda in it, there are in it, at most
+        self.any_lambda = has_lambda or any(child.any_lambda for child in children)
+        self.method_depth = max([0] + [child.method_depth for child in children])
         # how many nested calls there are in it, where calls in each other that can be split up only count as one
         self.num_nested = sum(child.num_nested for child in children)
         self.has_lambda = has_lambda or kind != "call" and any(child.has_lambda for child in children)
@@ -220,6 +233,14 @@ def parse_nested_calls(code, start, end):
             kind = "local"
         return Expr(kind, joined[0].start, joined[-1].end, joined)
 
+    def note_method(expr, token, items):
+        """Keep track of the given Expr being a call to an attribute with the given items, whose brackets token ends with."""
+        expr.own_method_depth = max([0] + [1 + item.method_depth for item in items if item.any_lambda])
+        if expr.own_method_depth:
+            expr.method_end = token.end() - 1
+        expr.method_depth = max(expr.method_depth, expr.own_method_depth)
+        return expr
+
     def parse_brackets(token, before):
         """Get the Expr for the brackets that start with the given token, and what they're for if that's right before them."""
         items = []
@@ -239,7 +260,7 @@ def parse_nested_calls(code, start, end):
             return expr
         if before is not None and func:
             # (a method, where what it's called with could change what type it returns)
-            expr = Expr("call", start, item_start, children)
+            expr = note_method(Expr("call", start, item_start, children), token, items)
             expr.is_known = before.can_split_off = before.kind == "call" or before.is_known
             expr.num_nested += expr.is_known and not before.is_known
             return expr
@@ -252,6 +273,8 @@ def parse_nested_calls(code, start, end):
         has_lambda = any(item.has_lambda for item in items)
         expr = Expr("call", start, item_start, children, builtin_check_counts.get(func_name, other_check_counts)[has_lambda])
         expr.func_name = func_name
+        if before is None and "." in func and not func.startswith("_coconut."):
+            note_method(expr, token, items)
         expr.is_known = func_name in builtin_check_counts or func_name is not None and join_regex.match(func_name) is not None
         if expr.is_known:
             expr.num_nested += 1
@@ -470,6 +493,21 @@ class NestedCallSplitter(object):
         return self.replace(expr, get_replacement)
 
 
+def split_off_methods(code, expr, is_nested=False):
+    """Get the given expression in code, but with what's called split off from any method calls where MyPy would otherwise check what's
+    in them too many times if they're called on a union, and from those in them, where is_nested is whether it's in one of those."""
+    # (what's before brackets that aren't after a call isn't in the expression)
+    needs_split = expr.method_end is not None and code[expr.start] != "[" and (is_nested or expr.own_method_depth > max_nested_method_calls)
+    out, start = ["("] if needs_split else [], expr.start
+    for child in expr.children:
+        if needs_split and start <= expr.method_end <= child.start:
+            out += [code[start:expr.method_end], ",)[0]"]
+            start = expr.method_end
+        out += [code[start:child.start], split_off_methods(code, child, is_nested or needs_split and child.start >= expr.method_end)]
+        start = child.end
+    return "".join(out + [code[start:expr.end]])
+
+
 def show_only_to_type_checkers(shown, original, for_mypy):
     """Get an expression that does the same thing as the original one when it runs, but that type checkers see the shown one for.
 
@@ -490,11 +528,18 @@ def split_nested_calls(line, loop, for_mypy, get_name, pyright_ignore, comments)
     if line.count("(") < 2 and update_func not in line or unsplittable_regex.search(line) is not None:
         return None
     if loop is None or no_stages_before_regex.match(line) is not None or not loop.is_from_itself(line):
-        if not for_mypy or two_builtins_regex.search(line) is None:
+        if not for_mypy:
             return None
-        expr = parse_nested_calls(line, 0, len(line))
-        splitter = NestedCallSplitter(line, max_nested_call_checks, for_mypy, get_name)
-        shown = line[:expr.start] + splitter.split_in_expr(expr, only_shown=False) + line[expr.end:]
+        shown = line
+        if two_builtins_regex.search(line) is not None:
+            expr = parse_nested_calls(line, 0, len(line))
+            splitter = NestedCallSplitter(line, max_nested_call_checks, for_mypy, get_name)
+            shown = line[:expr.start] + splitter.split_in_expr(expr, only_shown=False) + line[expr.end:]
+        if line.count("lambda") > max_nested_method_calls and no_stages_before_regex.match(line) is None and header_regex.match(line) is None:
+            expr = parse_nested_calls(shown, 0, len(shown))
+            methods_shown = shown[:expr.start] + split_off_methods(shown, expr) + shown[expr.end:]
+            if methods_shown != shown:
+                return ["if TYPE_CHECKING:", openindent, methods_shown + comments, closeindent, "else:", openindent, line + comments, closeindent]
         return None if shown == line else [shown + comments]
 
     is_header = header_regex.match(line) is not None

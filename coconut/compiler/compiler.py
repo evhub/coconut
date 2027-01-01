@@ -194,6 +194,8 @@ from coconut.constants import (
     max_call_arg_lookbehind,
     max_match_nesting,
     max_narrowing_tries_in_loop,
+    min_mypy_nominal_variants,
+    min_mypy_nominal_generic_variants,
     op_func_protocols,
 )
 from coconut.compiler_settings import CompilerSettings
@@ -1450,8 +1452,9 @@ class Compiler(Grammar, CompilerSettings):
         self.data_type_field_types = TypeTable(self, "field_types")
         self.union_variant_names = TypeTable(self, "variants")
         self.generic_unions = TypeTable(self, "generic_variants")
-        # (the last source that they were looked for in, the names of all of those in it), for get_generic_union_names
-        self.generic_union_names = (None, frozenset())
+        # (the last source that they were looked for in, the names of all the unions in it, those of the generic ones), for
+        #  get_union_names
+        self.source_union_names = (None, frozenset(), frozenset())
         self.type_alias_types = TypeTable(self, "alias_type")
         # {the name of a type alias without type parameters, including those that type expressions compile to: the compiled code for
         #  its type}, for isinstance_calls_proc
@@ -13043,9 +13046,10 @@ else:
         own_base_def, namedtuple_call = self.make_match_data_own_base(original, loc, decorators, name, fields, field_types, namedtuple_call, body_code)
         return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, self.hide_replaced_new(new_def, body_code, "") + replace_def, stmts, fields, fields_def=defaults_def + own_base_def, field_types=field_types)
 
-    def make_match_data_own_base(self, original, loc, decorators, name, fields, field_types, namedtuple_call, body_code, shared_code="", paramdefs=(), generic_args=(), name_prefix=None):
+    def make_match_data_own_base(self, original, loc, decorators, name, fields, field_types, namedtuple_call, body_code, shared_code="", paramdefs=(), generic_args=(), name_prefix=None, many_variants=False):
         """Define the class that the pattern-matching data type at loc gets its fields from, whose class by default is
-        namedtuple_call, if it has any of tuple's methods of its own (see make_datadef, which the other arguments are as in).
+        namedtuple_call, if it has any of tuple's methods of its own, or if it's in a union with many_variants (see make_datadef,
+        which the other arguments are as in).
 
         Returns (definition, base class)."""
         types = {i: field_type for i, field_type in enumerate(field_types) if field_type is not None}
@@ -13053,7 +13057,7 @@ else:
         if name_prefix is None:
             name_prefix = self.current_parsing_context("class")["name_prefix"]
         item_type = self.data_item_type(name_prefix, decorators, body_code, shared_code, types, None, len(fields))
-        mypy_item_type = self.data_mypy_item_type(item_type, types, None, len(fields))
+        mypy_item_type = self.data_mypy_item_type(original, item_type, types, None, len(fields), many_variants)
         self.is_field_tuple[name] = mypy_item_type is None
         if mypy_item_type is not None:
             data_ln = lineno(self.get_data_loc(original, loc, decorators), original)
@@ -13300,7 +13304,12 @@ if not TYPE_CHECKING:
         self.note_data_fields(name, args)
         if self.use_mypy_types and not self.parsing_context["func"]:
             self.maybe_mypy_pattern_data_types.add(name)
-        self.is_field_tuple[name] = self.will_be_field_tuple(original, loc)
+        typedefs = [arg[1] for arg in args if "type" in arg or "type default" in arg or "type star" in arg]
+        # (how many variants its union has, which decides the same thing for MyPy, isn't known yet; see data_mypy_item_type)
+        self.is_field_tuple[name] = (
+            self.will_be_field_tuple(original, loc)
+            and not (self.use_mypy_types and self.can_refer_to_types(typedefs, self.get_union_names(original)[0]))
+        )
         return (decorators, name, paramdefs, args, inherit, stmts)
 
     def forget_type(self, name):
@@ -13553,6 +13562,8 @@ if not TYPE_CHECKING:
                 self.recursive_union_types(original, info, name_prefix, params["any_subscript"])
                 if param_args and not self.parsing_context["func"] and (self.native_type_params or not self.use_mypy_types) else None
             )
+            # (see data_mypy_item_type)
+            params["many_variants"] = len(variant_names) >= (min_mypy_nominal_generic_variants if param_args else min_mypy_nominal_variants)
             outer_shared_code = ""
         else:
             params = outer["params"]
@@ -13746,7 +13757,7 @@ if not TYPE_CHECKING:
                 first_bases, last_bases = add_from_bases(variant_bases, variant_loc, variant_decorators, variant_name)
                 variant_inherit = ", ".join(first_bases + last_bases)
                 variant_paramdefs = params["paramdefs"] if self.native_type_params else ()
-                variant_of = (base, shared_code, info["kind"] + " variant", union_class["variant_classes"][variant_name], undefined_names, params["recursive"])
+                variant_of = (base, shared_code, info["kind"] + " variant", union_class["variant_classes"][variant_name], undefined_names, params["recursive"], params["many_variants"])
                 if variant_kind == "data":
                     variant_def = self.make_datadef(original, variant_loc, [
                         variant_decorators,
@@ -13900,7 +13911,7 @@ if not TYPE_CHECKING:
                 add_newline=True,
             )
         own_base_def, namedtuple_call = self.make_match_data_own_base(
-            original, loc, decorators, name, fields, field_types, namedtuple_call, body_code, shared_code, paramdefs, generic_args, variant_of[3]["name_prefix"],
+            original, loc, decorators, name, fields, field_types, namedtuple_call, body_code, shared_code, paramdefs, generic_args, variant_of[3]["name_prefix"], variant_of[6],
         )
         return self.assemble_data(original, loc, decorators, name, namedtuple_call, inherit, extra_stmts, stmts, fields, paramdefs, fields_def=defaults_def + own_base_def, variant_of=variant_of, field_types=field_types)
 
@@ -13917,12 +13928,13 @@ if not TYPE_CHECKING:
                 out.append(variant[1])
         return out
 
-    def get_generic_union_names(self, original):
-        """Get the names of all the generic unions in original, including those that haven't been handled yet, which are judged from
-        the source."""
-        if self.generic_union_names[0] is not original:
-            self.generic_union_names = (original, frozenset(self.generic_union_def_regex.findall(original)))
-        return self.generic_union_names[1]
+    def get_union_names(self, original):
+        """Get (the names of all the unions in original, those of the generic ones), including those that haven't been handled yet,
+        which are judged from the source."""
+        if self.source_union_names[0] is not original:
+            unions = self.union_name_def_regex.findall(original)
+            self.source_union_names = (original, frozenset(name for name, _ in unions), frozenset(name for name, bracket in unions if bracket))
+        return self.source_union_names[1:]
 
     def recursive_union_types(self, original, info, name_prefix, any_subscript):
         """Get what type checkers need to make sense of the generic union (that isn't in another one) that info describes, if the
@@ -13948,7 +13960,7 @@ if not TYPE_CHECKING:
         leaf_names = self.union_leaf_variant_names(info)
         own_unions = [info["name"]] + [union_name for union_name in self.union_leaf_variant_names(info, include_unions=True) if union_name not in leaf_names]
         # (the unions in it don't say that they're generic)
-        union_names = self.get_generic_union_names(original).union(own_unions)
+        union_names = self.get_union_names(original)[1].union(own_unions)
         # (Pyright says that a class that it's still looking at depends on itself if it gets to it as an attribute, so names are only
         #  qualified by the class that the union is in where they have to be, which is in type statements (see make_union))
         alias_prefix = name_prefix if self.native_type_params else ""
@@ -13960,8 +13972,7 @@ if not TYPE_CHECKING:
             typedefs = [arg[1] for arg in variant_args if "type" in arg or "type default" in arg or "type star" in arg]
             if typedefs:
                 tuple_classes.append(alias_prefix + data_tuple_prefix + variant_name + any_subscript)
-            # (a string in a type is behind a marker here)
-            if any(strwrapper in typedef or any(has_name(union_name, typedef) for union_name in union_names) for typedef in typedefs):
+            if self.can_refer_to_types(typedefs, union_names):
                 recursive_variants.append(variant_name)
         if not recursive_variants:
             return None
@@ -13980,6 +13991,11 @@ if not TYPE_CHECKING:
             "never_types": never_types,
             "never_type": never_types[own_unions[-1]][0],
         }
+
+    def can_refer_to_types(self, typedefs, type_names):
+        """Whether any of the given types can refer to any of those with the given names."""
+        # (a string in a type is behind a marker here)
+        return any(strwrapper in typedef or any(has_name(type_name, typedef) for type_name in type_names) for typedef in typedefs)
 
     def is_just_one_of_types(self, typedefs, type_names):
         """Whether the given types are all the same one, which is just one of those with the given names, with or without type
@@ -14174,7 +14190,8 @@ if not TYPE_CHECKING:
 
         variant_of is, for a union variant (which is made in the handler for its union), (the base class of the variants, the
         code of the union's with: block, what kind of variant it is for messages, its class parsing context, the names of the
-        variants of the outermost union that don't exist yet, the recursive_union_types of the outermost union)."""
+        variants of the outermost union that don't exist yet, the recursive_union_types of the outermost union, whether the
+        outermost union has enough variants for data_mypy_item_type)."""
         if len(tokens) == 5:
             decorators, name, paramdefs, original_args, stmts = tokens
             inherit = None
@@ -14438,7 +14455,7 @@ if not TYPE_CHECKING:
         data_own_bases = self.data_own_bases(body_code, shared_code)
         # (and what a data type that defines some of its sequence methods is a tuple of to type checkers)
         item_type = self.data_item_type(name_prefix, decorators, body_code, shared_code, types, starred_typedefs[0], len(namedtuple_args))
-        mypy_item_type = self.data_mypy_item_type(item_type, types, starred_typedefs[0], len(namedtuple_args))
+        mypy_item_type = self.data_mypy_item_type(original, item_type, types, starred_typedefs[0], len(namedtuple_args), variant_of is not None and variant_of[6])
         self.is_field_tuple[name] = mypy_item_type is None
 
         fields_def = ""
@@ -14485,7 +14502,7 @@ if not TYPE_CHECKING:
     )
     imported_name_regex = lazy_compile_regex(r"(?:[\w.]+\s+as\s+)?(?P<name>[^\W\d]\w*)", re.U)
     union_def_regex = lazy_compile_regex(r"(?:case[ \t]+data|union)\b")
-    generic_union_def_regex = lazy_compile_regex(r"(?<![\w.\\])(?:case[ \t]+data|union)[ \t]+\\?([^\W\d]\w*)[ \t]*\[", re.U)
+    union_name_def_regex = lazy_compile_regex(r"(?<![\w.\\])(?:case[ \t]+data|union)[ \t]+\\?([^\W\d]\w*)[ \t]*(\[?)", re.U)
 
     def possible_types_in_class(self, original, cls_context):
         """Get the names of what could be a type that the body of the class with the given parsing context directly defines,
@@ -14745,6 +14762,9 @@ if not TYPE_CHECKING:
             #  which these are, and the data type has its own for all the fields with types, which are evaluated properly)
             set_name_stmt += base_name + ".__annotations__ = _coconut.dict.fromkeys(" + base_name + "._fields, _coconut.typing.Any)\n"
 
+        # whether MyPy would see it as a NamedTuple if it weren't in a union with a lot of variants
+        is_mypy_nominal = mypy_item_type is not None and item_type is None and starred_arg is None and not self.mypy_checks_constraints()
+
         def get_type_checking_def(item_type, class_name=class_name, for_mypy=False, fields_base="_coconut.data_fields"):
             header_types = [types.get(i, "_coconut.typing.Any") for i in range(len(namedtuple_args))]
             # (a sequence pattern in another module that this doesn't match makes Pyright see a tuple of any number of items that
@@ -14756,7 +14776,10 @@ if not TYPE_CHECKING:
                 if not any(has_name(arg, typedef) for arg in generic_args for typedef in item_types):
                     tuple_class_name = data_items_prefix + name
             return self.make_data_fields_class(
-                class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg, starred_typedefs, new_return_type, data_own_bases, item_type, tuple_class_name, for_mypy, fields_base,
+                class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg, starred_typedefs,
+                # (which MyPy would otherwise infer, as for a NamedTuple)
+                None if for_mypy and is_mypy_nominal else new_return_type,
+                data_own_bases, item_type, tuple_class_name, for_mypy, fields_base,
                 tuple_class=None if for_mypy or recursive_types is None else (
                     data_tuple_prefix + class_name[len(data_fields_prefix):],
                     data_tuple_prefix + base[len(data_fields_prefix):],
@@ -14764,7 +14787,11 @@ if not TYPE_CHECKING:
                     recursive_types,
                 ),
             )
-        type_checking_def = get_type_checking_def(item_type)
+        if is_generic or item_type is not None or starred_arg is not None:
+            type_checking_def = get_type_checking_def(item_type)
+        else:
+            # (only MyPy needs a class of its own for this, so the others see what they would without it)
+            type_checking_def = self.make_data_own_class(name, self.make_namedtuple_call(name, namedtuple_args, types), data_own_bases)
         if self.use_mypy_types:
             def get_mypy_def(class_name, fields_base="_coconut.data_fields"):
                 if starred_arg is None and mypy_item_type is None and self.target_info >= (3, 6):
@@ -14772,7 +14799,7 @@ if not TYPE_CHECKING:
                     #  which only help type checkers other than MyPy anyway)
                     return self.make_namedtuple_class(class_name, generic, namedtuple_args, field_types, for_mypy=True)
                 return get_type_checking_def(mypy_item_type, class_name, True, fields_base)
-            if starred_arg is not None or mypy_item_type is not None or self.parsing_context["func"] or self.get_not_typevars(paramdefs):
+            if starred_arg is not None or mypy_item_type is not None and not (is_mypy_nominal and is_generic) or self.parsing_context["func"] or self.get_not_typevars(paramdefs):
                 mypy_def = get_mypy_def(class_name)
             else:
                 mypy_def = self.make_mypy_pattern_data(name, class_name, generic, namedtuple_args, field_types, generic_args, name_prefix, get_mypy_def)
@@ -14890,6 +14917,14 @@ if not TYPE_CHECKING:
             openindent, other_def, closeindent,
         ])
 
+    def make_data_own_class(self, name, namedtuple_call, data_own_bases):
+        """Define the class that type checkers see the fields of a data type that can be a NamedTuple (made by the given call) as
+        coming from (see make_data_own_base)."""
+        return "".join([
+            "class ", data_fields_prefix, name, "(", ", ".join(list(data_own_bases) + [namedtuple_call]), "):\n",
+            openindent, "pass\n", closeindent,
+        ])
+
     def make_data_own_base(self, name, namedtuple_args, types, namedtuple_call, data_own_bases):
         """Define the base class of a data type whose fields can be a NamedTuple (made by the given call) that type checkers see
         as getting its own versions of tuple's methods from the given classes first (see data_own_bases), which at runtime is
@@ -14900,8 +14935,7 @@ if not TYPE_CHECKING:
         fields_def = "".join([
             "if TYPE_CHECKING:\n",
             openindent,
-            "class ", base_name, "(", ", ".join(data_own_bases + [namedtuple_call]), "):\n",
-            openindent, "pass\n", closeindent,
+            self.make_data_own_class(name, namedtuple_call, data_own_bases),
             closeindent,
             "else:\n",
             openindent, base_name, " = ", self.make_namedtuple_call(name, namedtuple_args, types, duplicate=True), "\n", closeindent,
@@ -15015,7 +15049,7 @@ def __hash__(self) -> _coconut.int: ...
         if item_type is None:
             tuple_base = fields_tuple
         else:
-            tuple_base, fields_base = "_coconut.typing.Tuple[" + item_wrapped + ", ...]", "_coconut.data_fields_of[" + fields_tuple + "]"
+            tuple_base, fields_base = "_coconut.typing.Tuple[" + item_wrapped + ", ...]", fields_base + "_of[" + fields_tuple + "]"
         out = []
         if tuple_class_name is not None:
             out += ["class ", tuple_class_name, "(", tuple_base, "):\n", openindent, "pass\n", closeindent]
@@ -15088,7 +15122,10 @@ def __hash__(self) -> _coconut.int: ...
         an Either[int, str], so the constructor returns the data type with Any for those type parameters instead."""
         if not generic_args:
             return None
-        field_types = " ".join(types.values())
+        field_types = " ".join(
+            self.reformat(self.rename_typevars_in_str_typedef(typedef), ignore_errors=True) if strwrapper in typedef else typedef
+            for typedef in types.values()
+        )
         # (a ParamSpec or TypeVarTuple can't be Any, so it's left for type checkers to solve as before)
         not_typevars = self.get_not_typevars(paramdefs)
         return_args = []
@@ -15291,13 +15328,26 @@ def __hash__(self) -> _coconut.int: ...
             field_types[-1] = starred_typedef
         return self.union_of_types(list(OrderedDict.fromkeys(field_types))) if field_types else "_coconut.typing.NoReturn"
 
-    def data_mypy_item_type(self, item_type, types, starred_typedef, num_fields):
-        """Get what data_item_type gives, but for what MyPy should see the data type that it gave item_type for as.
+    def data_mypy_item_type(self, original, item_type, types, starred_typedef, num_fields, many_variants=False):
+        """Get what data_item_type gives, but for what MyPy should see the data type that it gave item_type for as, where
+        many_variants is whether it's a variant of a union that has at least min_mypy_nominal_variants of them (or, if it's generic,
+        min_mypy_nominal_generic_variants).
 
         MyPy checks each method of a class whose type parameters have constraints once for each of those, and in a tuple of known
-        types (as opposed to of any number of one type), it then says that self has the wrong type in all of them."""
+        types (as opposed to of any number of one type), it then says that self has the wrong type in all of them.
+
+        MyPy also compares two tuples of known types by comparing each of those, even if they're different classes, and if those
+        are unions of other such tuples, all of those too, without remembering any of it. For a union with a lot of variants whose
+        fields' types are that union, it would never finish, so it sees those variants as tuples of any number of the type of their
+        fields, or of Any if they have different ones. That only makes a difference to what it thinks is in one that's used as a
+        tuple, as in x, y = V(x, y), not to its fields, constructor, or patterns."""
         if item_type is None and self.mypy_checks_constraints():
             return self.data_any_field_type(types, starred_typedef, num_fields)
+        if item_type is None and self.use_mypy_types and many_variants:
+            field_types = list(types.values()) + ([starred_typedef] if starred_typedef is not None else [])
+            if self.can_refer_to_types(field_types, self.get_union_names(original)[0]):
+                any_field_type = self.data_any_field_type(types, starred_typedef, num_fields)
+                return any_field_type if any_field_type in field_types else "_coconut.typing.Any"
         return item_type
 
     def mypy_checks_constraints(self):

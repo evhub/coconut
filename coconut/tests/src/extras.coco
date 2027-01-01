@@ -7621,6 +7621,18 @@ class C(B):
     assert "_coconut_stage" in parse(f"class A:\n    def f(xs) = {long_pipe} |> enumerate", "block")
     #  (nor does anything that's compiled to a comprehension need it)
     assert parse(f"ys = {long_pipe} |> list", "block") == "ys = [z for x in xs if y if y]\n"
+    #  (for method calls with lambdas in each other, which it checks once for each type in the union that each one is called on if
+    #   it's called on one, it gets shown calls to something else)
+    methods = "a.b(x => c[0].d(e).f(y => g.h(z, y)), 1)"
+    assert parse("i = " + methods, "block") == "\n".join((
+        "if TYPE_CHECKING:",
+        "    i = (a.b,)[0](lambda x: c[0].d(e).f(lambda y: g.h(z, y)), 1)",
+        "else:",
+        "    i = a.b(lambda x: c[0].d(e).f(lambda y: g.h(z, y)), 1)",
+        "",
+    ))
+    for few_methods in ("a.b(x => c.d(x))", "a.b(x => f(y => c.d(y)))", "a.b(c.d(e.f(x)))", "a.b(x => x).c(y => y).d(z => z)", "a.b$(c.d(x => x))"):
+        assert "TYPE_CHECKING" not in parse("i = " + few_methods, "block"), few_methods
     #  (in a loop, it gets the same thing as Pyright, but without what's only for Pyright)
     assert parse("while a:\n    " + loop_pipe, "block") == "while a:\n" + (
         indented(split_pipe[:1] + split_pipe[2:], 4).replace("  # pyright: ignore", "").replace("stage_1", "stage_0").replace("stage_2", "stage_1").replace("stage_3", "stage_2")
@@ -8753,6 +8765,32 @@ match a.b:
     constrained_data = parse("data P[T: (int, str)](x: T, y: str)\n", "lenient")
     assert constrained_data.count("(_coconut.typing.Tuple['_coconut.typing.Union[T, str]', ...], _coconut.data_fields_of[_coconut.typing.Tuple['T', 'str']]):") == 1 == constrained_data.count("(_coconut.typing.Tuple['T', 'str'], _coconut.data_fields):"), constrained_data
     assert "data_fields_of" not in parse("data P[T <: int](x: T, y: str)\n", "lenient")
+    # (a type parameter that's only in a string is still in the type of a field)
+    for quoted_target in ("3.11", "3.12"):
+        setup(line_numbers=False, target=quoted_target)
+        assert "P[_coconut.typing.Any]" not in parse('data P[T](x: "list[T]", y: int = 1)', "lenient")
+        assert "P[_coconut.typing.Any]" in parse('data P[T](x: "list[int]", y: int = 1)', "lenient")
+    # MyPy would never finish comparing the tuples of the fields of the variants of a large union that refer to it, so it sees those as
+    #  tuples of any number of the type of their fields, or of Any if they have different ones, while Pyright still sees the former
+    def large_union(num_variants, params) =
+        (
+            f"union U{params}:\n    data A(x: U{params}, y: U{params})\n    data B(x: int, y: U{params})\n    data C(x: int, y: str)\n"
+            + "".join(f"    data D{i}\n" for i in range(num_variants - 3))
+            |> parse$(?, "lenient")
+        )
+    for params, min_variants in (("", 10), ("[T]", 6)):
+        items_of = "_coconut.data_items_of" if params else "_coconut.data_fields_of"
+        same_items = f"(_coconut.typing.Tuple['U{params}', ...], {items_of}[_coconut.typing.Tuple['U{params}', 'U{params}']])"
+        any_items = f"(_coconut.typing.Tuple['_coconut.typing.Any', ...], {items_of}[_coconut.typing.Tuple['int', 'U{params}']])"
+        setup(line_numbers=False, target="3.12", use_mypy_types=True)
+        small, large = large_union(min_variants - 1, params), large_union(min_variants, params)
+        assert "s_of[" not in small, small
+        assert large.count(same_items) == large.count(any_items) == 1, large
+        assert large.count("s_of[") == 2, large
+        assert params or "class _coconut_data_fields_A(_coconut.NamedTuple(" in large, large
+        setup(line_numbers=False, target="3.12")
+        assert "s_of[" not in large_union(min_variants, params)
+    setup(line_numbers=False, target="3.12", use_mypy_types=True)
     # **_ in a data pattern doesn't put the rest of the fields in a dict that nothing uses
     for rest, makes_dict in (("rest", True), ("_", False)):
         assert ("_coconut.dict(" in parse("data P(x, y)\nmatch P(x=1, **" + rest + ") in P(1, 2): pass", "lenient")) is makes_dict, rest
