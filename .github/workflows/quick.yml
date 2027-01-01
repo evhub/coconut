@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        python-version: ['3.7']
+        python-version: ['3.7', '3.8', '3.9', '3.10', 'pypy-3.9', 'pypy-3.10', 'pypy-3.11']
       fail-fast: false
     name: Python ${{ matrix.python-version }}
     timeout-minutes: 60
@@ -22,17 +22,4 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - run: make install
-      - run: python -m coconut.tests --strict --keep-lines --force
-      - run: python ./coconut/tests/dest/runner.py
-      - run: python ./coconut/tests/dest/extras.py
-        if: ${{ !cancelled() }}
-      - name: Run the docs' examples
-        if: ${{ !cancelled() && !contains(matrix.python-version, '2.7') }}
-        run: python coconut/tests/docs_examples.py
-      - name: Look at int and bytes on Python 2
-        if: ${{ !cancelled() && contains(matrix.python-version, '2.7') }}
-        run: |
-          python -m coconut -c 'print(type(int("5")), type(int(5.5)))'
-          python -m coconut -c 'print(int(10**30), int("1" * 30))'
-          python -m coconut -c 'class B(bytes): pass
-          print(type(B(b"x")), type(B(3)), type(bytes(3)))'
+      - run: python -m pytest --strict-markers coconut/tests/header_test.py

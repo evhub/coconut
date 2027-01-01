@@ -11867,7 +11867,7 @@ def f[T](x):
     # 'A | B' as the value of a variable annotated as a TypeAlias
     def alias_value(code, target) =
         setup(line_numbers=False, strict=True, target=target)
-        parse("A, B, C, f = range(4)\n" + code, "lenient") |> re.search$(r"^AB(?:: [^=\n]+)? = (.+?)(?:  #.*)?$", ?, re.M) |> .group(1)
+        parse("A, B, C, f = range(4)\n" + code, "lenient") |> re.findall$(r"^AB(?:: [^=\n]+)? = (.+?)(?:  #.*)?$", ?, re.M) |> .[0]
     for code, below_310 in (
         ("from typing import TypeAlias\nAB: TypeAlias = A | B", "_coconut.typing.Union[A, B]"),
         ("import typing as T\nAB: T.TypeAlias = list[A | B] | None", "_coconut.typing.Union[list[_coconut.typing.Union[A, B]], None]"),
