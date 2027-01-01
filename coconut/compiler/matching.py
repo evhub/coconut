@@ -3631,6 +3631,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         maybe_builtin = cls_name in self_match_types and not cls_name.startswith("py_") and not known_data
         if may_be_data:
             self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
+        self.warn_unchecked_alias(cls_name)
 
         cls = self.get_code_to_run(cls_name, is_outer=True)
         isinstance_check, has_mypy_pattern = self.add_data_isinstance_check(item, cls_name, may_be_data)
@@ -3803,6 +3804,23 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 noqa_able=True,
                 endpoint=endpoint,
             )
+
+    def warn_unchecked_alias(self, cls_name):
+        """Warn about a class or data pattern for a type alias that always raises a TypeError, since it's for a type with type
+        arguments."""
+        unchecked_type = self.comp.get_unchecked_type(cls_name)
+        if unchecked_type is None or self.comp.might_redefine_type(self.original, self.loc, cls_name):
+            return
+        type_text, checked_cls = unchecked_type
+        pattern_match = re.compile(r"(?<![\w.])" + re.escape(cls_name) + r"(?=[ \t]*\()").search(self.original, self.loc)
+        self.comp.strict_err_or_warn(
+            "pattern for the type alias " + repr(cls_name) + " always raises a TypeError, since type arguments can't be checked"
+            " (use " + repr(checked_cls) + " rather than " + repr(type_text) + " in the type alias)",
+            self.original,
+            self.loc if pattern_match is None else pattern_match.start(),
+            noqa_able=True,
+            endpoint=None if pattern_match is None else pattern_match.end(),
+        )
 
     def warn_only_matches_defaults(self, cls_name, required_fields, pos_matches, name_matches):
         """Warn about a data pattern that looks like it only checks the type, or that an Expected has a result, but only matches

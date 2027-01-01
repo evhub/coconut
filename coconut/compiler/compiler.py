@@ -613,6 +613,10 @@ from coconut.compiler.case_checks import (
     EarlierCases,
     case_checks_code,
     checks_other_names,
+    split_union_type,
+    type_module_regex,
+    typing_builtins,
+    builtin_generic_types,
     own_flow_regex,
     own_scope_regex,
     may_check_for_all,
@@ -11737,6 +11741,24 @@ if TYPE_CHECKING:
             return True
         original, loc = outer_text(original, loc)
         return self.last_binding_line(original, name) >= original.rfind("\n", 0, loc) + 1 or self.might_be_param(original, name)
+
+    def get_unchecked_type(self, name):
+        """Get (the text of a type with type arguments, the class to use instead) if the given name is that of a type alias whose
+        value starts with such a type, which isinstance always raises a TypeError for, or else None."""
+        if name not in self.type_alias_types:
+            return None
+        type_text = split_union_type(self.type_alias_types[name])[0].strip()
+        cls, bracket, _ = type_text.partition("[")
+        cls = cls.strip()
+        # (what Coconut's own syntax for types, as in 'int[]' and 'int -> int', makes)
+        if bracket and cls in ("_coconut.typing.Sequence", "_coconut.typing.Callable"):
+            cls = "collections.abc." + cls.rpartition(".")[-1]
+        else:
+            cls = type_module_regex.sub("", cls)
+            cls = typing_builtins.get(cls, cls)
+            if not bracket or cls not in builtin_generic_types or self.is_shadowed_builtin(cls):
+                return None
+        return type_text.replace("_coconut.", ""), cls
 
     def cached_for_source(self, original, key, get_result):
         """Get the result of the given function, which has to only depend on the given (pre-processed) source and key, and remember it

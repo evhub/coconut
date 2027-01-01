@@ -4223,6 +4223,10 @@ def test_data_pattern_fields() -> bool:
         ("data Pair(a, b)\nmatch input():\n    case Pair(1): pass\n    case Pair(1, 2): pass\n    case class Pair(): pass", ["leaves out the required field 'b'", "(line 3)", "\n       ^~~~~~~/"]),
         ("data Pair(a, b)\nmatch input():\n    case class Pair(1): pass\n    case Pair(1): pass", ["leaves out the required field 'b'", "(line 4)"]),
         ("data Pair(a, b)\nmatch input():\n    case Pair([1, 2]): pass\n    case Pair(1, 2): pass\n    case Pair(): pass", ["leaves out the required field 'b'", "(line 3)"]),
+        # (and for type aliases for what isinstance can't check for)
+        ("type Ints = list[int]\nmatch [Ints() as x] in input(): pass", ["pattern for the type alias 'Ints' always raises a TypeError, since type arguments can't be checked (use 'list' rather than 'list[int]' in the type alias)", "(line 2)", "\n         ^~~~/"]),
+        ("type Ints = (dict[str, int] | None)\nmatch class Ints() in input(): pass", "use 'dict' rather than 'dict[str, int]'"),
+        ("type Ints = int[]\nprint(input() matches Ints())", "use 'collections.abc.Sequence' rather than 'typing.Sequence[int]'"),
     ):
         assert_raises(=> parse(bad_code), CoconutStyleError, err_has=expected)
         noqa_code = "\n".join(line + "  # NOQA" for line in bad_code.split("\n"))
@@ -4256,6 +4260,11 @@ def test_data_pattern_fields() -> bool:
         "@ident\ndata Atom(value)\nmatch Atom(1, 2) in input(): pass",
         "if input():\n    data Atom(value)\nelse:\n    data Atom(a, b)\nmatch Atom(1, 2) in input(): pass",
         "from q import Atom\nmatch Atom(1, 2) in input(): pass",
+        # (type aliases that isinstance can check for, at least for some values, or that might be something else)
+        "type IntOrInts = int | list[int]\nmatch IntOrInts() in input(): pass",
+        "type Opt[T] = T | None\nmatch Opt() in input(): pass",
+        "type Ints = list\nmatch Ints() in input(): pass",
+        "type Ints = list[int]\ndef f(x, Ints) = x matches Ints()",
         # (what an Expected has that isn't a field, and what might not be Coconut's)
         "match Expected(join=_, **_) in input(): pass",
         "match Expected(1, count=_) in input(): pass",

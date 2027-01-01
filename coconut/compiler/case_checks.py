@@ -226,6 +226,8 @@ typing_builtins = {
     "Set": "set",
     "Tuple": "tuple",
 }
+# built-in classes that can have type arguments, which isinstance never takes
+builtin_generic_types = ("dict", "frozenset", "list", "set", "tuple", "type")
 
 # several classes in parentheses
 class_tuple_regex = lazy_regex(r"\(((?:[^\W\d][\w.]*,\s*)+(?:[^\W\d][\w.]*)?)\)\Z", re.U)
