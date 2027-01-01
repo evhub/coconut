@@ -527,8 +527,9 @@ case_fall_through_hint = " (when no case of the match on line {ln} matches, the 
 method_def_regex = re.compile(r"\s*(?:@|(?:async\s+)?def\s)")
 
 # matches MyPy's error for a variable that it can't work out all of the type of, for one of the variables that a nested call gets
-#  split up into only for type checkers (see coconut/compiler/nested_calls.py), which it doesn't say about the call itself
-stage_annotation_regex = re.compile(r'Need\s+type\s+annotation\s+for\s+"_coconut_stage_\d+"')
+#  split up into only for type checkers (see coconut/compiler/nested_calls.py) or that a statement lambda is assigned to, which it
+#  doesn't say about the call or a lambda itself
+internal_annotation_regex = re.compile(r'Need\s+type\s+annotation\s+for\s+"_coconut_(?:stage|lambda)_\d+"')
 
 # matches MyPy's error about the variance of a protocol's type variable, and a compiled class that uses a type variable that Coconut
 #  made for a type parameter, whose variance is inferred, other than by MyPy, which doesn't support TypeVar(..., infer_variance=True)
@@ -706,7 +707,7 @@ def is_internal_note(message, compiled_lines, line_ind):
     annotation is in (since it doesn't check functions with no annotations), but for one of Coconut's own variables, its note
     about one of Coconut's own type: ignore comments, or its error about one of Coconut's own variables needing an annotation or
     being declared with the wrong variance."""
-    if stage_annotation_regex.search(message):
+    if internal_annotation_regex.search(message):
         return True
     if internal_ignore_note_regex.search(message):
         line_regex = method_def_regex

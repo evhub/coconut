@@ -16808,6 +16808,7 @@ def test_typecheck_messages() -> bool:
     assert not is_internal_note("Incompatible types in assignment", compiled_lines, 0)
     # (nor are there any variables to annotate for its errors about the ones that nested calls get split up into)
     assert is_internal_note('Need type annotation for\n"_coconut_stage_12"  [var-annotated]', compiled_lines, 1)
+    assert is_internal_note('Need type annotation for "_coconut_lambda_0"  [var-annotated]', compiled_lines, 1)
     assert not is_internal_note('Need type annotation for "y"  [var-annotated]', compiled_lines, 1)
     for own_ignore, is_own in (("misc", True), ("override, unused-ignore", True), ("no-untyped-def, unused-ignore", True), ("override", False), ("no-untyped-def", False), ("arg-type, misc", False)):
         ignore_note = f'Error code "arg-type" not covered by "type: ignore[{own_ignore}]" comment'
