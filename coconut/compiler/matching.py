@@ -3361,6 +3361,9 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
     def match_rest_names(self, dubstar_match, item, match_args, num_pos_matches, name_matches):
         """Match a double-starred data/class pattern against a dict of all the remaining match_args attributes."""
+        # (**_ doesn't need the dict, which takes longer to make than the rest of the pattern takes to match)
+        if "var" in dubstar_match and dubstar_match[0] == wildcard:
+            return
         rest_var = self.get_temp_var()
         attr_var = self.get_temp_var()
         self.add_def(
