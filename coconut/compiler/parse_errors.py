@@ -8963,6 +8963,26 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 if message_and_loc is not None:
                     return message_and_loc
 
+    # a guard inside of a pattern that can't also be an expression, as in 'case {==key: x if x > 0}:' (see missing_else_message for others)
+    open_index = unclosed_bracket(original, endpoint)
+    if open_index is not None and re.match(r"if\b", stripped_after) and (
+        in_pattern(original, endpoint)
+        # (not in a parameter's default)
+        or (
+            in_pattern_or_params(original, endpoint)
+            and not is_param_list(original, open_index)
+            and not re.search(r"(?<![=!<>])=(?![=>])", top_level_text(original[line_start:open_index]))
+            and not re.search(r"(?<![=!<>])=(?![=>])", original[unclosed_bracket(original, open_index) or line_start:open_index])
+        )
+    ):
+        guard_text = top_level_text(original[endpoint:closing_bracket(original, endpoint, line_end) or line_end])
+        if not re.search(r"(?<![\w.])(?:else|then|for)\b", guard_text, re.U):
+            return (
+                "a guard can't be inside of a pattern (put the 'if' after the whole pattern, or, to check just one item, use an infix check,"
+                + " as in '[*_, x `. > 0`, *_]')",
+                endpoint + len(original[endpoint:]) - len(original[endpoint:].lstrip(" \t\x0c")),
+            )
+
     # two patterns with nothing between them, as in 'case Node(l r):'
     if kwd in ("case", "match") and not is_variant and in_pattern(original, endpoint):
         pattern_start = line_start + len(full_line) - len(full_line.lstrip(" \t" + indent_chars)) + len(kwd)

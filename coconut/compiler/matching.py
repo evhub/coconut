@@ -3792,7 +3792,9 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 + ("s " if len(missing_fields) > 1 else " ") + ", ".join(repr(field) for field in missing_fields)
                 + " of " + repr(cls_name)
                 + (", which doesn't have " + join_words(["a field " + repr(name) for name in unknown_names], "or") if unknown_names and fields else "")
-                + " (data patterns match all of the data type's fields, and the fields they leave out have to"
+                + " (data patterns match all of the data type's fields"
+                + (" (" + ", ".join(fields) + ")" if pos_matches and fields else "")
+                + ", and the fields they leave out have to"
                 + " have their defaults; to match any value of " + ("them" if len(missing_fields) > 1 else "it") + ", use "
                 + repr("class " + cls_name + "(...)") + ", or add "
                 + repr(", ".join(field + "=_" for field in missing_fields)) + " or " + repr("**_") + ")",

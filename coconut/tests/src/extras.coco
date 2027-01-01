@@ -1011,6 +1011,9 @@ duplicate data field 'x' (line 1)
         ("x = y matches n if n > 1", "or, since the pattern of a 'matches' test can't have a guard, use 'and' (as in 'x matches int() and x > 0')"),
         ("case def f:\n    case([*_, x if x > 0, *_]) = x", "or, for a guard, put the 'if' after the whole pattern (or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]')"),
         ("match xs:\n    case [a, b if b > a]:\n        pass", "or, for a guard, put the 'if' after the whole pattern (or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]')"),
+        ("match rec:\n    case {==name: value if value > 2}:\n        pass", "a guard can't be inside of a pattern (put the 'if' after the whole pattern, or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]') (line 2)"),
+        ("case def f:\n    case([x, {==x: y if y > 0}], 1) = y", "a guard can't be inside of a pattern (put the 'if' after the whole pattern, or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]') (line 2)"),
+        ("def f({==a: x if x > 2}) = x", "a guard can't be inside of a pattern (put the 'if' after the whole pattern, or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]') (line 1)"),
         ("xs = ys |> filter$(. matches (int(n) if n > 0))", "or, since the pattern of a 'matches' test can't have a guard, use a lambda and 'and' (as in 'x => x matches int() and x > 0')"),
         ("case data Shape\n    case Circle(r: float)", "expected ':' after 'case data Shape'"),
         ("def mapreduce.using_processes(f, xs, *, reduce_func=None ordered=False):\n    pass", "expected ',' between parameters"),
@@ -2524,6 +2527,12 @@ def test_all_syntax_errors() -> bool:
             "def f(y) =\n    match y:\n        case 1 = 2\n        case _ = z\n    where" + where_block + "\nx = 1 +",
             [(5, "expected ':' and then an indented block after 'where'"), (6 + where_block.count("\n"), "expected an expression after '+'")],
         )
+    # (nor is the rest of a conditional expression that isn't in parentheses an error of its own)
+    then_err = "use ':' instead of 'then' after the condition of an 'if' statement"
+    check_errors(
+        "def f(x) =\n    if x > 0 then 1\n    else if x < 0 then 2\n    else 3\n\ncase def g:\n    case(0) = 1\n    case(x) =\n        if x then 2\n        else 3\n    case(_, y) = y +\n",
+        [(2, then_err), (9, then_err), (11, "expected an expression after '+'")],
+    )
     # (one that has everything in the code, since needing a newer target is another error)
     setup(line_numbers=False, target="3.14")
     # brackets and strings are looked at before anything else, so an error in them is what's raised
@@ -4670,6 +4679,8 @@ line 6''')
         assert_raises(=> parse_with_state("data Const(name)\n" + noqa_code.format(noqa="")), CoconutStyleError, err_has="never matches")
         assert parse_with_state("data Const(name)\n" + noqa_code.format(noqa="  # NOQA")), noqa_code
     # (and for data types named like built-in types)
+    # (the field that a pattern written before a field was added is missing isn't always the last one)
+    assert_raises(=> parse_with_state("data Pair(size, a, b)\nmatch Pair(a, b) in Pair(2, 1, 2):\n    pass"), CoconutStyleError, err_has=["leaves out the required field 'b' of 'Pair'", "(data patterns match all of the data type's fields (size, a, b), and the fields they leave out"])
     assert_raises(=> parse_with_state("data \\list(a, b)\nmatch list(x) in list(1, 2):\n    pass"), CoconutStyleError, err_has="leaves out the required field 'b' of 'list'")
     assert_raises(=> parse_with_state("data Triple(a, b, c=3)\nmatch Triple(.c=z) in Triple(1, 2):\n    pass"), CoconutStyleError, err_has="leaves out the required fields 'a', 'b' of 'Triple'")
     assert parse_with_state("data Pair(a, b)\nmatch Pair(a=x, **_) in Pair(1, 2):\n    pass")
