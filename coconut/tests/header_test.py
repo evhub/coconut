@@ -459,7 +459,8 @@ def results() = {
 '''
 
 # what data types have that Expected doesn't, since it isn't a typing.Generic (so that it doesn't need typing), although
-#  Expected[int, ValueError] still works (and since typing.NamedTuple adds _field_types below Python 3.9), and what Expected has that data types don't, for working with the other copies of itself
+#  Expected[int, ValueError] still works (and since typing.NamedTuple adds _field_types below Python 3.9), and what Expected has that data types
+#  don't, for working with the other copies of itself
 expected_only_data_attrs = ("__orig_bases__", "__parameters__", "__type_params__", "__class_getitem__", "_field_types")
 expected_only_own_attrs = ("_coconut_shared_as", "__subclasshook__", "__abstractmethods__", "_abc_impl", "__class_getitem__")
 
