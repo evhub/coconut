@@ -1,0 +1,124 @@
+"""Tests for kinds of syntax inside of other kinds of syntax, where each of them works on its own."""
+
+from contextlib import contextmanager
+
+
+log = []
+
+
+def logged(x):
+    """Record that x was evaluated."""
+    log.append(x)
+    return x
+
+
+def log_of(func):
+    """Get what func returns, and everything that was logged while it ran."""
+    del log[:]
+    return func(), log[:]
+
+
+@contextmanager
+def entering(x):
+    yield x
+
+
+class Config:
+    size = 3
+
+
+def lazy_chain_assign_test() -> bool:
+    """Test that ::= chains onto what its target was, wherever it is."""
+    # (in a loop, where it's assigned to again)
+    chained = []
+    for i in range(3):
+        items = [i]
+        chained ::= items
+    assert chained |> list == [0, 1, 2]
+    chained ::= chained
+    assert chained |> list == [0, 1, 2, 0, 1, 2]
+    for _ in range(2):
+        chained ::= [logged(5)]
+    (got, chain_log) = log_of(=> chained$[:6] |> list)
+    assert got == [0, 1, 2, 0, 1, 2] and chain_log == []
+
+    # (and in a class, whose variables a lambda can't see)
+    class Chained:
+        xs = [1]
+        ys = [2]
+        xs ::= ys
+        ys = None
+        for _ in range(2):
+            xs ::= [3]
+    assert Chained.xs |> list == [1, 2, 3, 3]
+    Chained.xs ::= [4]
+    Chained.xs ::= [5]
+    assert Chained.xs |> list == [1, 2, 3, 3, 4, 5]
+    return True
+
+
+def statement_lambda_test() -> bool:
+    """Test that a statement lambda in a larger expression is only defined once that gets to it."""
+    # (so that its defaults are evaluated in order, if at all)
+    def maybe_add(config) = None if config is None else (def (x, y=config.size) => x + y)(1)
+    assert maybe_add(None) is None
+    assert maybe_add(Config()) == 4
+    assert log_of(=> (logged(1), (def (x=logged(2), *args, y=logged(3), **kwargs) => x + y)(), logged(4))) == ((1, 5, 4), [1, 2, 3, 4])
+    def ordered() = (logged(1), (def (f=(x, y=logged(2)) => x + y, z: int=logged(3)) => f(z))(), logged(4))
+    assert log_of(ordered) == ((1, 5, 4), [1, 2, 3, 4])
+    def skipped() = logged(0) and (def (x=logged(1)) => x)()
+    assert log_of(skipped) == (0, [0])
+    def nested() = logged(0) or (def (f=(def (x=logged(1)) => x + 1)) => f())()
+    assert log_of(nested) == (2, [0, 1])
+
+    class Defaults:
+        config = None
+        size = config is not None and (def (x=config.size) => x)()
+        base = 2
+        three = logged(1) + (def (x=base) => x)()
+    assert Defaults.size is False and Defaults.three == 3
+
+    # (and so that what a copyclosure one copies includes what was bound earlier in the same statement)
+    x = 100
+    with entering(5) as x, entering((copyclosure def (y) => x + y)(1)) as got:
+        assert got == 6
+    with entering([6, 7]) as [x, _], entering((copyclosure match def ([y]) => x + y)([1])) as got:
+        assert got == 7
+    class Copied:
+        z = 1
+        with entering(5) as z, entering((copyclosure def (y) => y + z + len([y]))(1)) as got:
+            pass
+    assert Copied.got == 7
+    return True
+
+
+def copyclosure_test() -> bool:
+    """Test that a copyclosure function can have anything in it that another function can."""
+    offset = 10
+    copyclosure def destructures(x):
+        {"a": a, **_} = x
+        [b, *_] = a
+        data Pair(first, second)
+        Pair(c, _) = Pair(b, 0)
+        return c + offset
+    offset = 0
+    assert destructures({"a": [1, 2], "b": 3}) == 11
+    return True
+
+
+def none_coalesce_test() -> bool:
+    """Test ?? after code that compiles to functions defined before the statement that it's in."""
+    pairs = [(1, 2), (3, 4)]
+    firsts = [x for (x, int()) in pairs] ?? []
+    assert firsts == [1, 3]
+    adders = [(def (y) => x + y) for (x, _) in pairs] ?? []
+    assert [add(1) for add in adders] == [2, 4]
+    return True
+
+
+def combinations_test() -> bool:
+    assert lazy_chain_assign_test() is True
+    assert statement_lambda_test() is True
+    assert copyclosure_test() is True
+    assert none_coalesce_test() is True
+    return True

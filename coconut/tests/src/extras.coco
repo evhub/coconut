@@ -4581,6 +4581,8 @@ line 6''')
     assert_raises(=> parse_with_state("x matches Foo"), CoconutStyleError, err_has="use 'matches ==Foo'")
     assert_raises(=> parse_with_state("x not matches _"), CoconutStyleError, err_has="always False")
     assert parse_with_state("x matches Foo  # NOQA")
+    # (but what's before the backtick of an infix pattern isn't the whole pattern, even where it first gets parsed as if it were)
+    assert parse_with_state("x |> (v => v matches _ `. > 2`)") and parse_with_state("x |> (def v => v matches _ `. > 2`)")
     # as is a not pattern whose pattern always matches
     assert_raises(=> parse_with_state("match not y in x: pass"), CoconutStyleError, err_has="'not y' never matches, since a bare name in a pattern matches anything")
     assert_raises(=> parse_with_state("match [a, not (b and _)] in x: pass"), CoconutStyleError, err_has="always matches")
@@ -10027,8 +10029,14 @@ def f[T](x):
     assert error_of("# coconut: --strict\nx = 1\nmatch x:\n    case =x:\n        pass\n").suggestion == ("=", "==")
     assert parse("# coconut: --strict\nx = 1\nmatch x:\n    case =x:  # NOQA\n        pass\n")
     assert error_of("# coconut: --strict\na = b = 1\nxs = [\n    a\n    b\n]\n").suggestion == ("a", "a,")
-    #  (though not for implicit function application on one line, or with a method call on the next line)
-    for impl_call_code in ("a = b = 1\nxs = [\n    a b\n]\n", "xs = [1]\nys = (xs\n    .count(1) 2)\n", "a = b = 1\nxs = [\n    a  # NOQA\n    b\n]\n"):
+    #  (though not for implicit function application on one line, with what ends it already at the end of the line, or with a
+    #  method call on the next line)
+    for impl_call_code in (
+        "f = x = 1\nxs = [\n    f x,\n    x,\n    2 x,\n    x,\n    f x +\n    x,\n]\n",
+        "a = b = 1\nxs = [\n    a b\n]\n",
+        "xs = [1]\nys = (xs\n    .count(1) 2)\n",
+        "a = b = 1\nxs = [\n    a  # NOQA\n    b\n]\n",
+    ):
         with collect_warnings() as collected:
             parse(impl_call_code)
         assert not collected, (impl_call_code, collected)
@@ -11648,6 +11656,9 @@ def f[T](x):
             parse(code)
         [warn.bare_message for warn in collected if "operator partial" in warn.bare_message]
     assert partial_warnings("f = (.%2==0)") |> .[0] |> .startswith("ambiguous operator partial '(.%2==0)', which means 'x => x%(2==0)', not 'x => x%2==0'")
+    #  (but not operands with None-aware operators in them that bind more tightly, whose temporary variables have different names)
+    for code in ("f = (. + g(x)?.a)", "f = (. `g` g(x)?[0]?.a)", "f = (g(x)?.a == .)", "f = (g(x)?.a?(1) |> .)"):
+        assert partial_warnings(code) == [], code
     #  (backticks work as parentheses)
     for code in ("match xs:\n    case [*_, n `. % 2 == 0`]: pass", "y = 5 `. % 2 == 0`"):
         assert partial_warnings(code) |> .[0] |> .startswith("ambiguous operator partial '`. % 2 == 0`', which means 'x => x % (2 == 0)', not 'x => x % 2 == 0', since its operand extends to the closing backtick")
