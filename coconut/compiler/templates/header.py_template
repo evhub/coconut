@@ -4658,11 +4658,12 @@ def _coconut_unchecked_classes(check_name, obj, classes):
     first = _coconut.next((i for i, (_, for_coconut) in _coconut.enumerate(classes) if for_coconut), None)
     if first is None:
         return None
-    # if the error came from a method of one of the classes, that isn't what it was because of, unless it's one of typing's unions
+    # if the error came from a method of one of the classes, that isn't what it was because of, unless it's a type alias with type arguments (on Pythons where those have one) or one of typing's unions
+    with_aliases += [cls for cls, for_coconut in classes if for_coconut]
     frames = _coconut_sys.exc_info()[2].tb_next
     while frames is not None:
         checked = frames.tb_frame.f_locals.get("self")
-        if not _coconut.any(checked is union for union in with_aliases):
+        if not _coconut.any(checked is cls for cls in with_aliases):
             return None
         frames = frames.tb_next
     if check_name == "__subclasscheck__" and not _coconut.isinstance(_coconut.getattr(obj, "__bases__", None), _coconut.tuple):

@@ -459,10 +459,10 @@ def results() = {
 '''
 
 # what data types have that Expected doesn't, since it isn't a typing.Generic (so that it doesn't need typing), although
-#  Expected[int, ValueError] still works (and since typing.NamedTuple adds _field_types below Python 3.9), and what Expected has that data types
-#  don't, for working with the other copies of itself
+#  Expected[int, ValueError] still works (and since typing.NamedTuple adds _field_types below Python 3.9), and what Expected has
+#  that data types don't, for working with the other copies of itself (_abc_impl is what PyPy has the other _abc_ ones for)
 expected_only_data_attrs = ("__orig_bases__", "__parameters__", "__type_params__", "__class_getitem__", "_field_types")
-expected_only_own_attrs = ("_coconut_shared_as", "__subclasshook__", "__abstractmethods__", "_abc_impl", "__class_getitem__")
+expected_only_own_attrs = ("_coconut_shared_as", "__subclasshook__", "__abstractmethods__", "_abc_impl", "_abc_cache", "_abc_negative_cache", "_abc_negative_cache_version", "_abc_registry", "__class_getitem__")
 
 # what's different for every class, or for every version of Python (the "class" check above compares their __annotations__)
 expected_any_attrs = ("__doc__", "__module__", "__firstlineno__", "__annotations__", "__annotate__", "__annotate_func__", "__annotations_cache__", "__classdictcell__")
