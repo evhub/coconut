@@ -178,14 +178,16 @@ def alias_value_test() -> bool:
         assert isinstance(None, typing.Optional[BaseAlias])
         assert [isinstance(x, NumberOr[str]) for x in (1, "", [])] == [True, True, False]
         assert [isinstance(x, NumberOr[BaseOrOther]) for x in (1, Other(), [])] == [True, True, False]
-        # (on some Pythons, what's given type arguments is what raises the error, from Python code)
-        class WithArgs:
-            __origin__ = NumberOr
-            __args__ = (str,)
-            def __instancecheck__(self, obj):
-                raise TypeError("isinstance() argument 2 cannot be a parameterized generic")
-        assert [isinstance(x, WithArgs()) for x in (1, "", [])] == [True, True, False]
-        assert [isinstance(x, (bytes, WithArgs())) for x in (1, "", [])] == [True, True, False]
+        # (on some Pythons, what's given type arguments is what raises the error, from Python code; with --no-wrap, NumberOr
+        # is what it stands for rather than a type alias below Python 3.12)
+        if hasattr(NumberOr, "__value__"):
+            class WithArgs:
+                __origin__ = NumberOr
+                __args__ = (str,)
+                def __instancecheck__(self, obj):
+                    raise TypeError("isinstance() argument 2 cannot be a parameterized generic")
+            assert [isinstance(x, WithArgs()) for x in (1, "", [])] == [True, True, False]
+            assert [isinstance(x, (bytes, WithArgs())) for x in (1, "", [])] == [True, True, False]
 
     # patterns
     assert [describe(x) for x in (Base(), 2, 1.5, Other())] == ["base", "number 2", "number 1.5", "other"]
