@@ -12470,6 +12470,9 @@ def run_all(*codes):
 run_all("import tb_mod", "tb_mod.match_fail(1)", "%xmode Verbose", "tb_mod.match_fail(1)", "%xmode Plain", "tb_mod.match_fail(1)", "%xmode Context", "tb_mod.recurse(0)")
 with open("tb_mod.coco") as tb_mod:
     run_all("%load_ext coconut", "%%coconut --strict\\n" + tb_mod.read(), "match_fail(1)", "%xmode Plain", "match_fail(1)", "%xmode Context", "%%coconut\\nx = 1\\nx |> match_fail |> print", "%coconut 2 |> fail", "%coconut (y, 1) = (1, 2)", "%xmode Plain", "%coconut (y, 1) = (1, 2)")
+run_all("%xmode Context")
+print("the next cell's number is " + str(shell.execution_count))
+shell.run_cell("%%coconut\\nnot_a_name", store_history=True)
 """,
                 }) as temp_dir:
                     stdout, stderr, _ = call_output([sys.executable, "run_shell.py"], cwd=temp_dir, color=False)
@@ -12497,6 +12500,9 @@ with open("tb_mod.coco") as tb_mod:
                     assert "_coconut" not in tb and "line in Coconut source" not in tb, (tb, stderr)
                 # (what didn't match is under what the MatchError says)
                 assert stdout.count("MatchError: pattern-matching failed for '(y, 1) = (1, 2)' in (1, 2)\n  [1] is 2, but the pattern needs 1\n") == 2, (stdout, stderr)
+                # (a cell's traceback says which cell it's from)
+                cell_number = re.search(r"the next cell's number is (\d+)", stdout).group(1)
+                assert set(re.findall(r"(?:Cell In\[|<ipython-input-)(\d+)", tbs[-1])) <= {cell_number}, (tbs[-1], stderr)
 
         @unittest.skipIf(not PY38, "IPython doesn't highlight tracebacks this way before Python 3.8")
         def test_ipython_traceback_highlighting(self):

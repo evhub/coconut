@@ -448,6 +448,8 @@ def showing_source_of_cell(ipython, source, is_whole_cell):
     from IPython.core.compilerop import CachingCompiler
     from coconut.tracebacks import register_coconut_source
     cache = CachingCompiler.cache
+    # (what's run next isn't a cell of its own, but newer versions of IPython would give it the number of the next cell)
+    cell_number = getattr(getattr(ipython.displayhook, "exec_result", None), "execution_count", None)
 
     def cache_with_source(self, *args, **kwargs):
         """Version of cache, which names the code of a cell, that registers its Coconut source under that name."""
@@ -458,7 +460,7 @@ def showing_source_of_cell(ipython, source, is_whole_cell):
         # (which is where newer versions of IPython look up the number of the cell to show in place of the name)
         cell_numbers = getattr(self, "_filename_map", {})
         if is_whole_cell and name in cell_numbers and hasattr(ipython.compile, "_filename_map"):
-            ipython.compile._filename_map[name] = cell_numbers[name]
+            ipython.compile._filename_map[name] = cell_numbers[name] if cell_number is None else cell_number
         return name
     CachingCompiler.cache = cache_with_source
     try:
