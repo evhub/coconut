@@ -13077,7 +13077,8 @@ def test_xarray() -> bool:
     da3 = xr.DataArray(\np.arange(8).reshape(2, 2, 2), dims=["x", "y", "z"])
     assert [da3 ; da3].identical(xr.concat([da3, da3], dim="z"))
     assert [da3 ;;; da3].identical(xr.concat([da3, da3], dim="x"))
-    assert [ds ;; ds].identical(xr.concat([ds, ds], dim="x"))
+    ds_rows: Any = [ds ;; ds]
+    assert ds_rows.identical(xr.concat([ds, ds], dim="x"))
     #  (but not if that would fill it with NaNs or repeat what's in it)
     for bad_concat in (
         => [da2 ;; da2.rename(x="z")],
