@@ -3436,7 +3436,7 @@ _coconut_MakeableFrom2 = _t.Union[_t.Callable[[_t.Any, _t.Any], object], _t.Type
 _coconut_MakeableFrom3 = _t.Union[_t.Callable[[_t.Any, _t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object, object]]], _coconut_MakeableFrom2]
 _coconut_MakeableFrom4 = _t.Union[_t.Callable[[_t.Any, _t.Any, _t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object, object, object]]], _coconut_MakeableFrom3]
 _coconut_MakeableFrom5 = _t.Union[_t.Callable[[_t.Any, _t.Any, _t.Any, _t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object, object, object, object]]], _coconut_MakeableFrom4]
-# (a pattern like int(n), where int is the built-in, since otherwise it isn't a built-in's subclass of the same name)
+# (a pattern like int(n), where int really is the built-in, which binds n to the whole thing)
 if not MYPY:
     @_t.overload
     def _coconut_match_fields(
