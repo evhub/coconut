@@ -5220,6 +5220,10 @@ def builtin_subclasses_test() -> bool:
             for j, cls2 in enumerate(classes):
                 assert (cls1 == cls2) is (not cls1 != cls2) is (i == j), (cls1, cls2)
         assert len(set(classes)) == 4
+    # (even on Python 2, where such a large number isn't an int)
+    big = 10 ** 30
+    assert int(big) == int(str(big)) == int("1" + "0" * 30) == int(1e3) ** 10 == int("1" + "0" * 30, 10) == big
+    assert int("ff", 16) == 255 == int("ff", base=16) and int() == 0 and isinstance(int(big), int)
     return True
 
 
