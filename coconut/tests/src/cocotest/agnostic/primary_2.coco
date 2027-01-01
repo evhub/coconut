@@ -457,7 +457,142 @@ class HasSome:
 
 
 data FirstRest(first, *rest)
+data AnyFields(first, second)
+data makes_own_items(x, y):
+    def __getitem__(self, i) = "item"
+    def __len__(self) = 5
+    def __iter__(self) = iter("items")  # NOQA
+def make_changing_default(default_y):
+    data Changing(x, y=default_y)
+    return Changing
 
+
+def shared_checks_test() -> bool:
+    """Test cases that check the same thing as the ones before them, which only check it again if it could have changed."""
+    # (the compiler doesn't know that these are data types)
+    Pt: Any = AnyFields
+    Fr: Any = FirstRest
+    Defaults: Any = TwoDefaults
+    OwnItems: Any = makes_own_items
+    TwoArgs: Any = TwoMatchArgs
+    seen: list = []
+    def see(x, result=False):
+        seen.append(x)
+        return result
+
+    case def by_case:
+        case(Pt(0, y)) = (0, y)
+        case(Pt(x, 0) if see(x)) = (1, x)
+        case(Pt(x, 1)) = (2, x)
+        case(Pt(first=1, **_)) = (3,)
+        case(Pt(*rest)) = (4, rest)
+        case(Fr(1, *rest)) = (5, rest)
+        case(Fr(first, *rest)) = (6, first, rest)
+        case(Fr(*rest)) = (7, rest)
+    class SubPt(AnyFields):  # type: ignore
+        __slots__ = ()
+    for make in AnyFields, SubPt:
+        assert by_case(make(0, 5)) == (0, 5)
+        assert by_case(make(3, 0)) == (4, (3, 0)) and seen == [3]
+        assert by_case(make(3, 1)) == (2, 3) and by_case(make(1, 5)) == (3,)
+        del seen[:]
+    assert by_case(FirstRest(1)) == (5, ()) and by_case(FirstRest(1, 2)) == (5, (2,)) and by_case(FirstRest(2, 3)) == (6, 2, (3,))
+    for other in (0, 5), [1, 1], None, TwoMatchArgs(0, 5):
+        assert_raises(=> by_case(other), MatchError)
+
+    # the cases that match any fields don't say that the ones that need an exact number of them match, or the other way around
+    def lens(obj):
+        match obj:
+            case Fr(*rest) if see(rest):
+                return "any"
+            case Fr(x):
+                return "one"
+            case Fr(x, y):
+                return "two"
+            case Fr(x, y, *rest):
+                return "more"
+            case Fr(**_):
+                return "none"
+    assert [lens(FirstRest(*xs)) for xs in [(1,), (1, 2), (1, 2, 3)]] == ["one", "two", "more"]
+    assert seen == [(1,), (1, 2), (1, 2, 3)]
+    del seen[:]
+
+    # a guard that fails can change whether the fields that a pattern leaves out have their defaults
+    default = []
+    Changes: Any = make_changing_default(default)
+    def changing(obj):
+        match obj:
+            case Changes(x) if see(obj.y.append(x)):
+                return 1
+            case Changes(x):
+                return 2
+            case Changes(x, y):
+                return y
+    assert changing(Changes(3, [])) == [3]
+    del seen[:]
+
+    # or what the name of the class is
+    def rebinding(obj, Pt):
+        match obj:
+            case Pt(Pt, _) if see(Pt):
+                return 1
+            case Pt(x, _):
+                return x
+        return Pt
+    assert rebinding(AnyFields(FirstRest, 1), AnyFields) is FirstRest
+    assert rebinding(AnyFields(AnyFields, 1), AnyFields) is AnyFields
+
+    # data types that index or count something other than their fields, and classes that aren't data types
+    def own_items(obj):
+        match obj:
+            case OwnItems(1, 2) if see(obj):
+                return 1
+            case OwnItems(x, 2):
+                return x
+            case OwnItems(x, y):
+                return (x, y)
+    assert own_items(makes_own_items(1, 2)) == 1 and own_items(makes_own_items(3, 4)) == (3, 4)
+    def two_args(obj):
+        match obj:
+            case TwoArgs(1, 2) if see(obj.x):
+                return 1
+            case TwoArgs(x, 2):
+                return x
+            case TwoArgs(x, y):
+                return (x, y)
+    assert two_args(TwoMatchArgs(1, 2)) == 1 and two_args(TwoMatchArgs(3, 4)) == (3, 4)
+
+    # patterns inside of others, where some things are always the same and others can be different each time
+    def nested(obj):
+        match obj:
+            case Pt(Pt(1, x), _) if see(x):
+                return 1
+            case Pt(Pt(1, x), 2):
+                return (2, x)
+            case Pt(Pt(1, _), Pt(x, _)):
+                return (3, x)
+            case Pt(Defaults(1), Defaults(x)):
+                return (4, x)
+        return None
+    assert nested(AnyFields(AnyFields(1, 5), 2)) == (2, 5) and nested(AnyFields(AnyFields(1, 5), AnyFields(6, 7))) == (3, 6)
+    assert nested(AnyFields(TwoDefaults(1), TwoDefaults(8))) == (4, 8) and nested(AnyFields(TwoDefaults(1, 1), TwoDefaults(8))) is None
+
+    # starred patterns always get a new list, even if it's a list that they're matching
+    xs: list = [1, 2, 3]
+    [*all_xs] = xs
+    [first, *rest] = xs
+    assert all_xs == xs and all_xs is not xs and (first, rest) == (1, [2, 3])
+    rest.append(4)
+    all_xs.append(5)
+    assert xs == [1, 2, 3]
+
+    # a tail call with only positional arguments doesn't keep the keyword arguments of the call before it
+    case def count_down:
+        case(0, **kwargs) = kwargs
+        case(n, **kwargs if kwargs) = count_down(n - 1)
+        case(n, **kwargs) = count_down(n - 1, last=n)
+    assert count_down(2, a=1) == {"last": 1} and count_down(1, a=1) == {} and count_down(0, a=1) == {"a": 1}
+    return True
 
 def match_corner_cases_test() -> bool:
     """Test patterns that depend on exactly what's being matched."""
@@ -7133,6 +7268,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert starred_lazy_lists_test()
     assert colliding_names_test()
     assert match_default_names_test()
+    assert shared_checks_test()
     assert match_corner_cases_test()
     assert match_order_test()
     assert copied_attrs_test()

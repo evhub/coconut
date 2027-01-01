@@ -209,10 +209,11 @@ class TakeLook(IteratorLook):
     which head_expr is the code if nothing else looks at item, as a list if as_list, or else as a tuple. If there's a rest_var,
     it's assigned to an iterator over what's left, and if rest_is_name, all that anything does with that is bind names to it. If
     there's no head_var, then num is 0, and all that this does is assign rest_var. deprecated is whether it only takes items from
-    iterators because of Coconut's old sequence matching rules."""
-    __slots__ = ("num", "head_var", "head_expr", "as_list", "rest_var", "rest_is_name", "deprecated", "copies")
+    iterators because of Coconut's old sequence matching rules. reads_head is whether nothing keeps the list in head_var, such that
+    it can just be item if that's a list already."""
+    __slots__ = ("num", "head_var", "head_expr", "as_list", "rest_var", "rest_is_name", "deprecated", "reads_head", "copies")
 
-    def __init__(self, matcher, loc, item, num, head_var=None, head_expr=None, as_list=False, rest_var=None, rest_is_name=False, deprecated=False):
+    def __init__(self, matcher, loc, item, num, head_var=None, head_expr=None, as_list=False, rest_var=None, rest_is_name=False, deprecated=False, reads_head=False):
         super(TakeLook, self).__init__("take", matcher, loc, item)
         self.num = num
         self.head_var = head_var
@@ -221,6 +222,7 @@ class TakeLook(IteratorLook):
         self.rest_var = rest_var
         self.rest_is_name = rest_is_name
         self.deprecated = deprecated
+        self.reads_head = reads_head
         self.copies = []
 
     def add_copy(self, method, item, expr):
@@ -233,9 +235,13 @@ class TakeLook(IteratorLook):
         """Get the code that assigns rest_var if nothing else looks at item."""
         return self.rest_var + " = _coconut.iter(" + self.item + ")"
 
-    def head_def(self):
-        """Get the code that assigns head_var if nothing else looks at item."""
-        return self.head_var + " = " + self.head_expr
+    def head_def(self, expr=None):
+        """Get the code that assigns head_var to what expr gets, which is head_expr if nothing else looks at item."""
+        if expr is None:
+            expr = self.head_expr
+        if self.reads_head:
+            expr += " if TYPE_CHECKING or _coconut_type(" + self.item + ") is not _coconut.list else " + self.item
+        return self.head_var + " = " + expr
 
     def share(self, shared, view_rest):
         """See IteratorLook.share."""
@@ -249,7 +255,7 @@ class TakeLook(IteratorLook):
             new_def += self.head_var + " = " + shared.var + " = _coconut_match_take(" + iterator + ", " + self.item + ", " + str(self.num) + ", " + shared.var + ")"
         else:
             taken = shared.var + ".take(" + iterator + ", " + self.item + ("" if self.num is None else ", " + str(self.num)) + ")"
-            new_def = self.head_var + " = " + shared.either(self.head_expr, "_coconut.list(" + taken + ")" if self.as_list else taken)
+            new_def = self.head_def(shared.either(self.head_expr, "_coconut.list(" + taken + ")" if self.as_list else taken))
             if view_rest:
                 view = shared.var + ".view(" + iterator + ", " + self.item + ", " + str(self.num) + ")"
                 new_def += "\n" + self.rest_var + " = " + shared.either(self.rest_var, view)

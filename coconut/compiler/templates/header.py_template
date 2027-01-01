@@ -6559,13 +6559,16 @@ def _coconut_warn_never_matches(cls, cls_name, num_pos, names):
         return
     _coconut.warnings.warn("data pattern '" + cls_name + "(...)' never matches, since it " + problem + " of '" + cls.__name__ + "' (data patterns match all of the data type's fields; " + suggestion + " 'class " + cls_name + "()' or '" + cls_name + "(*_)' to only check the type)", _coconut_CoconutWarning, 3)
 def _coconut_match_fields(item, cls, cls_name, num_pos, names=(), star=False, dubstar=False, data=True):
-    """Get the tuple of what the num_pos positional patterns in a pattern for cls, which item is an instance of, match (followed by what comes after them, which is everything that a starred pattern after them matches if star is passed), or None if item can't match. If data, item is matched as the tuple of its fields if cls is a data type, in which case all of them other than those in names have to be matched or have their defaults, unless star or dubstar is passed."""
+    """Get the tuple of what the num_pos positional patterns in a pattern for cls, which item is an instance of, match (followed by what comes after them, which is everything that a starred pattern after them matches if star is passed), or None if item can't match. If data, item is matched as the tuple of its fields if cls is a data type, in which case all of them other than those in names have to be matched or have their defaults, unless star or dubstar is passed. The tuple is item itself if it's an instance of just cls, a data type that indexing gives the fields of, and the same pattern would always match it."""
     if _coconut_type(cls) is not _coconut_type:
         cls = _coconut_matched_class(cls)
     if data and (_coconut.getattr(cls, "{is_data_var}", False) or _coconut.isinstance(cls, _coconut.tuple) and _coconut_is_data_type(cls)):
-        fields = _coconut_tuple_getitem(item, _coconut_all_fields)
+        if _coconut_type(item) is cls and cls.__getitem__ is _coconut_tuple_getitem and cls.__len__ is _coconut_tuple_len:
+            # (faster, and tells the later cases of the same match that they don't have to call this)
+            fields, match_args = item, item.__match_args__ or ()
+        else:
+            fields, match_args = _coconut_tuple_getitem(item, _coconut_all_fields), _coconut.getattr(item, "__match_args__", None) or ()
         num_fields = _coconut.len(fields)
-        match_args = _coconut.getattr(item, "__match_args__", None) or ()
         if num_fields == num_pos and _coconut.len(match_args) <= num_pos:
             return fields
         if star or dubstar:
@@ -6576,10 +6579,12 @@ def _coconut_match_fields(item, cls, cls_name, num_pos, names=(), star=False, du
             return None
         defaults = _coconut.getattr(item, "{data_defaults_var}", {empty_dict})
         for i in _coconut.range(num_pos, _coconut.len(match_args)):
-            if match_args[i] not in names and not (i in defaults and fields[i] == defaults[i]):
-                if i not in defaults and _coconut_type(item) is cls:
-                    _coconut_warn_never_matches(cls, cls_name, num_pos, names)
-                return None
+            if match_args[i] not in names:
+                if not (i in defaults and fields[i] == defaults[i]):
+                    if i not in defaults and _coconut_type(item) is cls:
+                        _coconut_warn_never_matches(cls, cls_name, num_pos, names)
+                    return None
+                fields = _coconut_tuple_getitem(fields, _coconut_all_fields){COMMENT.whether_its_equal_to_its_default_could_change}
         return fields
     if not (num_pos or star or dubstar):
         return ()

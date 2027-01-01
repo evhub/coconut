@@ -361,6 +361,11 @@ def get_case_check(stmt):
     return None
 
 
+def is_not_type_checking(test):
+    """Get whether the given test of an if statement (or None) is just whether it's not a type checker that sees it."""
+    return isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not) and isinstance(test.operand, ast.Name) and test.operand.id == "TYPE_CHECKING"
+
+
 def sets_name(stmts, name):
     """Get whether anything in the given statements sets the given name."""
     return any(
@@ -396,10 +401,11 @@ def nest_cases(stmts, get_source_line):
             body_if = stmt
             if not has_matched:
                 body_if = stmt.body[-1]
-                # Coconut can put everything in the case in an if that quickly rules out most values that don't match,
-                #  which doing without for the if whose body is the body of the case (which is last) doesn't change
+                # Coconut can put everything in the case in an if that quickly rules out most values that don't match (after
+                #  another one that gets what that checks), which doing without for the if whose body is the body of the case
+                #  (which is last) doesn't change
                 if (
-                    len(stmt.body) == 1
+                    all(is_not_type_checking(getattr(other, "test", None)) for other in stmt.body[:-1])
                     and isinstance(body_if, ast.If)
                     and not body_if.orelse
                     and len(body_if.body) > 1
