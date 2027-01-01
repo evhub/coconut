@@ -1186,6 +1186,10 @@ class Formatter(object):
             else:
                 tok.role = self.role_of(tok, prev, nxt, frame, in_from_import, tokens, i)
             tok.sep = self.spacing(prev, tok)
+            # (the space in a line like '+ x' is how Coconut can tell that it was meant to continue the one before it, which there's a warning
+            #  about, unless it's piped into something, as in '- 1 |> print')
+            if len(prevs) == 1 and prev.role == "unary" and prev.text in ("+", "-") and not any(t.text in _pipes for t in tokens):
+                tok.sep = PRESERVE
 
             # update the brackets
             if tok.kind == OPEN:
@@ -1556,7 +1560,8 @@ class Formatter(object):
         if b.role == "except star":
             return ""
         if a.role == "unary":
-            return ""
+            # (taking out the space in '+ +x' would make it look like an increment, which there's a warning about)
+            return PRESERVE if a.text == b.text and a.text in ("+", "-") else ""
         if a.role == "binary" or b.role == "binary":
             return " "
         if a.kind == KEYWORD or b.kind == KEYWORD or a.role == "soft keyword" or b.role == "soft keyword":
@@ -2845,6 +2850,9 @@ class LineWrapper(object):
         value = tokens[start:end]
         # (a match expression's cases are on the lines after it)
         if not value or value[-1].kind == COLON:
+            return None
+        # (parentheses around a line like '+ x' would hide that it was probably meant to continue the one before it)
+        if start == 0 and len(value) > 1 and value[0].text in ("+", "-") and value[1].ws:
             return None
         # (values that are already in brackets get split there)
         pairs = self.bracket_pairs(value)
