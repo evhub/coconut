@@ -2118,6 +2118,8 @@ class Command(object):
                         logger.log("[MyPy:{std}] (repeated)".format(std="err" if is_err else "out"), line)
                         if is_error:
                             num_hidden += 1
+                            if location:
+                                paths_with_hidden_errs.add(location.group("path"))
                         continue
                     shown_msgs.add(shown_msg)
                     count_match = mypy_error_count_regex.match(line)

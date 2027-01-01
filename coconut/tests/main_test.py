@@ -7584,6 +7584,24 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
                     num_errors = len(re.findall(r"\.coco:[0-9]+: error:", mypy_output))
                     assert "\nFound " + str(num_errors) + " errors in 1 file (checked 1 source file)\n" in mypy_output, (target_args, num_errors, mypy_output)
 
+                # (nor does it count the files that only have errors that aren't shown, as MyPy doesn't know that Coconut's isinstance
+                #  takes type aliases, which it says for each one that's imported from another file)
+                count_dir = os.path.join(generated_code_dir, "error_count_test")
+                os.mkdir(count_dir)
+                for name, code in (
+                    ("counted_alias.coco", "type Num = int | float\n"),
+                    ("counted_hidden.coco", "from counted_alias import Num\ndef f(x: object) -> bool = isinstance(x, Num)\ndef g(x: object) -> bool = isinstance(x, Num)\n"),
+                    ("counted_shown.coco", "x: int = 'a'\n"),
+                ):
+                    with open(os.path.join(count_dir, name), "w") as counted_file:
+                        counted_file.write(code)
+                stdout, stderr, retcode = call_output(
+                    ["coconut", count_dir, "--force", "--no-cache", "--target", "sys", "--mypy", "--cache-dir", os.path.join(generated_code_dir, ".mypy_cache")],
+                    color=False,
+                )
+                output = "".join(stdout + stderr)
+                assert "Found 1 error in 1 file (checked 3 source files)" in output, output
+
                 # (code with nothing to complain about should pass MyPy's --strict, which complains about unneeded
                 #  type: ignore comments and generic types without type arguments, including in Coconut's stubs, but
                 #  not about the ones that are only unneeded on some of the lines that their source line compiles to)
