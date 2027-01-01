@@ -459,7 +459,8 @@ def results() = {
 '''
 
 # what data types have that Expected doesn't, since it isn't a typing.Generic (so that it doesn't need typing), although
-#  Expected[int, ValueError] still works (and since typing.NamedTuple adds _field_types below Python 3.9), and what Expected has that data types don't, for working with the other copies of itself
+#  Expected[int, ValueError] still works (and since typing.NamedTuple adds _field_types below Python 3.9), and what Expected has that data types
+#  don't, for working with the other copies of itself
 expected_only_data_attrs = ("__orig_bases__", "__parameters__", "__type_params__", "__class_getitem__", "_field_types")
 expected_only_own_attrs = ("_coconut_shared_as", "__subclasshook__", "__abstractmethods__", "_abc_impl", "__class_getitem__")
 
@@ -479,6 +480,9 @@ class expected_own_methods:
 
 def code_contents(code):
     """Get what the given code object does, without where it's from."""
+    # (PyPy's own functions have a __code__, but one without any bytecode)
+    if not hasattr(code, "co_code"):
+        return code
     return (code.co_code, code.co_names, code.co_varnames, code.co_freevars, [
         code_contents(const) if isinstance(const, types.CodeType) else repr(const) for const in code.co_consts
     ])

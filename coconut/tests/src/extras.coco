@@ -4596,7 +4596,7 @@ line 6''')
     for good_names in ("(n, not n)", "(n, not [_, ==n])", "not (_n, ==_n) as n", "(n, not (_, n))", "{'a': n, 'b': not ==n}", "[*_, n, not n, *_]"):
         assert parse_with_state("match " + good_names + " in [1, 2]: pass"), good_names
     # not patterns compile to simple checks where they can
-    for not_pattern, not_check in (("not None", "if _coconut_match_to_0 is not None:"), ("not 0", "if not _coconut_match_to_0 == 0:"), ("not int()", "if not ((_coconut.isinstance(_coconut_match_to_0, int)")):
+    for not_pattern, not_check in (("not None", "if _coconut_match_to_0 is not None:"), ("not 0", "if not _coconut_match_to_0 == 0:"), ("not int()", "if not ((_coconut.isinstance(_coconut_match_to_0, int if ")):
         not_compiled = parse_with_state("match " + not_pattern + " in x: pass", "block")
         assert not_check in re.sub(r"_[0-9]+\b", "_0", not_compiled) and not_compiled.count("\n") <= 6, not_compiled
     # and, or, and as patterns need parentheses after matches (even after the -> of a view pattern)
@@ -14767,8 +14767,10 @@ def test_stdlib_asts() -> bool:
 
         def visit_Attribute(self, node):
             self.generic_visit(node)
-            # (maps and filters that are used up right away are Python's own)
-            return ast.Name(node.attr, node.ctx) if ast.unparse(node) in ("_coconut.map", "_coconut.filter") else node
+            # (maps and filters that are used up right away are Python's own, as are isinstance and issubclass for what's certainly
+            #  a class rather than a type alias)
+            builtins = ("_coconut.map", "_coconut.filter", "_coconut.isinstance", "_coconut.issubclass")
+            return ast.Name(node.attr, node.ctx) if ast.unparse(node) in builtins else node
 
         def visit_Name(self, node):
             node.id = node.id.removeprefix("_coconut_comp_")
@@ -15088,7 +15090,7 @@ changed = 5
         ("[in (1, 2)]", [("[3]", ["[0] is 3, but the pattern needs something in (1, 2)"])]),
         ("[x, y] if x > y", [("[1, 2]", ["the pattern matches, but its 'if' guard failed with x = 1, y = 2"])]),
         ("[x, [*y, 1, *z]] if x > len(y)", [("[1, [2, 3, 1]]", ["the pattern matches, but its 'if' guard failed with x = 1, ..."])]),
-        ("[x `isinstance` int]", [("('a',)", ["[0] is 'a', but the pattern needs it to satisfy `isinstance` int"])]),
+        ("[x `isinstance` int]", [("('a',)", ["[0] is 'a' (a str), but the pattern needs an int"])]),
         # (without calling anything again)
         ("(seen_len) -> 2", [("'a'", ["the result of seen_len is 1, but the pattern needs 2"])]),
         ("[_, (raises) -> x]", [("[0, 1]", ["raises for [1] raised a MatchError, so the pattern doesn't match"])]),
@@ -16707,6 +16709,21 @@ def test_typecheck_messages() -> bool:
     mismatch_errs = [clean_message(f'Cannot infer value of type parameter "{typevar}" of "_coconut_base_compose"  [misc]') for typevar in ("_T", "_U")]
     mismatch_errs.append(clean_message('No overload variant of "_coconut_base_compose" matches argument type "int"  [call-overload]'))
     assert [copied_errors.is_copy(err, "c.coco", ["f ..> g  #1"], 0) for err in mismatch_errs] == [False, True, True]
+    # (type checkers don't know that Coconut's isinstance takes type aliases, but other errors about what it takes are right)
+    mypy_err = 'Argument 2 to "isinstance" has incompatible type\n"TypeAliasType"; expected "_ClassInfo"  [arg-type]'
+    pyright_err = 'Argument of type "TypeAliasType" cannot be assigned to parameter "class_or_tuple" of type "_ClassInfo" in function "isinstance"\n  Type "TypeAliasType" is not assignable to type "_ClassInfo"\n    "TypeAliasType" is not assignable to "type"'
+    for err, is_wrong in (
+        (mypy_err, True),
+        (mypy_err.replace('"TypeAliasType"', '"tuple[type[int], TypeAliasType]"'), True),
+        (mypy_err.replace("TypeAliasType", "int"), False),
+        (pyright_err, True),
+        (pyright_err.replace("TypeAliasType", "int"), False),
+    ):
+        assert CopiedErrors().is_copy(err, "c.coco", ["isinstance(x, A)  #1"], 0) is is_wrong, err
+        assert not CopiedErrors().is_copy(err, "c.coco", ["py_isinstance(x, A)  #1"], 0), err
+    generic_err = "Parameterized generics cannot be used with class or instance checks  [misc]"
+    assert CopiedErrors([(("c.coco", 0), mypy_err)]).is_copy(generic_err, "c.coco", ["isinstance(x, A)  #1"], 0)
+    assert not CopiedErrors([(("c.coco", 1), mypy_err)]).is_copy(generic_err, "c.coco", ["isinstance(x, A)  #1"], 0)
     assert all(has_internal_notes(err) for err in mismatch_errs) and not has_internal_notes(union_method_err("index"))
     # (Pyright says both that no overload matches and what's wrong for the one that could have been meant)
     def pyright_diag(message, start, end, file="c.py", rule="reportArgumentType") = {
@@ -16954,6 +16971,102 @@ def test_annotation_typing_forms() -> bool:
     setup(line_numbers=False)
     assert parse_with_state(imports + "def f(x: Optional[int]) -> Callable[[int], str]: pass")
     setup()
+    return True
+
+
+def test_isinstance() -> bool:
+    """Test what isinstance and class patterns compile to, and the warning for operator functions in an &: outside of a type."""
+    setup(target="3.12", line_numbers=False, no_tco=True)
+    try:
+        # Python's own isinstance is what's called for what's certainly a class
+        for classes in ("int", "(int, str)", "(int, (list, dict))", "A", "(A, B, int)", "B", "U", "V", "Expected", "int | str", "int | None"):
+            for check in (f"isinstance(x, {classes})", f"issubclass(x, {classes})"):
+                compiled = parse(f"class A\ndata B(x)\nunion U:\n    data V(x)\ndef f(x) = {check}", "lenient")
+                assert f"return _coconut.{check}" in compiled, (check, compiled)
+        # and Coconut's for what might not be
+        for code in (
+            "from m import A\nisinstance(x, A)",
+            "isinstance(x, (int, A))",
+            "class A\nA = y\nisinstance(x, A)",
+            "if y:\n    class A\nelse:\n    A = y\nisinstance(x, A)",
+            "class A\nf = A => isinstance(x, A)",
+            "class A\nfor A in y:\n    isinstance(x, A)",
+            "def int(x) = x\nisinstance(x, int)",
+            "@y\nclass A\nisinstance(x, A)",
+            "class A(metaclass=y)\nisinstance(x, A)",
+            "class A\ndef f(isinstance) = isinstance(x, A)",
+            "isinstance = y\nisinstance(x, int)",
+            "x.isinstance(x, int)",
+        ):
+            assert "_coconut.isinstance(" not in parse(code, "lenient"), (code, parse(code, "lenient"))
+        # patterns check whether the class is one, unless it certainly is
+        for before, cls in (("class A", "A"), ("data A(x)", "A"), ("union U:\n    data A(x)", "U"), ("", "int"), ("class A: x = 1\nclass A: x = 2", "A")):
+            compiled = parse(f"{before}\nmatch {cls}() in x: pass", "lenient")
+            assert f"_coconut.isinstance(_coconut_match_to_0, {cls})" in compiled, compiled
+        compiled = parse("from m import A\nmatch A(y) in x: pass", "lenient")
+        assert "_coconut.isinstance(_coconut_match_to_0, A if _coconut_type(A) is _coconut_type else _coconut_checkable(A))" in compiled, compiled
+        compiled = parse("match m.A(y) in x: pass", "lenient")
+        assert "_coconut_isinstance(_coconut_match_to_0, m.A)" in compiled, compiled
+        # patterns don't use an isinstance that shadows the built-in one
+        setup(line_numbers=False, target="sys")
+        shadowed_vars: dict = {}
+        exec(parse("type A = int\ndef f(isinstance, x):\n    match A() in x:\n        return 'matched'\n    return isinstance(x, A)", "exec"), shadowed_vars)
+        assert [shadowed_vars["f"]((x, y) => "mine", x) for x in (1, "a")] == ["matched", "mine"]
+        setup(target="3.12", line_numbers=False, no_tco=True)
+        # type checkers see what the type aliases of this file are for
+        compiled = parse("type A = int | str\nisinstance(x, A)\nmatch A() in x: pass", "lenient")
+        assert "isinstance(x, A if _coconut.at_runtime and not TYPE_CHECKING else (int, str))" in compiled, compiled
+        assert "_coconut.isinstance(_coconut_match_to_0, _coconut_checkable(A) if _coconut.at_runtime and not TYPE_CHECKING else (int, str))" in compiled, compiled
+
+        setup(target="3.8", line_numbers=False, no_tco=True)
+        assert parse("isinstance(x, int | str)", "lenient") == "_coconut.isinstance(x, _coconut_unionable(int) | str)"
+        compiled = parse("type A = int\nisinstance(x, A | str)", "lenient")
+        assert "\nisinstance(x, (_coconut_unionable(A) | str,)[0] if _coconut.at_runtime and not TYPE_CHECKING else (int, str))" in compiled, compiled
+
+        # operator functions in an &: that's outside of a type
+        setup(target="3.12", line_numbers=False, strict=True)
+        prefix = "from typing import Protocol\nx, d, f = 1, {}, print\nclass P(Protocol)\n"
+        for code, suggested in (
+            ("X = (+) &: (*)", "type X = (+) &: (*)"),
+            ("X = ((+) &: (*))", "type X = (+) &: (*)"),
+            ("X = P &: (+) &: (*)  # comment", "type X = P &: (+) &: (*)  # comment"),
+            ("isinstance(x, (+) &: (*))", "isinstance(x, :type (+) &: (*))"),
+            ("isinstance(x, ((+) &: (*)) &: (-))", "isinstance(x, :type ((+) &: (*)) &: (-))"),
+            ("isinstance(x, P &: (*))", "isinstance(x, type P &: (*))"),
+            ("isinstance(x, (int, (+) &: (*)))", "isinstance(x, (int, :type (+) &: (*)))"),
+            ("isinstance(x, (+) &: (*) | None)", "isinstance(x, (:type (+) &: (*)) | None)"),
+            ("x `isinstance` ((+) &: (*))", "x `isinstance` (:type (+) &: (*))"),
+            ("xs = [(+) &: (*), 1]", "xs = [(:type (+) &: (*)), 1]"),
+            ("xs = d[(+) &: (*)]", "xs = d[(:type (+) &: (*))]"),
+            ("def f() = (+) &: (*)", "def f() = :type (+) &: (*)"),
+            ("f(a=(+) &: (*))", "f(a=:type (+) &: (*))"),
+        ):
+            code, suggested = f"{prefix}{code}\n", f"{prefix}{suggested}\n"
+            try:
+                parse(code, "lenient")
+            except CoconutStyleError as err:
+                assert "found an operator function in an '&:' outside of a type" in str(err), (code, str(err))
+                suggestion: Any = err.suggestion
+                old, new = suggestion
+                assert code.replace(old, new, 1) == suggested, (code, err.suggestion)
+            else:
+                assert False, code
+            assert parse(suggested, "lenient"), suggested
+            assert parse(code.replace("\n", "  # NOQA\n"), "lenient"), code
+        # (which is fine in a type, and where there's no other way to write it)
+        for code in (
+            "type X = (+) &: (*)",
+            "x: (+) &: (*) = 1",
+            "isinstance(x, :type (+) &: (*))",
+            "class A((+) &: (*))",
+            "class A(int, P &: (+))",
+            "A = (+) &: (*)\nclass B(A)",
+        ):
+            assert parse(prefix + code, "lenient"), code
+        assert_raises(=> parse("X = (+) &: (==)", "lenient"), CoconutSyntaxError, err_has="operator Protocol for 'eq' operator not supported")
+        assert_raises(=> parse("X = (|>) &: (+)", "lenient"), CoconutSyntaxError, err_has="operator Protocol for 'pipe' operator not supported")
+    finally:
+        setup()
     return True
 
 
@@ -18872,6 +18985,7 @@ def test_extras() -> bool:
         assert test_line_numbers() is True
         assert test_comments() is True
     assert test_typecheck_messages() is True
+    assert test_isinstance() is True
     assert test_slower_spellings() is True
     assert test_formatter() is True
     # everything after here uses incremental parsing, so it must come last

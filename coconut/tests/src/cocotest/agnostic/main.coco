@@ -162,6 +162,9 @@ def run_main(outer_MatchError, test_easter_eggs=False) -> bool:
     from .type_expr_test import type_expr_test
     assert type_expr_test() is True
 
+    from .isinstance_test import isinstance_test
+    assert isinstance_test() is True
+
     from .shadowed_builtins_test import shadowed_builtins_test
     assert shadowed_builtins_test() is True
 

@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        python-version: ['3.7', '3.8', '3.9', '3.10', 'pypy-3.9', 'pypy-3.10', 'pypy-3.11']
+        python-version: ['2.7', 'pypy-2.7', '3.7', '3.9', 'pypy-3.10']
       fail-fast: false
     name: Python ${{ matrix.python-version }}
     timeout-minutes: 60
@@ -22,4 +22,29 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - run: make install
+      - run: python -m coconut.tests --strict --keep-lines --force
+      - run: python ./coconut/tests/dest/runner.py
+      - run: python ./coconut/tests/dest/extras.py
+        if: ${{ !cancelled() }}
       - run: python -m pytest --strict-markers coconut/tests/header_test.py
+        if: ${{ !cancelled() }}
+      - run: python coconut/tests/docs_examples.py
+        if: ${{ !cancelled() && !contains(matrix.python-version, '2.7') }}
+  graalpy:
+    runs-on: ubuntu-latest
+    name: GraalPy
+    timeout-minutes: 30
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: graalpy-25.1
+      - run: graalpy -m pip install pytest typing_extensions tstr async_generator anyio
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: make install
+      - run: make test-graalpy

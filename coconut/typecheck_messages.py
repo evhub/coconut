@@ -719,13 +719,43 @@ def is_internal_note(message, compiled_lines, line_ind):
     return 0 <= line_ind < len(compiled_lines) and line_regex.match(compiled_lines[line_ind]) is not None
 
 
+# matches what type checkers say where isinstance or issubclass is given a type alias, which Coconut's take (and which the compiler
+#  only knows to be one, and so only shows type checkers what it stands for, if it's from the same file; see
+#  Compiler.isinstance_calls_proc)
+type_alias_class_regex = re.compile(
+    r'Argument\s+2(?:\s+to\s+"(?:isinstance|issubclass)")?\s+has\s+incompatible\s+type\s+"(?:[^"]*\W)?TypeAliasType\b[^"]*";\s+expected\s+"_ClassInfo"'
+    r'|Argument\s+of\s+type\s+"[^"]*"\s+cannot\s+be\s+assigned\s+to\s+parameter\s+"class_or_tuple"\s+of\s+type\s+"_ClassInfo"(?:.|\n)*"TypeAliasType"\s+is\s+not\s+assignable\s+to\s+(?:"type"|type\s+"_ClassInfo")',
+)
+# matches what MyPy can also say about that
+generic_class_regex = re.compile(r"Parameterized\s+generics\s+cannot\s+be\s+used\s+with\s+class\s+or\s+instance\s+checks")
+python_isinstance_regex = re.compile(r"\bpy_is(?:instance|subclass)\b")
+
+
+def get_type_alias_class_lines(messages):
+    """Get the places of the given [(place, MyPy message), ...] where isinstance or issubclass is given a type alias."""
+    return frozenset(place for place, message in messages if type_alias_class_regex.search(message))
+
+
+def is_type_alias_class_error(message, compiled_line, has_type_alias=False):
+    """Whether the message, about the given line of compiled code, is a type checker's error about isinstance or issubclass being
+    given a type alias, where has_type_alias is whether that line is known to do that."""
+    return (
+        type_alias_class_regex.search(message) is not None
+        or has_type_alias and generic_class_regex.search(message) is not None
+    ) and python_isinstance_regex.search(compiled_line) is None
+
+
 class CopiedErrors(object):
     """Finds the errors that are about the same code, or another copy of it, as the same error that it already has. Type
     checkers check the code of a case of a case def with several type(...) signatures once for each of them (see
     coconut/compiler/case_checks.py), and what's wrong with it for one of them is usually wrong with it for all of them,
-    other than for the types that the message gives."""
+    other than for the types that the message gives.
 
-    def __init__(self):
+    This also finds the errors about Coconut's isinstance being given what only Python's own doesn't take (see
+    is_type_alias_class_error), for which mypy_messages has to have all of MyPy's [((path, line index), message), ...]."""
+
+    def __init__(self, mypy_messages=()):
+        self.type_alias_class_lines = get_type_alias_class_lines(mypy_messages)
         # {(path, compiled line, message without its types): the index of the first such line with that error}
         self.first_line_inds = {}
         # the (path, line index, start of the error)s of the errors so far
@@ -736,7 +766,7 @@ class CopiedErrors(object):
         self.union_methods = set()
 
     def is_copy(self, message, path, compiled_lines, line_ind):
-        """Whether the given error message for the given line of the compiled Coconut code at the given path is one."""
+        """Whether the given error message for the given line of the compiled Coconut code at the given path shouldn't be shown."""
         if not 0 <= line_ind < len(compiled_lines):
             return False
         # (which includes the number of the Coconut line that it's from)
@@ -744,6 +774,8 @@ class CopiedErrors(object):
         line_num = coconut_line_num_regex.search(compiled_line)
         if not line_num:
             return False
+        if is_type_alias_class_error(message, compiled_line, (path, line_ind) in self.type_alias_class_lines):
+            return True
         message = clean_message(message)
         # (type checkers also check how many positional patterns there are in the match statements that they see the cases as, which
         #  come after what checks the data patterns)

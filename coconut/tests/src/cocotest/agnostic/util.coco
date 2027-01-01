@@ -1672,6 +1672,17 @@ an_int: (
     &: (>=)
 ) = 10
 
+# (for isinstance_test, which imports these)
+class OneField:
+    __match_args__ = ("field",)
+    def __init__(self, field: int):
+        self.field = field
+data TwoFields(a: int, b: int = 2)
+type OneFieldAlias = OneField
+type TwoFieldsAlias = TwoFields
+type OneOrTwoFields = OneField | TwoFields
+type AliasOfAlias = OneOrTwoFields
+
 def args_kwargs_func(args: List[Any]=[], kwargs: Dict[Any, Any]={}) -> typing.Literal[True] =
     True
 

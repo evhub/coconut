@@ -1,0 +1,254 @@
+"""Tests for isinstance, issubclass, and class and data patterns taking type aliases, including those for operator Protocols."""
+
+import pickle
+import sys
+import typing
+
+if TYPE_CHECKING or sys.version_info >= (3, 5):
+    from typing import Any
+
+from . import util
+from .util import (
+    AliasOfAlias,
+    OneField,
+    OneFieldAlias,
+    OneOrTwoFields,
+    TwoFields,
+    TwoFieldsAlias,
+    assert_raises,
+)
+
+
+def any_of(x: Any) -> Any = x
+
+def error_of(func: () -> Any) -> Any:
+    """Get what there is to know about the error that func raises."""
+    try:
+        func()
+    except Exception as err:
+        return type(err), str(err), any_of(err).__cause__, any_of(err).__context__
+    raise AssertionError("no error")
+
+
+class Base
+class Derived(Base)
+class Other
+
+type BaseAlias = Base
+type BaseOrOther = Base | Other
+type Number = int | float
+type Nested = BaseAlias | Number | None
+type Adds = (+)
+type Arith = (+) &: (*)
+type Less = (<)
+type BadArg = ValueError | TypeError
+
+type NumberOr[T] = Number | T
+
+data Pair(x: int, y: int)
+data Single(x: int)
+type PairAlias = Pair
+type PairOrSingle = Pair | Single
+
+
+def simple_alias_test() -> bool:
+    """What works on every Python, since nothing here needs typing at runtime."""
+    assert isinstance(Derived(), BaseAlias) and not isinstance(Other(), BaseAlias)
+    assert isinstance(Other(), (BaseAlias, Other)) and isinstance(Base(), (Other, (BaseAlias,)))
+    assert issubclass(Derived, BaseAlias) and not issubclass(Other, (int, BaseAlias))
+    assert [Base(), Other(), 1] |> map$(isinstance$(?, BaseAlias)) |> list == [True, False, False]
+    assert [Base(), Other(), 1] |> filter$(. `isinstance` BaseAlias) |> list |> len == 1
+    assert isinstance(OneField(1), OneFieldAlias) and not isinstance(OneField(1), TwoFieldsAlias)
+    assert isinstance(OneField(1), util.OneFieldAlias)
+    # (Python's own don't take these on any Python)
+    assert isinstance(1, int) is py_isinstance(1, int) is True
+    assert py_issubclass(Derived, Base) and not py_issubclass(Base, Derived)
+    if not TYPE_CHECKING and hasattr(BaseAlias, "__value__"):
+        assert_raises(=> py_isinstance(Base(), any_of(BaseAlias)), TypeError)
+        assert_raises(=> py_issubclass(Base, any_of(BaseAlias)), TypeError)
+
+    # anything else is an error, and it's the one that Python gives
+    for bad in ("int", 1, [int], (1, int), (str, (None,))) |> map$(any_of):
+        for coconut_func, python_func, obj in ((isinstance, py_isinstance, 1), (issubclass, py_issubclass, int)) |> any_of:
+            assert error_of(=> coconut_func(obj, bad)) == error_of(=> python_func(obj, bad))
+    assert error_of(=> any_of(issubclass)(1, int)) == error_of(=> any_of(py_issubclass)(1, int))
+    # (even for a class that would have been found before it)
+    assert isinstance(1, any_of((int, 1)))
+
+    for func in (isinstance, issubclass) |> any_of:
+        assert pickle.loads(pickle.dumps(func)) is func
+
+    # an __instancecheck__ only runs once, and its errors are its own
+    checks: list[object] = []
+    class Checks(type):
+        def __instancecheck__(cls, obj):
+            checks.append(obj)
+            if obj == "bad":
+                raise TypeError("own error")
+            return obj == "good"
+    Checked: Any = Checks("Checked", (object,), {})
+    for classes in ((Checked, BaseAlias), (BaseAlias, Checked), ((Checked,), int, BaseAlias)) |> any_of:
+        for obj in ("good", "other", "bad"):
+            del checks[:]
+            if obj == "bad":
+                assert error_of(=> isinstance(obj, classes))[:2] == (TypeError, "own error")
+            else:
+                assert isinstance(obj, classes) is (obj == "good")
+            assert checks == [obj]
+    return True
+
+
+def simple_pattern_test() -> bool:
+    """Class and data patterns for type aliases are the same as those for what they stand for."""
+    def match_all(value: Any) -> Any:
+        found: Any = []
+        match PairAlias(x, y) in value:
+            found.append(("PairAlias", x, y))
+        match data PairAlias(x, 2) in value:
+            found.append(("data PairAlias", x))
+        match class PairAlias(x=x) in value:
+            found.append(("class PairAlias", x))
+        match PairAlias(x, **rest) in value:
+            found.append(("**rest", x, rest))
+        match OneFieldAlias(x) in value:
+            found.append(("OneFieldAlias", x))
+        match class OneFieldAlias(**rest) in value:
+            found.append(("class **rest", rest))
+        match TwoFieldsAlias(x) in value:
+            found.append(("TwoFieldsAlias", x))
+        match util.TwoFieldsAlias(_, y) in value:
+            found.append(("util.TwoFieldsAlias", y))
+        match data util.TwoFieldsAlias(_, b=b) in value:
+            found.append(("data util.TwoFieldsAlias", b))
+        match [*_, PairAlias(x, y), *_] in value:
+            found.append(("in a list", x, y))
+        return found
+    assert match_all(Pair(1, 2)) == [("PairAlias", 1, 2), ("data PairAlias", 1), ("class PairAlias", 1), ("**rest", 1, {"y": 2})]
+    assert match_all(OneField(3)) == [("OneFieldAlias", 3), ("class **rest", {"field": 3})]
+    assert match_all(TwoFields(1)) == [("TwoFieldsAlias", 1), ("util.TwoFieldsAlias", 2), ("data util.TwoFieldsAlias", 2)]
+    assert match_all(TwoFields(1, 3)) == [("util.TwoFieldsAlias", 3), ("data util.TwoFieldsAlias", 3)]
+    assert match_all([Single(1), Pair(3, 4)]) == [("in a list", 3, 4)]
+    assert match_all(1) == match_all(None) == []
+
+    match def only_pair(PairAlias(x, y)) = x + y
+    assert only_pair(Pair(1, 2)) == 3
+    assert_raises(=> only_pair(any_of(Single(1))), MatchError)
+    assert_raises(=> only_pair(any_of(OneField(1))), MatchError, "PairAlias(x, y)")
+    # (the hint about fields that are left out is for what the type alias stands for too)
+    match def one_of_two(util.TwoFieldsAlias(x)) = x
+    assert one_of_two(TwoFields(1)) == 1
+    assert_raises(=> one_of_two(TwoFields(1, 5)), MatchError, "'b' doesn't")
+    return True
+
+
+case def describe:
+    type(x: Base | Other | float) -> str
+    case(BaseAlias()) = "base"
+    case(Number() as x) = f"number {x}"
+    case(Other()) = "other"
+
+case def field_sum:
+    type(x: OneField | TwoFields | None) -> int
+    case(OneFieldAlias(x)) = x
+    case(TwoFieldsAlias(x, y)) = x + y
+    case(None) = 0
+
+def is_one_of_them(x: OneField | TwoFields | None) -> bool:
+    match x:
+        case AliasOfAlias():
+            return True
+        case None:
+            return False
+
+
+def alias_value_test() -> bool:
+    """Type aliases for unions, Protocols, and generic types, whose values need typing."""
+    assert [isinstance(x, BaseOrOther) for x in (Derived(), Other(), 1, None)] == [True, True, False, False]
+    assert [isinstance(x, Nested) for x in (Derived(), Other(), 1, None)] == [True, False, True, True]
+    assert [isinstance(x, (str, Nested)) for x in any_of(("", [], 1.5))] == [True, False, True]
+    assert [isinstance(x, Number | str) for x in any_of((1, "", []))] == [True, True, False]
+    assert [isinstance(x, OneOrTwoFields) for x in (OneField(1), TwoFields(1), 1)] == [True, True, False]
+    assert [isinstance(x, AliasOfAlias) for x in (OneField(1), TwoFields(1), 1)] == [True, True, False]
+    assert [isinstance(x, :type int | Other) for x in (1, Other(), Base())] == [True, True, False]
+    assert issubclass(bool, Nested) and issubclass(type(None), Nested) and not issubclass(Other, (str, Nested))
+    # the types in typing that isinstance takes can have type aliases in them too
+    if not TYPE_CHECKING:
+        assert isinstance(1, typing.Union[Number, str]) and not isinstance([], typing.Union[Number, str])
+        assert isinstance(None, typing.Optional[BaseAlias])
+        assert [isinstance(x, NumberOr[str]) for x in (1, "", [])] == [True, True, False]
+        assert [isinstance(x, NumberOr[BaseOrOther]) for x in (1, Other(), [])] == [True, True, False]
+
+    # patterns
+    assert [describe(x) for x in (Base(), 2, 1.5, Other())] == ["base", "number 2", "number 1.5", "other"]
+    assert field_sum(OneField(1)) + field_sum(TwoFields(2, 3)) + field_sum(None) == 6
+    assert [is_one_of_them(x) for x in (OneField(1), TwoFields(1, 7), None)] == [True, True, False]
+    # (a union of data types isn't a data type, so it only checks what something is)
+    assert [x matches PairOrSingle() for x in (Pair(1, 2), Single(3), 4)] == [True, True, False]
+    assert match_x(Pair(1, 2)) == 1 and match_x(Single(3)) == 3 and match_x(OneField(4)) is None
+
+    # Expected's methods
+    def to_int(x: object) -> Expected[int] = safe_call(int, any_of(x))
+    assert [to_int(x).handle(BadArg, _ => -1).result for x in any_of(("1", "a", []))] == [1, -1, -1]
+    assert to_int("a").handle((KeyError, BadArg), _ => -1).result == -1
+    assert not to_int("a").handle((KeyError, any_of(:type IndexError)), _ => -1)
+    assert not to_int("a").expect_error(BadArg) and not to_int([]).expect_error(KeyError, BadArg)
+    assert_raises(=> to_int("a").expect_error(KeyError, any_of(:type IndexError | TypeError)), ValueError)
+
+    # operator Protocols
+    for obj, adds, arith in any_of((
+        (1, True, True), (1.5, True, True), ("a", True, True), ([], True, True), ({1}, False, False), ({}, False, False),
+    )):
+        assert (isinstance(obj, Adds), isinstance(obj, Arith)) == (adds, arith), obj
+        assert (isinstance(obj, :type (+)), isinstance(obj, :type (+) &: (*))) == (adds, arith), obj
+        assert (obj matches Arith()) is arith, obj
+    assert issubclass(int, Arith) and not issubclass(dict, Arith)
+    assert [isinstance(x, :type (-)) for x in (1, 1.5, "a", {1})] == [True, True, False, False]
+    assert [isinstance(1, op) for op in any_of((
+        :type (**), :type (/), :type (//), :type (%), :type (&), :type (^), :type (|), :type (<<), :type (>>), :type (~),
+    ))] == [True] * 10
+    assert [isinstance("a", op) for op in any_of((
+        :type (**), :type (/), :type (//), :type (&), :type (^), :type (<<), :type (>>), :type (~), :type (@),
+    ))] == [False] * 9
+    assert [isinstance({1}, op) for op in any_of((:type (&), :type (^), :type (|), :type (+)))] == [True, True, True, False]
+    # (every object has the methods for these, so checking whether they exist would be pointless)
+    for comparison in any_of((Less, :type (<=), :type (>), :type (>=), :type (+) &: (<))):
+        assert_raises(=> isinstance(1, comparison), TypeError)
+
+    # what Python can't check raises its error
+    for bad in any_of((:type int[], :type (int; str), :type int -> str)):
+        assert_raises(=> isinstance([], bad), TypeError)
+        assert error_of(=> isinstance([], bad)) == error_of(=> py_isinstance([], bad.__value__))
+    return True
+
+def match_x(value: Any) -> Any:
+    match class PairOrSingle(x=x) in value:
+        return x
+    return None
+
+
+def lazy_alias_test() -> bool:
+    """Type aliases are only evaluated once something needs them to be."""
+    is_later, recursive, only_itself = any_of((None, None, None))
+    if not TYPE_CHECKING:
+        type IsLater = Later
+        type Recursive = int | Recursive
+        type OnlyItself = OnlyItself
+        is_later, recursive, only_itself = IsLater, Recursive, OnlyItself
+    assert isinstance(1, (int, is_later)) and issubclass(int, (int, is_later))
+    assert_raises(=> isinstance("", (int, is_later)), NameError)
+    class Later
+    assert isinstance(Later(), (int, is_later)) and not isinstance("", (int, is_later))
+    assert isinstance(1, recursive) and not isinstance("", recursive) and isinstance("", (recursive, str))
+    assert not isinstance(1, only_itself)
+    return True
+
+
+def isinstance_test() -> bool:
+    assert simple_alias_test() is True
+    assert simple_pattern_test() is True
+    if sys.version_info >= (3, 7):
+        assert alias_value_test() is True
+        from .util import LazyTypeAliasProbe
+        if hasattr(LazyTypeAliasProbe, "__value__"):
+            assert lazy_alias_test() is True
+    return True

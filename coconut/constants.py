@@ -1818,6 +1818,8 @@ coconut_specific_builtins = (
     "py_sum",
     "py_pow",
     "py_round",
+    "py_isinstance",
+    "py_issubclass",
     "_namedtuple_of",
     "reveal_type",
     "reveal_locals",
@@ -1833,6 +1835,26 @@ coconut_exceptions = (
     "CoconutWarning",
 )
 
+# the built-ins that are classes, which Python's own isinstance accepts (see isinstance_calls_proc in the compiler)
+builtin_classes = frozenset((
+    "bool", "bytearray", "bytes",
+    "classmethod", "complex",
+    "dict",
+    "enumerate",
+    "filter", "float", "frozenset",
+    "int",
+    "list",
+    "map", "memoryview",
+    "object",
+    "property",
+    "range", "reversed",
+    "set", "slice", "staticmethod", "str", "super",
+    "tuple", "type",
+    "zip",
+    "Expected", "count", "cycle", "frozendict", "multiset",
+    "py_bytes", "py_dict", "py_int", "py_object", "py_str",
+) + python_exceptions + coconut_exceptions)
+
 # the names besides those that start with _coconut that type checkers see the header's import * as importing, which are all of
 #  the public ones in __coconut__/__init__.pyi (which header_test.py checks)
 type_checked_builtins = tuple(
@@ -1842,6 +1864,8 @@ type_checked_builtins = tuple(
     "MYPY",
     "enumerate",
     "filter",
+    "isinstance",
+    "issubclass",
     "map",
     "max",
     "min",

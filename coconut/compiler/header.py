@@ -1032,7 +1032,7 @@ def _coconut_unionable(obj):
         return obj
     if _coconut.getattr(obj, "__origin__", None) is _coconut.getattr(_coconut.typing, "Union", _coconut_type_union):
         return _coconut_type_union(obj.__args__)
-    if obj is None or _coconut.isinstance(obj, (_coconut_type, _coconut.getattr(_coconut.types, "ClassType", _coconut_type))) or _coconut_type(obj).__module__ in ("typing", "typing_extensions"):
+    if obj is None or _coconut.isinstance(obj, (_coconut_type, _coconut.getattr(_coconut.types, "ClassType", _coconut_type))) or _coconut_type(obj).__module__ in ("typing", "typing_extensions") or _coconut_is_type_alias(obj):
         return _coconut_type_union((obj,))
     return obj
             ''',
@@ -1161,7 +1161,7 @@ def aclose(self):
     extra_format_dict = dict(
         # when anything is added to this list it must also be added to *both* __coconut__ stub files
         #  (other than op_protocols, which only the files that use them import)
-        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}{unpack_comma}{yield_from_comma}{def_params_comma}{unionable_comma}{except_star_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_iter, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_lambda_partial, _coconut_builtin_partial, _coconut_left_section, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_pattern_calls, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_mark_new_as_match, _coconut_match_params, _coconut_new_match_params, _coconut_gen_return, _coconut_returning_gen, _coconut_lazy_list, _coconut_self_match_types, _coconut_self_match, _coconut_iterable_types, _coconut_match_take, _coconut_match_rest, _coconut_match_iterators, _coconut_pattern_iterators, _coconut_caught, _coconut_except_if, _coconut_is_data_type, _coconut_match_fields, _coconut_match_data_fields, _coconut_matched_fields, _coconut_tuple_getitem, _coconut_tuple_len, _coconut_fields_eq, _coconut_fields_hash, _coconut_all_fields, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_chain_op, _coconut_data_reduce, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_mk_dict, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_chain, _coconut_multiset, _coconut_frozendict, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_update_target, _coconut_match_signature, _coconut_implicit_lambda, _coconut_lazy_annotate_def, _coconut_lazy_annotated, _coconut_lazy_annotated_method, _coconut_lazy_annotated_in, _coconut_lazy_annotate_namespace, _coconut_type_alias, _coconut_star_import, _coconut_header_vars".format(**format_dict),
+        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}{unpack_comma}{yield_from_comma}{def_params_comma}{unionable_comma}{except_star_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_iter, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_lambda_partial, _coconut_builtin_partial, _coconut_left_section, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_pattern_calls, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_mark_new_as_match, _coconut_match_params, _coconut_new_match_params, _coconut_gen_return, _coconut_returning_gen, _coconut_lazy_list, _coconut_isinstance, _coconut_checkable, _coconut_matched_class, _coconut_self_match_types, _coconut_self_match, _coconut_iterable_types, _coconut_match_take, _coconut_match_rest, _coconut_match_iterators, _coconut_pattern_iterators, _coconut_caught, _coconut_except_if, _coconut_is_data_type, _coconut_match_fields, _coconut_match_data_fields, _coconut_matched_fields, _coconut_tuple_getitem, _coconut_tuple_len, _coconut_fields_eq, _coconut_fields_hash, _coconut_all_fields, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_chain_op, _coconut_data_reduce, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_mk_dict, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_chain, _coconut_multiset, _coconut_frozendict, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_update_target, _coconut_match_signature, _coconut_implicit_lambda, _coconut_lazy_annotate_def, _coconut_lazy_annotated, _coconut_lazy_annotated_method, _coconut_lazy_annotated_in, _coconut_lazy_annotate_namespace, _coconut_type_alias, _coconut_star_import, _coconut_header_vars".format(**format_dict),
         # (these go in the function in the header that makes _coconut.typing)
         import_typing=pycondition(
             (3, 5),
@@ -1321,8 +1321,35 @@ def NamedTuple(name, fields):
         # (for the operators' protocols, so that they don't need typing_extensions either)
         def_Protocol=pycondition(
             (3, 8),
-            if_ge="from typing import Protocol as _coconut_Protocol",
-            if_lt="_coconut_Protocol = _coconut.typing.Protocol",
+            if_ge="from typing import Protocol as _coconut_Protocol, runtime_checkable as _coconut_runtime_checkable",
+            if_lt='''
+_coconut_Protocol = _coconut.typing.Protocol
+if _coconut.hasattr(_coconut.typing, "runtime_checkable"):
+    _coconut_runtime_checkable = _coconut.typing.runtime_checkable
+else:
+    Generic = _coconut.getattr(_coconut.typing, "Generic", None)
+    class _coconut_ProtocolMeta(_coconut_type(_coconut.abc.Sequence) if Generic is None or _coconut_type(Generic) is _coconut_type else _coconut_type(Generic)):
+        """The type of the protocols that operators in types are where there's no typing_extensions, which is what has runtime-checkable protocols below Python 3.8."""
+        def __instancecheck__(cls, obj):
+            return _coconut_ProtocolMeta.__subclasscheck__(cls, obj.__class__)
+        def __subclasscheck__(cls, subcls):
+            methods = cls.__dict__.get("_coconut_op_methods")
+            if methods is not None:
+                return _coconut.all(_coconut.getattr(subcls, method, None) is not None for method in methods)
+            if _coconut_OpProtocol in cls.__bases__:
+                raise _coconut.TypeError("Instance and class checks can only be used with @runtime_checkable protocols")
+            if cls is _coconut_OpProtocol or _coconut.typing.Protocol not in cls.__bases__:
+                return _coconut.super(_coconut_ProtocolMeta, cls).__subclasscheck__(subcls)
+            # (what an &: makes)
+            bases = [base for base in cls.__bases__ if base is not _coconut.typing.Protocol and base is not Generic]
+            if _coconut.any(_coconut.issubclass(base, _coconut.typing.Protocol) and not _coconut.isinstance(base, _coconut_ProtocolMeta) for base in bases):
+                raise _coconut.TypeError("Instance and class checks for protocols need the typing_extensions package below Python 3.8")
+            return _coconut.all(_coconut.issubclass(subcls, base) for base in bases)
+    _coconut_Protocol = _coconut_OpProtocol = _coconut_ProtocolMeta(_coconut_py_str("_coconut_OpProtocol"), (_coconut_Protocol,), _coconut_py_dict())
+    def _coconut_runtime_checkable(cls):
+        cls._coconut_op_methods = [name for name, value in cls.__dict__.items() if _coconut.isinstance(value, _coconut.types.FunctionType)]
+        return cls
+            ''',
             indent=1,
         ),
         op_protocols=", ".join(op_protocols),

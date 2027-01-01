@@ -2067,14 +2067,18 @@ class Command(object):
             #  are also shown at the start of the case's body (see Matcher.guards_for_type_checkers), twice, at the same
             #  Coconut line, so identical messages, but for where they are in the compiled code, are only shown once)
             shown_msgs = set()
-            copied_errors = CopiedErrors()
+            mypy_lines = list(mypy_run(args))
+            mypy_locations = [(mypy_location_regex.match(line.split("\n", 1)[0]), line) for line, _ in mypy_lines]
+            copied_errors = CopiedErrors([
+                ((location.group("path"), int(location.group("ln")) - 1), line) for location, line in mypy_locations if location
+            ])
             hidden_notes_location = None
             num_hidden = 0
             # (so MyPy's count of the errors has to wait until we know which of them are shown)
             error_count_match = None
             paths_with_errs = set()
             paths_with_hidden_errs = set()
-            for line, is_err in mypy_run(args):
+            for line, is_err in mypy_lines:
                 line = line.rstrip()
                 if code is None:  # file
                     line = mypy_wrapped_message_start_regex.sub(r"\1 ", line)

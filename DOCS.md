@@ -404,6 +404,8 @@ To make Coconut built-ins universal across Python versions, Coconut makes availa
 - `py_sum`
 - `py_pow`
 - `py_round`
+- `py_isinstance`
+- `py_issubclass`
 
 _Note: Coconut's `repr` can be somewhat tricky, as it will attempt to remove the `u` before reprs of unicode strings on Python 2, but will not always be able to do so if the unicode string is nested. `!r`, `!a`, and `=` in f-strings use Coconut's `repr` on Python 2 as well._
 
@@ -477,6 +479,7 @@ The issues which will cause `--strict` to throw an error are below. Coconut also
 - use of `:` instead of `<:` to specify upper bounds in [Coconut's type parameter syntax](#type-parameter-syntax)
 - use of the forms of `typing` that [Coconut's type syntax](#enhanced-type-annotation) replaces (`Callable`, `Optional`, `Union`, fixed-length `Tuple`, `Sequence`, and `Iterable`) in type annotations, `type` statements, and [type expressions](#type-expressions), as in `Optional[int]` rather than `int?` (the error says what to write instead)
 - calls of the built-in `type` that look like [type expressions](#type-expressions), such as `type (+)` or `type (int)[]` (use `:type (+)` for the type, or `type(+)`, without the space, for the call), and ones after a `:` that starts a slice, as in `Box[:type (int)]` (use `Box[(:type (int))]` for the type, or `Box[:type(int)]` for the slice)
+- [operator functions](#operator-functions) in an [`&:`](#protocol-intersection) that's outside of a type, as in `isinstance(x, (+) &: (*))` or `Arith = (+) &: (*)`, where they mean operator `Protocol`s (use a [type expression](#type-expressions), as in `isinstance(x, :type (+) &: (*))`, or a `type` statement, as in `type Arith = (+) &: (*)`)
 - comparisons of a [type expression](#type-expressions), such as `type x == int` or `type x is int`, which is never equal to anything else (use `type(x)`, with parentheses, for the type that a value has)
 - code that looks like it uses the keyword `matches` or `match`, but [uses a variable with that name instead](#handling-keywordvariable-name-overlap), since it's valid Python: `:matches` where the `:` is that of a dict, slice, type annotation, `if`, or `while`, as in `{x :matches (1, 2)}` (use `{(x matches (1, 2))}` for the test, or `{x: matches(1, 2)}` for the dict), or where it starts the format specification of an `f`-string, as in `f"{x :matches (1, 2)}"`, and `match [a, b] = xs` (use `:match [a, b] = xs` for the [destructuring assignment](#destructuring-assignment), or `match[a, b] = xs`, without the space, for the assignment to an item)
 - lambdas that look like function types outside of a type annotation, as in `cast(int -> str, f)` or `class T(Box[int -> str])`, [implicit partials](#implicit-partial-application) that look like sequence types in the subscripts of base classes, as in `class T(Box[int[]])`, and implicit partials that index built-in types, or types that the same file defines, anywhere else outside of a type annotation, as in `Ints = int[]` or `cast(Item[], xs)` (use a [type expression](#type-expressions), as in `class T(Box[type int -> str])` or `cast(type Item[], xs)`)
@@ -1194,7 +1197,7 @@ None if (result := could_be_none()) is None else result.attr[index].method()
 
 Coconut uses the `&:` operator to indicate protocol intersection. That is, for two [`typing.Protocol`s](https://docs.python.org/3/library/typing.html#typing.Protocol) `Protocol1` and `Protocol2`, `Protocol1 &: Protocol2` is equivalent to a `Protocol` that combines the requirements of both `Protocol1` and `Protocol2`.
 
-The recommended way to use Coconut's protocol intersection operator is in combination with Coconut's [operator `Protocol`s](#supported-protocols). Note, however, that while `&:` will work anywhere, operator `Protocol`s will only work inside type annotations and [`type` statements](#enhanced-type-annotation) (which means, for example, you'll need to do `type HasAdd = (+)` instead of just `HasAdd = (+)`).
+The recommended way to use Coconut's protocol intersection operator is in combination with Coconut's [operator `Protocol`s](#supported-protocols). Note, however, that while `&:` will work anywhere, operator `Protocol`s on their own will only work inside type annotations, [`type` statements](#enhanced-type-annotation), and [type expressions](#type-expressions) (which means, for example, you'll need to do `type HasAdd = (+)` instead of just `HasAdd = (+)`). As part of an `&:`, they work anywhere too, as in `isinstance(x, (+) &: (*))`, but Coconut will warn about that (or, with [`--strict`](#strict-mode), raise an error) and suggest a type expression (`isinstance(x, :type (+) &: (*))`) or a `type` statement (`type Arith = (+) &: (*)`) instead, except for an entire base class, as in `class Vec((+) &: (*))`, which can't be either of those.
 
 As with anything else in a type annotation or `type` statement, the protocols can be defined after it or only be imported for type checkers, in an `if TYPE_CHECKING:` block (in which cases what it evaluates to is a type alias for the intersection rather than the intersection itself), but Pyright will still report using one with `&:` before it's defined as an error.
 
@@ -1202,7 +1205,7 @@ Though Python doesn't let a class inherit from a type alias, which is what `&:` 
 
 Each `&:` makes a `Protocol` of its own, which usually makes no difference, since type checkers compare protocols by what's in them. Pyright does need the types of mutable attributes to be exactly the same, however, so for an attribute of a `Protocol` and of a class that implements it, define the type once in a `type` statement (e.g. `type CanAddAndSub = (+) &: (-)`) and use that for both.
 
-If all of the protocols are [`@runtime_checkable`](https://docs.python.org/3/library/typing.html#typing.runtime_checkable), so is their intersection, as in `isinstance(obj, Protocol1 &: Protocol2)`. Type checkers always let you use an intersection with `isinstance`, but if any of the protocols isn't runtime-checkable, that can raise a `TypeError`.
+If all of the protocols are [`@runtime_checkable`](https://docs.python.org/3/library/typing.html#typing.runtime_checkable), so is their intersection, as in `isinstance(obj, Protocol1 &: Protocol2)`. That includes [most of Coconut's operator `Protocol`s](#supported-protocols), as in `isinstance(obj, :type (+) &: (*))`. Type checkers always let you use an intersection with `isinstance`, but if any of the protocols isn't runtime-checkable, that can raise a `TypeError`.
 
 See Coconut's [enhanced type annotation](#enhanced-type-annotation) for more information on how Coconut handles type annotations more generally.
 
@@ -1456,6 +1459,7 @@ Anything that's a pattern, a key, or (in a sequence, iterable, or string split) 
   - Classes or Data Types (`<name>(<args>)`): will match as a data type if given [a Coconut `data` type](#data) (or a tuple of Coconut data types) and a class otherwise. Since a data type pattern matches the data type's fields, an empty pattern like `Const()` never matches a `Const` data type with required fields; Coconut warns about that (or, with `--strict`, raises an error), since `class Const()` or `Const(*_)` is what checks only the type. Likewise, since the fields that a data pattern leaves out have to have their defaults (see `data <name>(<args>)` below), Coconut warns about a pattern like `Pair(a=x)` that leaves out a required field of `data Pair(a, b)`, which never matches; `class Pair(a=x)` (which, as below, only looks at the fields it names), `Pair(a=x, **_)`, and `Pair(a=x, b=_)` match any value of `b`. If all of the fields have defaults, as in `data State(a=1)`, `State()` does match, but only a `State` with the defaults, so Coconut warns about that too: use `class State()` or `State(*_)` to check only the type, or `data State()` to match only the defaults without the warning. It also warns about a pattern that has more positional patterns than the data type has fields, or names a field that it doesn't have, as in `Pair(1, 2, 3)` or `Pair(1, 2, c=3)`, which never match either, unless something in the file could give a `Pair` more fields or attributes, such as a subclass. Coconut can only tell these for `Expected` and data types defined in the same file, but [type checkers](#type-checking) also report patterns with only positional or only keyword arguments (or none) that never match data types from other files.
   - Data Types (`data <name>(<args>)`): will check that whatever is in that position is of data type `<name>` and will match the attributes to `<args>`. Generally, `data <name>(<args>)` will match any data type that could have been constructed with `makedata(<name>, <args>)`. Includes support for positional arguments, named arguments, default arguments, starred arguments, and double-starred arguments (e.g. `data MyData(x=<some_pattern>, **rest)`, which matches `rest` against a `dict` of all the remaining attributes not matched by the other arguments, allowing those attributes to have any value). Also supports strict attributes by prepending a dot to the attribute name that raises `AttributeError` if the attribute is not present rather than failing the match (e.g. `data MyData(.my_attr=<some_pattern>)`).
   - Classes (`class <name>(<args>)`): does [PEP-634-style class matching](https://peps.python.org/pep-0634/#class-patterns). Thus, positional arguments match the attributes that the class lists in `__match_args__`, and matching an instance of a class that doesn't list enough of them raises a `TypeError`, so match the attributes of a class without a `__match_args__` by name instead (`date(year=2026)`, not `date(2026)`). Also supports strict attribute matching and double-starred arguments (which match against a `dict` of the remaining attributes in `__match_args__`) as above.
+  - In all three of these, `<name>` can also be a [type alias](#enhanced-type-annotation), which is the same as using what it stands for. For example, with `type Num = int | float`, `class Num()` matches any `int` or `float` (see [`isinstance`](#isinstance-and-issubclass)).
   - Anonymous Named Tuples (`(<name>=<pattern>, ...)`): checks that the object is a `tuple` of the given length with the given attributes. For matching [anonymous `namedtuple`s](#anonymous-namedtuples).
 - Dict Destructuring:
   - Dicts (`{<key>: <value>, ...}`): will match any mapping (`collections.abc.Mapping`) with the given keys and values that match the value patterns, whatever other keys it has, so `{}` matches any mapping. Keys must be constants, equality checks, or tuples of those, as in `{(0, 1): x}` or `{("size", ==n): x}`.
@@ -3171,7 +3175,7 @@ Additionally, many of Coconut's [operator functions](#operator-functions) will c
 
 _Note: The transformation to `Union` is not done on `--target 3.10` and above, as Python 3.10 has native [PEP 604](https://peps.python.org/pep-0604/) support._
 
-Outside of type annotations, `type` statements, [type expressions](#type-expressions), and type parameters, `|` is Python's own operator, since Coconut can't tell whether it's between types or between, e.g., ints or sets. The exceptions are the type in a call of `isinstance`, `issubclass`, or `typing.cast`, and the value of a variable annotated as a `typing.TypeAlias`, where `A | B` works on every target, as in `isinstance(x, A | B)`, ``x `isinstance` (A | B)``, `xs |> filter$(isinstance$(?, A | B))`, `cast(A | B, x)`, or `AB: TypeAlias = A | B`. Anywhere else, `A | B` needs Python 3.10+ at runtime. On targets below 3.10, use a [type alias or type expression](#type-expressions) instead, as in `class ABox(Box[type A | B])`, or, for types that will be given to `isinstance`, a tuple of them, as in `types = (A, B)`.
+Outside of type annotations, `type` statements, [type expressions](#type-expressions), and type parameters, `|` is Python's own operator, since Coconut can't tell whether it's between types or between, e.g., ints or sets. The exceptions are the type in a call of `isinstance`, `issubclass`, or `typing.cast`, and the value of a variable annotated as a `typing.TypeAlias`, where `A | B` works on every target, as in `isinstance(x, A | B)`, ``x `isinstance` (A | B)``, `xs |> filter$(isinstance$(?, A | B))`, `cast(A | B, x)`, or `AB: TypeAlias = A | B`. Anywhere else, `A | B` needs Python 3.10+ at runtime. On targets below 3.10, use a [type alias or type expression](#type-expressions) instead, as in `class ABox(Box[type A | B])`, which [`isinstance` and `issubclass`](#isinstance-and-issubclass) accept too.
 
 In a type annotation, `|` is still Python's own operator where it might not be between types, namely inside a call, a subscript, or the metadata of an `Annotated`, as in `Annotated[int, re.I | re.M]` (or `Annotated[str, Field(flags=re.I | re.M)]`). `|` between types works there too, on every target.
 
@@ -3200,6 +3204,7 @@ As with Python 3.12's `type` statement, the value of a type alias is only evalua
 
 To use Coconut's type syntax outside of type annotations, you can use a type alias or, without having to name the type, a [type expression](#type-expressions):
 
+- **To check whether something is of that type**, pass the type alias itself to [`isinstance`](#isinstance-and-issubclass), or use it in a [class pattern](#match), as long as the type is one that `isinstance` accepts.
 - **Where a type is expected**, pass the type alias itself, as in `cast(P, x)` for `type P = (int; str)`, which type checkers understand (at runtime, `typing.cast` ignores its first argument), rather than `P.__value__`, which type checkers reject there.
 - **To write a function that takes any type like that**, annotate the parameter with [`TypeForm`](https://peps.python.org/pep-0747/) (in `typing` on Python 3.15+ and in `typing_extensions` on Python 3.9+), as in `def decode[A](tp: TypeForm[A], x: object) -> A`, since type checkers only accept classes, not type aliases, for `type[A]`.
 - **For the `typing` form itself at runtime** (e.g. to inspect it or to check values against it), use `.__value__`: `P.__value__` is `typing.Tuple[int, str]`. Since Coconut can't provide all of `typing` at runtime below Python 3.5, that only works on Python 3.5 and above.
@@ -3306,6 +3311,8 @@ class CanAddAndSub(typing.Protocol, typing.Generic[T, U, V]):
     def __neg__(self: T) -> V:
         raise NotImplementedError
 ```
+
+All of these except for `(<)`, `(<=)`, `(>)`, and `(>=)` are [`@runtime_checkable`](https://docs.python.org/3/library/typing.html#typing.runtime_checkable), so they can be used with [`isinstance`](#isinstance-and-issubclass) and in [class patterns](#match), as can any [intersections](#protocol-intersection) of them, as in `isinstance(x, :type (+) &: (*))`. As with any other `Protocol`, that only checks whether the methods exist, not what they accept or return. So `"a"` passes the check for `(*)`, since `"a" * 2` works, and `{1}` doesn't pass the one for `(-)`, since sets don't have a `__neg__`. Every object in Python has the methods for `(<)`, `(<=)`, `(>)`, and `(>=)`, even if all they do is say that they don't support what they're given, so checking for one of those would always pass, and raises a `TypeError` instead.
 
 ### Type Expressions
 
@@ -3772,7 +3779,7 @@ Type checkers see the signature that a pattern-matching function's patterns give
 - **When a function is seen as taking anything.** That's the case for methods, decorated pattern-matching functions, pattern-matching functions that an [`addpattern def`](#addpattern-functions) adds patterns to (in the same file), and the function that `addpattern def` makes. It's also the case for every pattern-matching function on targets below Python 3.5, and when compiling for MyPy (with [`--mypy` or `--use-mypy-types`](#mypy-integration)), since MyPy doesn't allow redefining a function with a different signature, which is how type checkers are shown the signature.
 - **View patterns.** Applying a pattern-matching function to something its patterns don't match in a [view pattern](#match), as in `match f -> n in "a"`, isn't an error, since there that just means the view pattern doesn't match.
 
-At runtime, [`inspect.signature`](https://docs.python.org/3/library/inspect.html#inspect.signature) (and so `help`) shows the arguments that a pattern-matching function (including a method, a statement lambda, or what [`addpattern def`](#addpattern-functions) makes) can be called with. Since that's how many libraries find out what to pass to a function, pattern-matching functions work as [pytest](https://docs.pytest.org/) tests and fixtures, with [Hypothesis](https://hypothesis.readthedocs.io/)'s `@given`, as [FastAPI](https://fastapi.tiangolo.com/) endpoints, or as [Typer](https://typer.tiangolo.com/) commands. In the signature:
+At runtime, [`inspect.signature`](https://docs.python.org/3/library/inspect.html#inspect.signature) (and so `help`) shows the arguments that a pattern-matching function (including a method, a statement lambda, the constructor of a [`match data`](#match-data) type, or what [`addpattern def`](#addpattern-functions) makes) can be called with. Since that's how many libraries find out what to pass to a function, pattern-matching functions work as [pytest](https://docs.pytest.org/) tests and fixtures, with [Hypothesis](https://hypothesis.readthedocs.io/)'s `@given`, as [FastAPI](https://fastapi.tiangolo.com/) endpoints, or as [Typer](https://typer.tiangolo.com/) commands. In the signature:
 - An argument whose pattern has a variable name has that name, and any other has a name that starts with `_coconut` and is positional-only, as are the arguments before it.
 - A default that's an immutable literal (such as `1`, `"a"`, or `None`) is shown as it is. Any other default is only evaluated when the function is called, so it's shown as `...`, for which the signature has a special object (not Python's `...`) that, when passed to the function, makes it use its default. Libraries that convert defaults to another type, as Typer does, thus need a literal default.
 - For a function with several cases (from `case def` or `addpattern def`), the arguments that all of the cases start with are shown, followed by `*args` and `**kwargs` parameters for whatever else some of them take. A `case def` with exactly one `type(...)` signature shows that signature instead, with the defaults that its cases have.
@@ -6514,6 +6521,63 @@ else:
             return 1
         else:
             return n * factorial(n-1)
+```
+
+#### `isinstance` and `issubclass`
+
+**isinstance**(_obj_, _class\_or\_tuple_)
+
+**issubclass**(_cls_, _class\_or\_tuple_)
+
+Coconut's `isinstance` and `issubclass` do the same thing as Python's, except that anywhere that Python's accept a class, including in a tuple or a union, they also accept a type alias, from a [`type` statement](#enhanced-type-annotation) or a [type expression](#type-expressions), and check for what it stands for. [Class and data patterns](#match) and the `handle` and `expect_error` methods of [`Expected`](#expected) accept type aliases in the same way. For Python's versions, use `py_isinstance` and `py_issubclass`.
+
+What a type alias stands for still has to be something that Python's `isinstance` accepts, such as a class, a union of classes, or a [`Protocol`](#supported-protocols) that's [`@runtime_checkable`](https://docs.python.org/3/library/typing.html#typing.runtime_checkable). A type like `int[]` isn't (since it's a `Sequence[int]`, and checking that would need to look at all of the items), and raises the same `TypeError` as it does in Python. Type aliases are only evaluated when they're needed, so `isinstance(1, (int, Alias))` doesn't evaluate `Alias`.
+
+Type checkers use these checks to narrow types, just as they do for classes, when the type alias is from the same file. They don't know what a type alias from another file stands for here, so they accept it, but they don't narrow anything to it, and MyPy takes it to match nothing, so it doesn't check code that only runs when it does.
+
+##### Example
+
+**Coconut:**
+```coconut
+type Number = int | float
+type Arithmetic = (+) &: (*)
+
+assert isinstance(1.5, Number)
+assert not isinstance("1.5", Number)
+assert issubclass(bool, (str, Number))
+assert isinstance(1.5, Arithmetic)
+assert not isinstance({1}, Arithmetic)
+
+case def describe:
+    case(Number()) = "a number"
+    case(_) = "something else"
+
+assert describe(2) == "a number"
+```
+
+**Python:**
+```coconut_python
+from typing import Protocol, runtime_checkable
+
+Number = (int, float)
+
+@runtime_checkable
+class Arithmetic(Protocol):
+    def __add__(self, other): ...
+    def __mul__(self, other): ...
+
+assert isinstance(1.5, Number)
+assert not isinstance("1.5", Number)
+assert issubclass(bool, (str, Number))
+assert isinstance(1.5, Arithmetic)
+assert not isinstance({1}, Arithmetic)
+
+def describe(x):
+    if isinstance(x, Number):
+        return "a number"
+    return "something else"
+
+assert describe(2) == "a number"
 ```
 
 #### `reveal_type` and `reveal_locals`

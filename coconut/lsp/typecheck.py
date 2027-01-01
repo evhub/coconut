@@ -427,7 +427,6 @@ def parse_mypy_output(output, target, source, compiled, cwd=None):
     target_norm = _canonical(target)
     diagnostics = []
     seen = set()
-    copied_errors = CopiedErrors()
     hidden_notes_line = None
     matches = []
     for line in output.splitlines():
@@ -439,6 +438,7 @@ def parse_mypy_output(output, target, source, compiled, cwd=None):
             path = os.path.join(cwd, path)
         if _canonical(path) == target_norm:
             matches.append(m)
+    copied_errors = CopiedErrors([((target_norm, int(m.group("line")) - 1), m.group("msg")) for m in matches])
     skip = unneeded_ignore_reports_to_skip(doc, [
         (int(m.group("line")) - 1, m.group("msg"), m)
         for m in matches

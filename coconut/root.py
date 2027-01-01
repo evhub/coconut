@@ -26,7 +26,7 @@ import sys as _coconut_sys
 VERSION = "3.4.0"
 VERSION_NAME = None
 # False for release, int >= 1 for develop
-DEVELOP = 135
+DEVELOP = 136
 ALPHA = False  # for pre releases rather than post releases
 
 assert DEVELOP is False or DEVELOP >= 1, "DEVELOP must be False or an int >= 1"
@@ -76,9 +76,9 @@ def _coconut_wraps(base_func):
 #  starts from the original built-ins rather than wrapping Coconut's versions again (#400), while all the other
 #  built-ins stay looked up in builtins, so that patching them there (e.g. mock.patch("builtins.open")) works (#402);
 #  so if a new reassignment of a built-in is added to the header, it should be added here too
-_base_py3_header = r'''from builtins import dict, map, super, zip, filter, reversed, enumerate, min, max
-py_bytes, py_chr, py_dict, py_hex, py_input, py_int, py_map, py_object, py_oct, py_open, py_print, py_range, py_str, py_super, py_zip, py_filter, py_reversed, py_enumerate, py_repr, py_min, py_max, py_round = bytes, chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, repr, min, max, round
-_coconut_py_str, _coconut_py_super, _coconut_py_dict, _coconut_py_min, _coconut_py_max, _coconut_type = str, super, dict, min, max, type
+_base_py3_header = r'''from builtins import dict, map, super, zip, filter, reversed, enumerate, min, max, isinstance, issubclass
+py_bytes, py_chr, py_dict, py_hex, py_input, py_int, py_map, py_object, py_oct, py_open, py_print, py_range, py_str, py_super, py_zip, py_filter, py_reversed, py_enumerate, py_repr, py_min, py_max, py_round, py_isinstance, py_issubclass = bytes, chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, repr, min, max, round, isinstance, issubclass
+_coconut_py_str, _coconut_py_super, _coconut_py_dict, _coconut_py_min, _coconut_py_max, _coconut_py_isinstance, _coconut_py_issubclass, _coconut_type = str, super, dict, min, max, isinstance, issubclass, type
 exec("_coconut_exec = exec")
 class _coconut_partial(_coconut_functools.partial):
     if "__init__" in _coconut_functools.partial.__dict__:  # PyPy's has to be called
@@ -101,9 +101,9 @@ class _coconut_partial(_coconut_functools.partial):
 '''
 
 # if a new assignment is added below, a new builtins import should be added alongside it
-_base_py2_header = r'''from __builtin__ import chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, raw_input, xrange, repr, long, min, max, type, sum, pow, round
-py_bytes, py_chr, py_dict, py_hex, py_input, py_int, py_map, py_object, py_oct, py_open, py_print, py_range, py_str, py_super, py_zip, py_filter, py_reversed, py_enumerate, py_raw_input, py_xrange, py_repr, py_min, py_max, py_sum, py_pow, py_round = bytes, chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, raw_input, xrange, repr, min, max, sum, pow, round
-_coconut_py_raw_input, _coconut_py_xrange, _coconut_py_int, _coconut_py_long, _coconut_py_print, _coconut_py_str, _coconut_py_super, _coconut_py_unicode, _coconut_py_repr, _coconut_py_dict, _coconut_py_bytes, _coconut_py_min, _coconut_py_max, _coconut_py_sum, _coconut_py_pow, _coconut_type = raw_input, xrange, int, long, print, str, super, unicode, repr, dict, bytes, min, max, sum, pow, type
+_base_py2_header = r'''from __builtin__ import chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, raw_input, xrange, repr, long, min, max, type, sum, pow, round, isinstance, issubclass
+py_bytes, py_chr, py_dict, py_hex, py_input, py_int, py_map, py_object, py_oct, py_open, py_print, py_range, py_str, py_super, py_zip, py_filter, py_reversed, py_enumerate, py_raw_input, py_xrange, py_repr, py_min, py_max, py_sum, py_pow, py_round, py_isinstance, py_issubclass = bytes, chr, dict, hex, input, int, map, object, oct, open, print, range, str, super, zip, filter, reversed, enumerate, raw_input, xrange, repr, min, max, sum, pow, round, isinstance, issubclass
+_coconut_py_raw_input, _coconut_py_xrange, _coconut_py_int, _coconut_py_long, _coconut_py_print, _coconut_py_str, _coconut_py_super, _coconut_py_unicode, _coconut_py_repr, _coconut_py_dict, _coconut_py_bytes, _coconut_py_min, _coconut_py_max, _coconut_py_sum, _coconut_py_pow, _coconut_py_isinstance, _coconut_py_issubclass, _coconut_type = raw_input, xrange, int, long, print, str, super, unicode, repr, dict, bytes, min, max, sum, pow, isinstance, issubclass, type
 from collections import Sequence as _coconut_Sequence
 from future_builtins import *
 chr, str = unichr, unicode
