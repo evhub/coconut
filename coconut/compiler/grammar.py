@@ -2847,6 +2847,10 @@ class Grammar(object):
             general_stmt_lambdef
             | match_stmt_lambdef
         ) + (
+            # (where the rest of an assignment can't be parsed, as in '(def () => x = `f` y) |> g' when trying to parse the parentheses
+            #  as a section with an infix function, this would only be its target)
+            ~regex_item(r"=(?![=>])")
+        ) + (
             fixto(FollowedBy(comma), ",")
             | fixto(always_match, "")
         ) + stores_loc_item

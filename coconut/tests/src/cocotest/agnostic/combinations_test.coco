@@ -77,6 +77,27 @@ def statement_lambda_test() -> bool:
         base = 2
         three = logged(1) + (def (x=base) => x)()
     assert Defaults.size is False and Defaults.three == 3
+    if logged(0):
+        pass
+    elif (def (x=logged(1)) => x)():
+        assert log[-2:] == [0, 1]
+    i = 0
+    while (def (x=i) => x)() < 3:
+        i += 1
+    while (copyclosure def () => i)() < 6:
+        i += 1
+    assert i == 6
+    try:
+        assert logged(i), (def (x=logged(7)) => x)()
+        raise ValueError
+    except (def (x=log[-1]) => ValueError if x == 6 else ())():
+        pass
+
+    # (the names in the patterns of two functions don't have anything to do with each other)
+    match def nested_match([w], z=(match def ([w], z=5) => w + z)([1])) = w + z
+    assert nested_match([1]) == 7
+    (def () => x = `logged` i; x)() |> logged
+    assert log[-2:] == [6, 6]
 
     # (and so that what a copyclosure one copies includes what was bound earlier in the same statement)
     x = 100
@@ -89,7 +110,9 @@ def statement_lambda_test() -> bool:
         z = 1
         with entering(5) as z, entering((copyclosure def (y) => y + z + len([y]))(1)) as got:
             pass
-    assert Copied.got == 7
+        with entering(5) as z, entering((copyclosure match def ([x], y=z) => x + y + z)([1])) as got_match:
+            pass
+    assert Copied.got == 7 and Copied.got_match == 11, Copied.got_match
     return True
 
 

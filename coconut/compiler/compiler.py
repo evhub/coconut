@@ -2667,7 +2667,9 @@ class Compiler(Grammar, CompilerSettings):
         names = []
         code_pieces = list(code_pieces)
         while code_pieces:
-            code, _ = self.unhide_code(self.with_raw_funcdefs(code_pieces.pop(0)))
+            # (without what marks a function that matches patterns, scoping.py knows that it's one)
+            code = self.raw_funcdef_prefix_regex.sub("", self.with_raw_funcdefs(code_pieces.pop(0)))
+            code, _ = self.unhide_code(code)
             first_new_name = len(names)
             for name in word_regex.findall(code):
                 if name not in names:
@@ -17270,7 +17272,7 @@ if TYPE_CHECKING:
     match_comp_call_regex = lazy_compile_regex(r"in \((" + reserved_prefix + r"_\w*)\(")
 
     # what comes before the def of a function that proc_funcdef hasn't processed yet, other than async
-    raw_funcdef_prefix_regex = lazy_compile_regex(r"\b(?:(?:copyclosure|recursive|addpattern)\s+|(?:matchsig|matchself|case)\s+\d+" + unwrapper + r")+(?=(?:async\s+)?def\b)")
+    raw_funcdef_prefix_regex = lazy_compile_regex(r"\b(?:(?:copyclosure|recursive|addpattern)\s+|(?:matchsig|matchdefaults|matchself|case)\s+\d+" + unwrapper + r")+(?=(?:async\s+)?def\b)")
 
     def show_names_used_in_code_added_before(self, code, names, inside=()):
         """Replace the functions in the given compiled code whose definitions get added before it (those of statement lambdas
@@ -19800,10 +19802,11 @@ if TYPE_CHECKING:
         )
         default_args = []
         default_vars = []
-        if (
-            isinstance(params, str)
-            and not self.enclosing_expr_setnames()
-            and (isinstance(original, InnerText) or self.evaluated_before_regex.search(original, stmt_start, loc))
+        if isinstance(params, str) and (
+            # (which can't be awaited or yielded in the function that builds it)
+            self.yield_or_await_regex.search(self.with_f_str_exprs(params))
+            if self.enclosing_expr_setnames() else
+            isinstance(original, InnerText) or self.evaluated_before_regex.search(original, stmt_start, loc)
         ):
             params, default_args, default_vars = self.extract_lambda_defaults(params, loc)
             defined_in_place = defined_in_place or bool(default_args)
@@ -19915,12 +19918,13 @@ if TYPE_CHECKING:
         return runtime
 
     # what can bind a name in the statement that a lambda is in before the lambda (which, as in 'f(lambda) if (x := y) else z', can
-    #  come before it in the code)
-    binds_in_expr_regex = lazy_compile_regex(r":=|\bas\b")
-    # what can run code before a lambda that comes after it in the same statement, or keep the lambda from being evaluated
-    evaluated_before_regex = lazy_compile_regex(r"[)\]}?]|:=|\b(?:as|and|or|then|else|if)\b")
+    #  come before it in the code), or make a name have another value the next time that the lambda is evaluated
+    binds_in_expr_regex = lazy_compile_regex(r":=|\b(?:as|while)\b")
+    # what can run code before a lambda that comes after it in the same statement, or keep the lambda from being evaluated, or have
+    #  it be evaluated more than once
+    evaluated_before_regex = lazy_compile_regex(r"[)\]}?]|:=|\b(?:as|and|or|then|else|if|elif|while|except)\b|\b(?:assert|with)\b.*,", re.S)
     # what get_code_names finds in the code for a function that isn't a variable
-    not_variable_regex = lazy_compile_regex(r"(?:" + "|".join(keyword_vars + reserved_vars + ("copyclosure", "TYPE_CHECKING")) + r")\Z")
+    not_variable_regex = lazy_compile_regex(r"(?:" + "|".join(keyword_vars + const_vars + reserved_vars + ("copyclosure", "matchsig", "matchdefaults", "matchself", "TYPE_CHECKING")) + r")\Z")
     # a default that's the same no matter when it's evaluated
     constant_default_regex = lazy_compile_regex(r"\s*(?:-?[\d.][\w.]*|None|True|False|\.\.\.|\(\)|\[\]|\{\}|" + strwrapper + r"\d+" + unwrapper + r")\s*\Z")
 
@@ -21103,22 +21107,31 @@ def {name}({params}):{type_comment}
                 "TYPE_CHECKING or (lambda: (" + "".join("lambda: " + setname + ", " for setname in names) + "))",
             ] if names else []
             if contexts:
-                self.add_code_before_replacements[builder_name] = builder_ref + "(" + ", ".join(args) + ")"
+                self.add_code_before_replacements[builder_name] = (
+                    "_coconut.functools.partial(" + builder_ref + "".join(", " + arg for arg in args) + ")"
+                    if default_args else
+                    builder_ref + "(" + ", ".join(args) + ")"
+                )
             elif builder_ref != builder_name:
                 self.add_code_before_replacements[builder_name] = builder_ref
             return args
 
+        # (the defaults go right here, rather than in a replacement, since code can also be added for them)
+        default_args = [default.strip() for default in default_args]
         if contexts:
             self.when_expr_setnames_known(builder_name, contexts, define_builder)
-            return builder_name
+            return builder_name + ("(" + ", ".join(default_args) + ")" if default_args else "")
         else:
             # (in a class body, the builder can't see the variables of the class that a copyclosure lambda copies)
-            args = define_builder([
-                used_name for used_name in self.get_code_names(self.add_code_before[name])
-                if not used_name.startswith(reserved_prefix) and not self.not_variable_regex.match(used_name)
-            ] if is_copyclosure and func_context.get("in_class_body", False) else [])
-            # (the defaults go right here, rather than in a replacement, since code can also be added for them)
-            return builder_name + "(" + ", ".join(args + [default.strip() for default in default_args]) + ")"
+            used_names = []
+            if is_copyclosure and func_context.get("in_class_body", False):
+                func_code = self.add_code_before[name]
+                used_names = Renamer(self, set(
+                    used_name for used_name in self.get_code_names(func_code)
+                    if not used_name.startswith(reserved_prefix) and not self.not_variable_regex.match(used_name)
+                )).get_outer_names(code for code, _ in self.code_used_by([func_code]))
+            args = define_builder(used_names)
+            return builder_name + "(" + ", ".join(args + default_args) + ")"
 
     def decoratable_funcdef_stmt_handle(self, original, loc, tokens, is_async=False, is_stmt_lambda=False):
         """Wrap the given function for later processing."""

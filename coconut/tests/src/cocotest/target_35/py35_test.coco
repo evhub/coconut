@@ -107,6 +107,9 @@ def py35_test() -> bool:
         awaited = ayield(given) |> await where:  # (await isn't given where)
             given = 3
         assert awaited == 3
+        # (the default is awaited where the lambda is, whatever the lambda is in)
+        defaults = [(def (x=await ayield(i)) => (i, x))() for i in range(2)]
+        assert defaults == [(0, 0), (1, 1)]
     loop.run_until_complete(aiter_test())
     assert l == list(range(10)) + list(range(10))
     async def anext_test():

@@ -748,6 +748,7 @@ TimeoutError = _builtins.TimeoutError
 callable = _builtins.callable
 chr = _builtins.chr
 classmethod = _builtins.classmethod
+compile = _builtins.compile
 complex = _builtins.complex
 all = _builtins.all
 any = _builtins.any

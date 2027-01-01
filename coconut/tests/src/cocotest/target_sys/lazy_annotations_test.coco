@@ -358,6 +358,17 @@ class DC:
 # decorators see the annotations of what they decorate as Python 3.14 has them
 seen_annotations: typing.List[typing.Any] = []
 
+# functions in annotations can use the variables of the functions around the annotations, but not those of the class that they're in
+used_inside = "module"
+in_class_too = "module"
+def make_inner_scopes(used_inside: int, in_class_too: int) -> typing.Any:
+    class InnerScopes:
+        in_class_too = -1
+        attr: typing.Annotated[int, tuple((used_inside, in_class_too, i) for i in [in_class_too]), in_class_too]
+        def meth(self, x: typing.Annotated[int, tuple((used_inside, in_class_too, i) for i in [in_class_too]), in_class_too]) = x
+    def inner_scopes(x: typing.Annotated[int, (| used_inside, in_class_too |)]) = x
+    return InnerScopes, inner_scopes
+
 def sees_annotations(func: typing.Any) -> typing.Any:
     seen_annotations.append((func.__name__, dict(func.__annotations__)))
     return func
@@ -741,6 +752,11 @@ def lazy_annotations_test() -> bool:
                 assert False, i
         else:
             assert unset.__annotations__ == {"x": SetLater ?? "SetLater", "return": int}, (i, unset.__annotations__)
+
+    InnerScopes, inner_scopes = make_inner_scopes(1, 2)
+    for annotation in (InnerScopes.__annotations__["attr"], InnerScopes.meth.__annotations__["x"]):
+        assert annotation.__metadata__ == (((1, 2, -1),), -1), annotation
+    assert inner_scopes.__annotations__["x"].__metadata__[0] |> tuple == (1, 2)
 
     # (Python 3.12 gives two functions the same version after enough functions have had their annotations set,
     #  and then crashes when one of them is called where the other was)
