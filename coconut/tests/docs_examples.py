@@ -129,6 +129,7 @@ uses_processes = re.compile(r"\bPool\(|process_map|using_processes")
 
 # the first version of Python that can run each example, if the compiler can't tell (since it isn't about the syntax)
 needs_python = {
+    "ListOrSet: TypeAlias = list[_T] | set[_T]": (3, 9),  # (for list[_T])
     "@functools.cached_property": (3, 8),
     "config = frozendict({\"debug\": False, \"level\": 1})": (3, 15),
     # they have annotations that don't exist when they're run, and only Python 3.14+ evaluates annotations lazily
