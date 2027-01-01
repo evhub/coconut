@@ -12160,12 +12160,15 @@ if TYPE_CHECKING:
         name of the object being updated (_coconut_upd_obj) and of the update's (path, op, value) tuple, which are the
         parameters of the lambda that update_check_lambda makes, or None if it can't be checked."""
         old = "_coconut_upd_obj"
+        # what has the item that the last step gets, if that's what it does, since some types' items can be set to what they never are
+        container = None
         # updating a slice (e.g. of a tuple) can change the length, so only the path is checked
         check_new = True
         for step in path:
             if isinstance(step, str):  # .attr
                 if not self.is_lambda_safe_attr_path(step):
                     return None
+                container = None
                 old += "." + step
             else:  # [index] or [index, ...] (as in update_section_item)
                 indices = [index for index in step if index != ","]
@@ -12175,6 +12178,7 @@ if TYPE_CHECKING:
                     return None
                 if "_coconut.slice(" in index:
                     check_new = False
+                container = old
                 old += "[" + index + "]"
         new_format = update_check_formats.get(op)
         if not check_new or new_format is None or op == "@=" and self.target_info < (3, 5):
@@ -12184,7 +12188,7 @@ if TYPE_CHECKING:
             # a literal's own type is more precise than its type as an item of the update's tuple (e.g. for Literal types)
             value=value if self.is_literal_methodcaller_args(value) else update_var + "[2]",
         )
-        return "_coconut_update_target(" + old + ")(" + new + ")"
+        return "_coconut_update_target(" + old + (", " + container if container else "") + ")(" + new + ")"
 
     def update_check_lambda(self, updates):
         """Get the lambda that type checkers check the given update sections' (path, op, value) tokens with, or None if none
