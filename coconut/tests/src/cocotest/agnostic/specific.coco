@@ -62,6 +62,9 @@ def sig_wrap(func):
     return wrapped
 
 
+match data SigData(x, (a, b), y=3, *, z=[])
+
+
 def signatures_test() -> bool:
     """Tests what inspect.signature shows for pattern-matching functions (which not every version has)."""
     import inspect
@@ -81,6 +84,9 @@ def signatures_test() -> bool:
     assert sig(sig_other_cases) == "(x, *_coconut_match_args, **_coconut_match_kwargs)", sig(sig_other_cases)
     assert sig(sig_typed_cases) == "(n, k=2)", sig(sig_typed_cases)
     assert sig(sig_added) == "(n, *_coconut_match_args, **_coconut_match_kwargs)", sig(sig_added)
+    # pattern-matching data types
+    assert sig(SigData) == "(x, _coconut_match_arg_1, /, y=3, *, z=...)", sig(SigData)
+    assert (SigData(1, (2, 3)) |> tuple) == (1, 2, 3, 3, []) == tuple(SigData(1, [2, 3], y=3, z=[]))
     # methods, partials, and lambdas
     assert sig(SigMethods) == "(x)" and sig(SigMethods.__new__) == "(cls, x)", (sig(SigMethods), sig(SigMethods.__new__))
     assert sig(SigMethods.method) == "(self, _coconut_match_arg_1, /)", sig(SigMethods.method)

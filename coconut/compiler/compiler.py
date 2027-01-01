@@ -12850,7 +12850,14 @@ def __new__({new_cls}, {match_func_paramdef}):
             matching=matching,
             arg_tuple=tuple_str_of(matcher.name_list),
         ))
-        if self.match_func_params_annotated():
+        # (so that inspect.signature shows the patterns' names, as for any other pattern-matching function)
+        match_params = self.get_match_params(loc, matches)
+        if match_params is not None:
+            (params,), _ = match_params
+            num_pos_only, params = params.split(" ", 1)
+            params = str(int(num_pos_only) + 1) + " " + new_cls + (", " + params if params else "")
+            new_def += "if not TYPE_CHECKING: _coconut_match_params(" + self.wrap_str_of(params) + ")(__new__)\n"
+        elif self.match_func_params_annotated():
             new_def += "if not TYPE_CHECKING: _coconut.unannotate_match(__new__)\n"
         replace_def = self.match_data_replace_def(loc, matches, matcher.name_list)
         field_types = self.match_data_field_types(loc, matches, matcher.name_list)

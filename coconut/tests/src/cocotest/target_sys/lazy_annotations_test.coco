@@ -502,7 +502,7 @@ def lazy_annotations_test() -> bool:
     for unannotated in unannotated_funcs:
         assert unannotated.__annotations__ == {} == typing.get_type_hints(unannotated), (unannotated, unannotated.__annotations__)
         assert not getattr(unannotated, "__annotate__", None) or unannotated.__annotate__(1) == {}
-        assert "_coconut" not in str(inspect.signature(unannotated)) or unannotated in (Unannotated.two_names, UnannotatedData.__new__)
+        assert "_coconut" not in str(inspect.signature(unannotated)) or unannotated is Unannotated.two_names
     assert Unannotated.returns.__annotations__ == {"return": Later} == typing.get_type_hints(Unannotated.returns)
     assert WithPrivateNames.__annotations__ == {"y": PrivateU, "z": PrivateU}, WithPrivateNames.__annotations__
     assert WithPrivateNames.attr.__annotations__ == {"x": PrivateU, "return": PrivateU}, WithPrivateNames.attr.__annotations__
