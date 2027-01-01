@@ -2258,6 +2258,25 @@ def in_pattern(original, loc):
     return False
 
 
+def unparenthesized_after_then(original, start, endpoint):
+    """Get (an error message, where) if what's after the last 'then' between start and endpoint is something that has to be in
+    parentheses there, else None."""
+    then_match = None
+    for then_match in re.finditer(r"(?<![\w.])then\b[ \t\x0c]*", top_level_text(original[start:endpoint]) + " ", re.U):
+        pass
+    if then_match is None:
+        return None
+    item_start = min(start + then_match.end(), endpoint)
+    item = re.split(r"(?<![\w.])else\b|\n", top_level_text(original[item_start:]), maxsplit=1, flags=re.U)[0]
+    if re.match(r"if\b", item):
+        what, example = "conditional expression", "(if b then c else d)"
+    elif re.match(r"(?:(?:async|copyclosure|match)[ \t]+)*def\b|(?:\w+|\(\s*\))?[ \t]*(?:=>|\u21d2)|lambda\b", item, re.U):
+        what, example = "lambda", "(x => y)"
+    else:
+        return None
+    return ("a " + what + " between 'then' and 'else' has to be in parentheses (as in 'if a then " + example + " else z')", item_start)
+
+
 def line_loc_of(original, loc):
     """Get the start of the text on the line containing loc, or None if there's none."""
     line_start, line_end = line_bounds(original, loc)
@@ -6087,6 +6106,11 @@ def foreign_block_message(original, endpoint):
     after_loc = len(original) - len(stripped_after)
     open_index = unclosed_bracket(original, endpoint)
 
+    if open_index is None and re.search(r"(?<![\w.])if\b.*(?<![\w.])then\b(?!.*(?<![\w.])else\b)", top_level_text(original[code_start:endpoint]), re.U):
+        unparenthesized = unparenthesized_after_then(original, code_start, endpoint)
+        if unparenthesized is not None:
+            return unparenthesized
+
     # the body of a function, or of a case of a 'case def', and, for ones that can have a guard before their '=', that of
     #  a match expression's case
     what = "the body of a case with an '='" if code.startswith("case") else "an assignment function's body"
@@ -8839,6 +8863,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         item = top_level_text(original[open_index + 1:endpoint]).split(",")[-1]
         then_count = len(re.findall(r"(?:^|[^\w.])then\b", item, re.U))
         if then_count > len(re.findall(r"(?:^|[^\w.])else\b", item, re.U)) and re.search(r"(?:^|[^\w.])if\b", item, re.U):
+            unparenthesized = unparenthesized_after_then(original, open_index + 1, endpoint)
+            if unparenthesized is not None:
+                return unparenthesized
             if re.search(r"(?:^|[^\w.])then\Z", stripped_before, re.U):
                 return ("expected an expression after 'then'", len(stripped_before) - len("then"))
             if not re.match(r"else\b", stripped_after):
