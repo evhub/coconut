@@ -3228,6 +3228,24 @@ class PythonNameAhead(ScannedToken):
         return loc, furthest_loc
 
 
+class WhereAhead(ScannedToken):
+    """PyParsing token that matches, without consuming anything, where there's a where that starts the block of a where statement,
+    rather than a name at the end of the header of some other block, as in 'if x `f` where:'."""
+    where_regex = lazy_regex(r"[ \t]*where[ \t]*:[ \t]*[\n#]")
+
+    def __init__(self):
+        super(WhereAhead, self).__init__("where")
+
+    def find_end(self, instring, loc):
+        """Get (loc if there is such a where there else None, how far in instring that depended on)."""
+        match = self.where_regex.match(instring, loc)
+        if match is None:
+            return None, min(loc + len("where:"), len(instring) - 1)
+        line = instring[instring.rfind("\n", 0, loc) + 1:loc]
+        is_header = PythonNameAhead.block_regex.match(line) is not None and find_top_level_assign(line) == -1
+        return None if is_header else loc, match.end()
+
+
 def regex_item(regex, options=None):
     """pyparsing.Regex except it always uses unicode."""
     if options is None:
@@ -4566,6 +4584,7 @@ def none_aware_temp_var(base_var):
 
 
 assignment_expr_target_regex = lazy_regex(r"(?<![\w.])([^\W\d]\w*)\s*:=", re.U)
+none_aware_list_regex = lazy_regex(r"\((_" + re.escape(reserved_prefix) + r"_\w+__)\.__setitem__\(0, ")
 none_aware_temp_assign_regex = lazy_regex(r"\(_" + re.escape(reserved_prefix) + r"_\w+__ := ")
 
 

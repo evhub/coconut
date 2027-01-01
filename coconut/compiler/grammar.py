@@ -100,6 +100,7 @@ from coconut.compiler.util import (
     combine,
     has_assignment_expr,
     has_none_aware_temp_var,
+    none_aware_list_regex,
     async_or_await_regex,
     own_yield_or_await,
     find_comp_clauses,
@@ -133,6 +134,7 @@ from coconut.compiler.util import (
     CompAhead,
     DestructuringAhead,
     InStatementAhead,
+    WhereAhead,
     NamedTupleAhead,
     PythonNameAhead,
     stores_loc_item,
@@ -680,8 +682,9 @@ def make_lambda(body, params=""):
     """Get the code for a lambda with the given compiled body that Coconut makes for code that isn't in one.
 
     The functions of the statement lambdas in the body are defaults, as they're defined outside of the lambda, which
-    couldn't see them in a class body, and could only see the ones of the last iteration in a loop."""
-    for name in OrderedDict.fromkeys(stmt_lambda_name_regex.findall(body)):
+    couldn't see them in a class body, and could only see the ones of the last iteration in a loop, and so are the lists
+    that the None-aware operators in the body put values in below Python 3.8 (see Compiler.none_aware_code)."""
+    for name in OrderedDict.fromkeys(stmt_lambda_name_regex.findall(body) + none_aware_list_regex.findall(body)):
         params += (", " if params else "") + name + "=" + name
     return "lambda" + (" " + params if params else "") + ": " + body
 
@@ -2583,10 +2586,11 @@ class Grammar(object):
         infix_item_ref = (
             Group(Optional(compose_expr))
             + OneOrMore(
-                infix_op + Group(Optional(
+                # (as in 'y = x `f` where:')
+                infix_op + Group(Optional(~WhereAhead() + (
                     # lambdef must come first
                     lambdef | compose_expr
-                ))
+                )))
             )
         )
         infix_expr <<= (

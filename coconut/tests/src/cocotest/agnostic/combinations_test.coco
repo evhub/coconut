@@ -106,13 +106,39 @@ def copyclosure_test() -> bool:
     return True
 
 
-def none_coalesce_test() -> bool:
-    """Test ?? after code that compiles to functions defined before the statement that it's in."""
+def none_aware_test() -> bool:
+    """Test None-aware operators in and around code that compiles to functions."""
+    # (functions defined before the statement that it's in)
     pairs = [(1, 2), (3, 4)]
     firsts = [x for (x, int()) in pairs] ?? []
     assert firsts == [1, 3]
     adders = [(def (y) => x + y) for (x, _) in pairs] ?? []
     assert [add(1) for add in adders] == [2, 4]
+    # (functions that can't see the variables of the class that they're in)
+    class Lazy:
+        items = (| logged(5) |?> (. + 1), logged(5)?.real, logged(None) ?? 2 |)
+        chained = [0] :: [logged(5) |?> (. + 1)]
+        chained ::= [logged(None)?.real, (| logged(1)?.real |)$[0]]
+        func = () => (| logged(5) |?> (. + 1) |)$[0]
+    assert list(Lazy.items) == [6, 5, 2]
+    assert list(Lazy.chained) == [0, 6, None, 1]
+    assert Lazy.__dict__["func"]() == 6
+    return True
+
+
+def where_test() -> bool:
+    """Test where after expressions that can end in different ways."""
+    inc = (. + 1)
+    after_infix = x `inc` where:
+        x = 1
+    assert after_infix == 2
+    def infixed() = x `inc` where:  # (inc isn't called with where)
+        x = 2
+    assert infixed() == 3
+    where = 5
+    if 1 `max` where:
+        after_infix = 2 `max` where
+    assert after_infix == 5
     return True
 
 
@@ -120,5 +146,6 @@ def combinations_test() -> bool:
     assert lazy_chain_assign_test() is True
     assert statement_lambda_test() is True
     assert copyclosure_test() is True
-    assert none_coalesce_test() is True
+    assert none_aware_test() is True
+    assert where_test() is True
     return True
