@@ -11864,6 +11864,21 @@ def f[T](x):
         for target in ("2", "3.9", "3.10"):
             assert last_line(code, target) == code.rsplit("\n", 1)[-1], (code, target, last_line(code, target))
 
+    # 'A | B' as the value of a variable annotated as a TypeAlias
+    def alias_value(code, target) =
+        setup(line_numbers=False, strict=True, target=target)
+        parse("A, B, C, f = range(4)\n" + code, "lenient") |> re.search$(r"^AB(?:: [^=\n]+)? = (.+?)(?:  #.*)?$", ?, re.M) |> .group(1)
+    for code, below_310 in (
+        ("from typing import TypeAlias\nAB: TypeAlias = A | B", "_coconut.typing.Union[A, B]"),
+        ("import typing as T\nAB: T.TypeAlias = list[A | B] | None", "_coconut.typing.Union[list[_coconut.typing.Union[A, B]], None]"),
+        ("from typing_extensions import TypeAlias as TA\nAB: TA = A | (B | C)", "_coconut.typing.Union[A, (_coconut.typing.Union[B, C])]"),
+        ("from typing import TypeAlias\nAB: TypeAlias = f(A | B)", "f(A | B)"),
+        ("AB: int = A | B", "A | B"),
+        ("from other import TypeAlias\nAB: TypeAlias = A | B", "A | B"),
+    ):
+        assert alias_value(code, "2") == alias_value(code, "3.9") == below_310, (code, alias_value(code, "2"), alias_value(code, "3.9"))
+        assert alias_value(code, "3.10") == code.rsplit(" = ", 1)[-1], (code, alias_value(code, "3.10"))
+
     # '|' in a type annotation, which is Python's own operator wherever it might not be between types
     for typedef, below_310, above_310 in (
         ("A | B | None", "_coconut.typing.Union[A, B, None]", None),
