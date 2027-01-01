@@ -2245,6 +2245,44 @@ def no_match(num: int, plain: Plain, unknown: Any) -> int:
         viewed.upper()
     return ""  # ERR
 
+# what view patterns' functions return
+def parsed(text: str) -> int? = int(text) if text else None
+def viewed_arg((len) -> size) -> int:
+    reveal_type(size)  # TYPE int
+    return size
+def viewed_names(text: str, nums: int[]) -> int:
+    match text:
+        case (parsed) -> num:
+            reveal_type(num)  # TYPE None | int
+        case _:
+            1 + ""  # ERR
+    match nums:
+        case [_, (str) -> shown]:
+            reveal_type(shown)  # TYPE str
+            return shown  # ERR
+    (str.split) -> [word, *_] = text
+    reveal_type(word)  # TYPE str
+    return 1 + ""  # ERR
+
+# a name for what matched any of several alternatives
+union Option:
+    data Flag(name: str)
+    data Setting(name: str, value: str)
+    data Argument(value: str)
+def alternatives(option: Option, num: int | str | None) -> int:
+    match option:
+        case Flag(_) | Setting(_, _) as named:
+            reveal_type(named)  # TYPE Flag | Setting
+            return len(named.name)
+        case Argument(_) and argument:
+            reveal_type(argument)  # TYPE Argument
+    match num:
+        case (int() or None) as i:
+            reveal_type(i)  # TYPE None | int
+        case s:
+            return len(s)
+    return 0
+
 # other scopes see just what the patterns bind too
 def captured(tree: Tree[int]) -> Callable[[], str]:
     match tree:
@@ -4177,6 +4215,18 @@ case def not_by_other_class_err:
     case(Box(val=_), _) = 1
     case(x, _) = x.val  # ERR
 data Named(name: Optional[str], n: int)
+# (names next to what an infix check or view pattern checks, or that one checks, keep their types if what they're in says what those are)
+def is_even(n: int) -> bool = n % 2 == 0
+def is_text(x: str) -> bool = bool(x)
+def is_no_text(x: Optional[str]) -> bool = not x
+case def beside_checks:
+    type(xs: Sequence[int], x: (int; str), w: List[Named]) -> int
+    case([n `is_even`, *_], _, _) = n.missing  # ERR
+    case(_, (n, s `is_text`), _) = n if n else s  # ERR
+    case(_, (_, s) and (n `is_even`, _), _) = s  # ERR
+    case(_, _, [Named(name, n `is_even`), *_]) = n.missing  # ERR
+    case(_, _, [Named(name `is_no_text`, _), *_]) = name.missing
+    case(_, _, _) = 0
 case def by_named_field:
     type(x: Named) -> int
     case(x if x.name is None) = x.n
@@ -5143,6 +5193,8 @@ async def main() -> None:
 
 composition_snip = '''
 import typing
+import decimal
+from fractions import Fraction
 def show(x: int) -> str = str(x)
 def inc(x: int) -> int = x + 1
 def shout(x: str) -> str = x + "!"
@@ -5155,6 +5207,7 @@ class Num:
     def __init__(self, x: int):
         self.x = x
     def plus(self, y: int) -> int = self.x + y
+    def to[T](self, cls: type[T], default: T? = None) -> T = cls()
 class FromAny(typing.Any):
     def __init__(self, x: int, y: int): ...
 
@@ -5189,6 +5242,15 @@ f23 = (
 )
 f24 = max ..> show ..> inc  # ERR
 f25 = 5 ..> inc  # ERR
+# (classes as a method's arguments don't keep type checkers from seeing what the method returns)
+f26 = Num ..> .to(str) ..> inc  # PYRIGHT
+f27 = Num ..> .to(Num) ..> .no_such_method()  # PYRIGHT
+f28 = Num ..> .to(Fraction) ..> shout  # PYRIGHT
+f29 = Num ..> .to(decimal.Decimal) ..> shout  # PYRIGHT
+f30 = Num ..> .plus(str)  # ERR
+f31 = safe_call$(inc) ..> .expect_error(ValueError) ..> .no_such_method()  # PYRIGHT
+f32 = show ..> .upper() ..> inc  # PYRIGHT
+f33 = Num ..> (n => n.plus(1)) ..> shout  # PYRIGHT
 
 # functions that do
 g1: int -> str = inc ..> inc ..> show ..> shout
@@ -5212,6 +5274,21 @@ g16: int -> int? = inc ..> find ..?> inc ..> ident
 g17: int -> FromAny = FromAny$(?, 1)  # (a class that inherits from an unknown one could be anything)
 g18: int -> str = FromAny$(?, 1) ..> str ..> shout
 g12("a")  # ERR
+g19: int -> int = Num ..> .to(str) ..> shout ..> len ..> Num ..> .to(Num, default=Num(1)) ..> .plus(1)
+g20: int -> int = Num ..> .to(Fraction) ..> .numerator
+g21 = safe_call$(inc) ..> .expect_error(ValueError, KeyError) ..> .result_or(None)
+# what's known about a variable isn't known in a lambda, so type checkers don't see one that uses it
+def in_loop(y: int?, xs: int[]) -> list[int]:
+    found: list[int] = []
+    while y is not None:
+        found += xs |> map$(Num ..> .plus(y)) |> list
+        y = y - 1 if y > 0 else None
+    return found
+class InClass:
+    Inner = str
+    shouted = Num ..> .to(Inner) ..> shout
+    match int(Limit) in 1:
+        over = Num ..> .plus(Limit) ..> inc
 '''
 
 data_ops_snip = '''

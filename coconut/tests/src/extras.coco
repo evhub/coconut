@@ -1011,6 +1011,14 @@ duplicate data field 'x' (line 1)
         ("x = y matches n if n > 1", "or, since the pattern of a 'matches' test can't have a guard, use 'and' (as in 'x matches int() and x > 0')"),
         ("case def f:\n    case([*_, x if x > 0, *_]) = x", "or, for a guard, put the 'if' after the whole pattern (or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]')"),
         ("match xs:\n    case [a, b if b > a]:\n        pass", "or, for a guard, put the 'if' after the whole pattern (or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]')"),
+        ("match rec:\n    case {==name: value if value > 2}:\n        pass", "a guard can't be inside of a pattern (put the 'if' after the whole pattern, or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]') (line 2)"),
+        ("case def f:\n    case([x, {==x: y if y > 0}], 1) = y", "a guard can't be inside of a pattern (put the 'if' after the whole pattern, or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]') (line 2)"),
+        ("def f({==a: x if x > 2}) = x", "a guard can't be inside of a pattern (put the 'if' after the whole pattern, or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]') (line 1)"),
+        ("f = match def ([==a, x if x > 2]) => x", "a guard can't be inside of a pattern (put the 'if' after the whole pattern, or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]') (line 1)"),
+        ("match def f([a, x if x > 2]) = x", "expected 'else' in conditional expression ('a if cond else b'), or, for a guard, put the 'if' after the whole pattern (or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]') (line 1)"),
+        ("match def f([a, b], x=[a, b if b]) = x", "expected 'else' in conditional expression ('a if cond else b') (line 1)"),
+        ("ok = xs matches [==x, y if y > 2]", "the pattern of a 'matches' test can't have a guard (use an infix check in the pattern, as in 'Point(`. > 0`, _)', or 'and', as in 'x matches int() and x > 0') (line 1)"),
+        ("xs |> filter$(. matches Pair([==x, y if y > 2], _))", "the pattern of a 'matches' test can't have a guard (use an infix check in the pattern, as in 'Point(`. > 0`, _)', or a lambda and 'and', as in 'x => x matches int() and x > 0') (line 1)"),
         ("xs = ys |> filter$(. matches (int(n) if n > 0))", "or, since the pattern of a 'matches' test can't have a guard, use a lambda and 'and' (as in 'x => x matches int() and x > 0')"),
         ("case data Shape\n    case Circle(r: float)", "expected ':' after 'case data Shape'"),
         ("def mapreduce.using_processes(f, xs, *, reduce_func=None ordered=False):\n    pass", "expected ',' between parameters"),
@@ -2524,6 +2532,12 @@ def test_all_syntax_errors() -> bool:
             "def f(y) =\n    match y:\n        case 1 = 2\n        case _ = z\n    where" + where_block + "\nx = 1 +",
             [(5, "expected ':' and then an indented block after 'where'"), (6 + where_block.count("\n"), "expected an expression after '+'")],
         )
+    # (nor is the rest of a conditional expression that isn't in parentheses an error of its own)
+    then_err = "use ':' instead of 'then' after the condition of an 'if' statement"
+    check_errors(
+        "def f(x) =\n    if x > 0 then 1\n    else if x < 0 then 2\n    else 3\n\ncase def g:\n    case(0) = 1\n    case(x) =\n        if x then 2\n        else 3\n    case(_, y) = y +\n",
+        [(2, then_err), (9, then_err), (11, "expected an expression after '+'")],
+    )
     # (one that has everything in the code, since needing a newer target is another error)
     setup(line_numbers=False, target="3.14")
     # brackets and strings are looked at before anything else, so an error in them is what's raised
@@ -4214,6 +4228,10 @@ def test_data_pattern_fields() -> bool:
         ("data Pair(a, b)\nmatch input():\n    case Pair(1): pass\n    case Pair(1, 2): pass\n    case class Pair(): pass", ["leaves out the required field 'b'", "(line 3)", "\n       ^~~~~~~/"]),
         ("data Pair(a, b)\nmatch input():\n    case class Pair(1): pass\n    case Pair(1): pass", ["leaves out the required field 'b'", "(line 4)"]),
         ("data Pair(a, b)\nmatch input():\n    case Pair([1, 2]): pass\n    case Pair(1, 2): pass\n    case Pair(): pass", ["leaves out the required field 'b'", "(line 3)"]),
+        # (and for type aliases for what isinstance can't check for)
+        ("type Ints = list[int]\nmatch [Ints() as x] in input(): pass", ["pattern for the type alias 'Ints' always raises a TypeError, since type arguments can't be checked (use 'list' rather than 'list[int]' in the type alias)", "(line 2)", "\n         ^~~~/"]),
+        ("type Ints = (dict[str, int] | None)\nmatch class Ints() in input(): pass", "use 'dict' rather than 'dict[str, int]'"),
+        ("type Ints = int[]\nprint(input() matches Ints())", "use 'collections.abc.Sequence' rather than 'typing.Sequence[int]'"),
     ):
         assert_raises(=> parse(bad_code), CoconutStyleError, err_has=expected)
         noqa_code = "\n".join(line + "  # NOQA" for line in bad_code.split("\n"))
@@ -4247,6 +4265,11 @@ def test_data_pattern_fields() -> bool:
         "@ident\ndata Atom(value)\nmatch Atom(1, 2) in input(): pass",
         "if input():\n    data Atom(value)\nelse:\n    data Atom(a, b)\nmatch Atom(1, 2) in input(): pass",
         "from q import Atom\nmatch Atom(1, 2) in input(): pass",
+        # (type aliases that isinstance can check for, at least for some values, or that might be something else)
+        "type IntOrInts = int | list[int]\nmatch IntOrInts() in input(): pass",
+        "type Opt[T] = T | None\nmatch Opt() in input(): pass",
+        "type Ints = list\nmatch Ints() in input(): pass",
+        "type Ints = list[int]\ndef f(x, Ints) = x matches Ints()",
         # (what an Expected has that isn't a field, and what might not be Coconut's)
         "match Expected(join=_, **_) in input(): pass",
         "match Expected(1, count=_) in input(): pass",
@@ -4670,6 +4693,8 @@ line 6''')
         assert_raises(=> parse_with_state("data Const(name)\n" + noqa_code.format(noqa="")), CoconutStyleError, err_has="never matches")
         assert parse_with_state("data Const(name)\n" + noqa_code.format(noqa="  # NOQA")), noqa_code
     # (and for data types named like built-in types)
+    # (the field that a pattern written before a field was added is missing isn't always the last one)
+    assert_raises(=> parse_with_state("data Pair(size, a, b)\nmatch Pair(a, b) in Pair(2, 1, 2):\n    pass"), CoconutStyleError, err_has=["leaves out the required field 'b' of 'Pair'", "(data patterns match all of the data type's fields (size, a, b), and the fields they leave out"])
     assert_raises(=> parse_with_state("data \\list(a, b)\nmatch list(x) in list(1, 2):\n    pass"), CoconutStyleError, err_has="leaves out the required field 'b' of 'list'")
     assert_raises(=> parse_with_state("data Triple(a, b, c=3)\nmatch Triple(.c=z) in Triple(1, 2):\n    pass"), CoconutStyleError, err_has="leaves out the required fields 'a', 'b' of 'Triple'")
     assert parse_with_state("data Pair(a, b)\nmatch Pair(a=x, **_) in Pair(1, 2):\n    pass")
@@ -13361,6 +13386,70 @@ def test_shadowed_builtins() -> bool:
     return True
 
 
+def test_warnings_however_laid_out() -> bool:
+    setup(target="sys")
+
+    def warnings_of(code):
+        """All the warnings for code, without any whitespace."""
+        with collect_warnings() as collected:
+            parse(code)
+        return ["".join(warn.bare_message.split()) for warn in collected]
+
+    head = "xs = ys = a = [1]\n"
+    for codes in (
+        # needless lambdas
+        ("print(xs |> map$(x => x + 1))", "print(xs |> map$(x =>\n  x\n  + 1))"),
+        ("print(map(x => x + 1, xs))", "print(map (x => x + 1, xs))", "print( map( x => x\n  + 1, xs))"),
+        ("print(xs |> map$(x => x.a.b))", "print(xs |> map$(x =>\n  x.a\n  .b))"),
+        ("print(xs |> map$(x => x[0]))", "print(xs |> map$(x => x [0]))", "print(xs |> map$(x =>\n  x[0]))"),
+        ("print(xs |> map$(x => x.split(',', 2)))", "print(xs |> map$(x => x.split (\n  ',',\n  2,\n)))"),
+        ("print(xs |> map$(x => x == (1, 2)))", "print(xs |> map$(x => x == (\n  1,\n  2,\n)))"),
+        ("print(sorted(xs, key=x => x[1]))", "print(sorted (xs, key\n  = x =>\n    x[1]))"),
+        # operators
+        ("print(xs ++ ys)", "print(xs\n  ++ ys)"),
+        ("print([x for x in a if x <- a])", "print([x for x in a if x\n  <- a])"),
+        ("print((.%2==0))", "print((.%\n  2==0))", "print((.%2\n  ==0))"),
+        ("print((. |> xs ?? ys))", "print((. |>\n  xs ?? ys))"),
+        ("print((xs ?? ys |> .))", "print((xs ?? ys\n  |> .))"),
+        # methods of strings in pipes
+        ("xs |> 'x'.join() |> 'x'.join()", "xs |> 'x'.join () |> 'x'.join( )"),
+        ("def f(x):\n    print(x)\n    .join('a')", "def f(x):\n    print(x)\n    .join ('a')"),
+        ("print('{} {}'.format(a[0], round(a, 1)))", "print('{} {}'.format( a[0],\n  round (a,\n    1) ))"),
+        # names
+        ("__all__ = [n for n in sorted(globals().keys())]", "__all__ = [n for n in sorted (globals ().keys ())]"),
+        ("async def f(g):\n    await g(a) `max` 1", "async def f(g):\n    await g (a) `max` 1"),
+        ("class A(list[int[]])", "class A(list [int []])"),
+        ("def f(x): list[int] = [x]", "def f(x): list [int] = [x]"),
+        ("def f(x: Option[int]) = x", "def f(x: Option [int]) = x"),
+        ("fd([])", "fd ([])"),
+        ("xs |> reduce$(x, y => x + y)", "xs |> reduce$(x,\n  y => x + y)", "xs |> reduce$(x\n  , y\n  => x + y)"),
+        ("class Point(px, py)", "class Point(px,\n  py)", "class Point(\n  px,\n  py,\n)"),
+        ("if xs is [b, c]: pass", "if xs is[b, c]: pass", "if xs is [b,\n  c]: pass"),
+        ("if xs is int(b): pass", "if xs is int (b): pass"),
+        ("match xs:\n    case (str(), int): pass", "match xs:\n    case (str(),\n          int): pass"),
+        ("try: pass\nexcept (ValueError, TypeError), err: pass", "try: pass\nexcept(ValueError, TypeError), err: pass"),
+        ("print(f(b==1)) where:\n    f = xs", "print(f (b==1)) where:\n    f = xs", "print(f(\n    b==1)) where:\n    f = xs"),
+        # patterns
+        ("xs matches [b, c]", "xs matches [b,\n  c]", "xs matches [\n  b,\n  c,\n]"),
+        ("matches = a\nprint({a :matches (1, 2)})", "matches = a\nprint({a :matches (1,\n  2)})"),
+        ("match matches.x:\n    case 1: pass", "match  matches.x:\n    case 1: pass"),
+        # super()
+        ("class A(B):\n    def f(self):\n        data C(x, y=super().x)", "class A(B):\n    def f(self):\n        data C(\n            x,\n            y=super ().x)"),
+    ):
+        found = codes |> map$(code => warnings_of(head + code + "\n")) |> list
+        assert found[0], codes
+        for code, other_found in zip(codes, found):
+            assert other_found == found[0], (code, other_found, found[0])
+
+    # where a function is applied implicitly to what's on the next line, only if it's likely not to be meant
+    for code in ("print(abs a |> list)", "print(abs a\n  |> list)", "print(abs\\a\n  .b\n  + 1)"):
+        assert not any("across" in warn for warn in warnings_of(head + code + "\n")), code
+    for code in ("print(abs\n  a)", "print([abs a\n  ys])"):
+        assert any("across" in warn for warn in warnings_of(head + code + "\n")), code
+    setup()
+    return True
+
+
 def test_one_warning_per_mistake() -> bool:
     for code, *expected in (
         ("xs = [1, 2]\nmatch [a, *b] = xs\nprint(a, f'{b}')\ndef f() = a", "use ':match [...] = ...'"),
@@ -15479,6 +15568,10 @@ changed = 5
             # (nor is there anything to say about an item that only the user's own code could get)
             ("Seq([[1], 2])", []),
         ]),
+        ("[_, not [_, *_]]", [
+            ("[1, [2]]", ["[1] matches what the 'not' in the pattern rules out"]),
+            ("Seq([1, [2]])", []),
+        ]),
         ("[in (1, 2)]", [("[3]", ["[0] is 3, but the pattern needs something in (1, 2)"])]),
         ("[x, y] if x > y", [("[1, 2]", ["the pattern matches, but its 'if' guard failed with x = 1, y = 2"])]),
         ("[x, [*y, 1, *z]] if x > len(y)", [("[1, [2, 3, 1]]", ["the pattern matches, but its 'if' guard failed with x = 1, ..."])]),
@@ -15500,6 +15593,7 @@ changed = 5
     # everything else that raises MatchErrors
     others: list[tuple[str, str, list[str]]] = [
         ("def f(a, [_, 1]) = a", "f(1, [2, 3])", ["in argument 2, [1] is 3, but the pattern needs 1"]),
+        ("def f([n, *_], n) = n", "f([1], 2)", ["n is 2, but the pattern needs the same as the n before it, which is 1"]),
         ("match def f(a, int(b), *, c) = a", "f()", ["no argument was given for a, which the pattern needs"]),
         ("match def f(a, int(b), *, c) = a", "f(1, 'b', c=2)", ["b is 'b' (a str), but the pattern needs an int"]),
         ("match def f(a, int(b), *, c) = a", "f(1, 2)", ["no argument was given for c, which the pattern needs"]),
@@ -18657,6 +18751,16 @@ def test_formatter() -> bool:
         ("operator !\nx = !1 ! 2\ny = 0!\n", "operator !\nx = !1 ! 2\ny = 0!\n"),
         ("def f():\n    :async def g(x)=x\n    yield :await g(1)\n", "def f():\n    :async def g(x) = x\n    yield :await g(1)\n"),
         ("\\\\def f(\n        x):\n    return x\n", "\\\\def f(\n        x):\n    return x\n"),
+        # (the lines of a passthrough are indented relative to the one that it starts on, other than the ones in its strings)
+        (
+            "def f(x):\n  if x:\n    \\(y = 1\n    if y:\n      y = \"\"\"a\n    b\n\"\"\"\n\n  # c\n    )\n    return  y\n",
+            "def f(x):\n    if x:\n        \\(y = 1\n        if y:\n          y = \"\"\"a\n    b\n\"\"\"\n\n  # c\n        )\n        return y\n",
+        ),
+        ("class A:\n\t\\\\x = (1,\n\t  2,\n3)\n\ty=1\n", "class A:\n    \\\\x = (1,\n      2,\n3)\n    y = 1\n"),
+        (
+            "def f(x):\n        return (\"\"\"a\n  b\"\"\" +\\((1 +\n    2)) +\n          \\((1 +\n         2)))\n",
+            "def f(x):\n    return (\"\"\"a\n  b\"\"\" + \\((1 +\n    2)) +\n      \\((1 +\n         2)))\n",
+        ),
         # (passthroughs to non-Python code, like Cython, compile to something that isn't Python)
         ("\\\\cdef f( x ):\n  return x|>g\n", "\\\\cdef f( x ):\n    return x |> g\n"),
         ("\\\\ $not ?? python(\n  )\nz=1\n", "\\\\ $not ?? python(\n  )\nz = 1\n"),
@@ -19430,6 +19534,7 @@ def test_extras() -> bool:
     if not SKIP_API_TESTS:
         assert test_stdlib_asts() is True
     assert test_shadowed_builtins() is True
+    assert test_warnings_however_laid_out() is True
     assert test_one_warning_per_mistake() is True
     assert test_warnings_in_long_statement() is True
     assert test_match_iterators() is True

@@ -41,7 +41,7 @@ from coconut.constants import (
     custom_op_var,
 )
 from coconut.util import lazy_regex
-from coconut.compiler.util import lineno, split_at_top_level, close_char_for, find_top_level_assign
+from coconut.compiler.util import lineno, split_at_top_level, close_char_for, find_top_level_assign, on_one_line
 
 # -----------------------------------------------------------------------------------------------------------------------
 # CONSTANTS:
@@ -723,7 +723,7 @@ def piped_placeholder(original, loc):
 # a definition of a type as several others, as in Haskell and F#'s 'type Shape = Circle of float | Square of float'
 type_variants_re = lazy_regex(r"type[ \t]+([^\W\d]\w*)[ \t]*=(?!=)[ \t]*(.+)", re.U)
 # a lambda with more than one parameter without parentheses around them, as in 'x, y => x + y'
-unparenthesized_lambda_re = lazy_regex(r"(?:^|[(=,\[{]|\|>)[ \t\x0c]*((?:[^\W\d]\w*[ \t]*,[ \t]*)+[^\W\d]\w*)[ \t]*(=>|->)", re.U)
+unparenthesized_lambda_re = lazy_regex(r"(?:^|[(=,\[{]|\|>)[ \t\x0c]*((?:[^\W\d]\w*[ \t\x0c]*,[ \t\x0c]*)+[^\W\d]\w*)[ \t\x0c]*(=>|->)", re.U)
 
 
 def misread_names_message(original, loc, name, is_undefined):
@@ -741,7 +741,7 @@ def misread_names_message(original, loc, name, is_undefined):
     # Haskell's '[x | x <- xs]', whose '<-' gets a warning
     if open_index is not None and before[open_index] == "[" and "<-" in code:
         close_index = closing_bracket(code, loc - code_start, len(code))
-        if re.search(r"(?<!\|)\|(?!\|).*[\w)\]][ \t]*<-[ \t]*[\w(\[]", top_level_text(code[open_index + 1:close_index]), re.U):
+        if re.search(r"(?<!\|)\|(?!\|).*[\w)\]][ \t\x0c]*<-[ \t\x0c]*[\w(\[]", top_level_text(code[open_index + 1:close_index]), re.U):
             return (("comprehension", code_start + open_index), None, None, None, ())
 
     # variants of a type
@@ -769,14 +769,14 @@ def misread_names_message(original, loc, name, is_undefined):
         if name in names[:-1] and code_start + found.start(1) <= loc <= code_start + found.end() + len(body) and re.search(r"(?<![\w.])" + name + r"(?!\w)", body, re.U):
             return (
                 ("params", code_start + found.start(1)),
-                "a lambda with more than one parameter needs parentheses around them, as in '(" + params.strip() + ") " + arrow + " ...'",
+                "a lambda with more than one parameter needs parentheses around them, as in '(" + ", ".join(names) + ") " + arrow + " ...'",
                 (code[found.start(1):found.end()], "(" + params + ") " + arrow),
                 code_start + found.start(1),
                 (),
             )
 
     # the fields of a class
-    found = re.match(r"class[ \t]+([^\W\d]\w*)(?:[ \t]*\[[^\[\]]*\])?[ \t]*\(([ \t]*[^\W\d]\w*[ \t]*(?:,[ \t]*[^\W\d]\w*[ \t]*)*),?[ \t]*\)", code, re.U)
+    found = re.match(r"class[ \t]+([^\W\d]\w*)(?:[ \t]*\[[^\[\]]*\])?[ \t]*\(([ \t\x0c]*[^\W\d]\w*[ \t\x0c]*(?:,[ \t\x0c]*[^\W\d]\w*[ \t\x0c]*)*),?[ \t\x0c]*\)", code, re.U)
     if found and loc < code_start + found.end():
         fields = [field.strip() for field in found.group(2).split(",")]
         if all(not field[0].isupper() and is_undefined(field) for field in fields):
@@ -790,14 +790,14 @@ def misread_names_message(original, loc, name, is_undefined):
 
     # a pattern after an 'is'
     #  (which could be a call of a function if it isn't of a class)
-    found = re.search(r"(?<![\w.])(is[ \t]+(?:not[ \t]+)?)((?:(?:" + "|".join(builtin_type_names) + r"|(?:\w+\.)*[A-Z]\w*)\(|[\[(]).*)", code[:loc - code_start], re.U)
+    found = re.search(r"(?<![\w.])(is(?:[ \t]+|(?=[\[(]))(?:not(?:[ \t]+|(?=[\[(])))?)((?:(?:" + "|".join(builtin_type_names) + r"|(?:\w+\.)*[A-Z]\w*)[ \t]*\(|[\[(]).*)", code[:loc - code_start], re.U)
     #  (not just something in parentheses, as in 'x is (y)')
     if found and open_index is not None and not (found.group(2).startswith("(") and "," not in code[found.start(2):]):
         pattern_loc = found.start(2)
         pattern_open = code.index(found.group(2)[re.search(r"[\[(]", found.group(2)).start()], pattern_loc)
         pattern_end = closing_bracket(code, pattern_open + 1, len(code))
         if pattern_end is not None and loc - code_start < pattern_end:
-            pattern = code[pattern_loc:pattern_end + 1]
+            pattern = on_one_line(code[pattern_loc:pattern_end + 1])
             can_quote = len(pattern) <= max_quoted_params_len and not any(c in pattern for c in unquotable_chars)
             names = [found_name for found_name in re.findall(r"(?<![\w.])[^\W\d]\w*(?!\w|[ \t]*[.(])", pattern[pattern_open - pattern_loc:], re.U) if is_undefined(found_name)]
             return (
@@ -849,7 +849,7 @@ def misread_type_message(original, loc, name, data_type_fields={}):
             None,
             ("return type", code_start),
         )
-    if (is_builtin or name in data_type_fields) and re.match(r"case\b", code) and in_pattern(original, loc) and re.search(r"(?:case|[(\[,|])[ \t]*\Z", code_before) and re.match(r"[ \t]*(?:[:,)\]=|]|if\b)", original[loc + len(name):]):
+    if (is_builtin or name in data_type_fields) and re.match(r"case\b", code) and in_pattern(original, loc) and re.search(r"(?:case|[(\[,|])[ \t\x0c]*\Z", code_before) and re.match(r"[ \t\x0c]*(?:[:,)\]=|]|if\b)", original[loc + len(name):]):
         # (a data pattern has to match all of the data type's fields)
         pattern = name + "(" + ", ".join(data_type_fields.get(name) or ()) + ")"
         return (
@@ -2773,6 +2773,35 @@ def annotated_guard_advice(original, open_index, endpoint):
     )
 
 
+matches_test_re = lazy_regex(r"(?:[\w)\]}" + unwrapper + r"]|(\.))[ \t\x0c]+(?:not[ \t\x0c]+)?matches[ \t\x0c]+(.*)\Z", re.U | re.S)
+
+
+def enclosing_matches_test(original, open_index):
+    """Get a match of matches_test_re for the 'matches' test, if any, whose pattern the bracket at open_index is in."""
+    while open_index is not None:
+        outer_index = unclosed_bracket(original, open_index)
+        start = line_bounds(original, open_index)[0]
+        if outer_index is not None:
+            start = max(start, outer_index + 1)
+        test_match = matches_test_re.search(top_level_text(original[start:open_index]))
+        if test_match and not after_matches_test_re.search(test_match.group(2)):
+            return test_match
+        open_index = outer_index
+    return None
+
+
+def in_nested_param_pattern(original, open_index):
+    """Whether the bracket at open_index looks like it's in (or starts) a pattern in the parameters of a function or data type, rather
+    than starting them or being in a default or a type annotation."""
+    while open_index is not None:
+        outer_index = unclosed_bracket(original, open_index)
+        if is_param_list(original, outer_index):
+            param = top_level_text(original[outer_index + 1:open_index]).rsplit(",", 1)[-1]
+            return not re.search(r"(?<![=!<>])=(?!=)|(?<!:):(?![:=])", param)
+        open_index = outer_index
+    return False
+
+
 def missing_else_message(original, endpoint):
     """Get the message (and where it is) for an 'if' without an 'else' before endpoint, which could be meant to be a guard in a
     'matches' test, as in 'x matches n if n > 1'."""
@@ -2791,7 +2820,7 @@ def missing_else_message(original, endpoint):
             message += advice
         elif (
             open_index is not None
-            and in_pattern(original, endpoint)
+            and (in_pattern(original, endpoint) or in_nested_param_pattern(original, open_index))
             and not re.search(r"(?<![=!<>])=(?!=)", top_level_text(original[open_index + 1:endpoint]).rsplit(",", 1)[-1])
         ):
             message += ", or, for a guard, put the 'if' after the whole pattern (or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]')"
@@ -8962,6 +8991,26 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 message_and_loc = brace_pattern_message(original, pattern_start, pattern_end)
                 if message_and_loc is not None:
                     return message_and_loc
+
+    # a guard inside of a pattern that can't also be an expression, as in 'case {==key: x if x > 0}:' (see missing_else_message for others)
+    open_index = unclosed_bracket(original, endpoint)
+    if open_index is not None and re.match(r"if\b", stripped_after):
+        matches_test = enclosing_matches_test(original, open_index)
+        guard_text = top_level_text(original[endpoint:closing_bracket(original, endpoint, line_end) or line_end])
+        if (
+            matches_test is not None or in_pattern(original, endpoint) or in_nested_param_pattern(original, open_index)
+        ) and not re.search(r"(?<![\w.])(?:else|then|for)\b", guard_text, re.U):
+            if matches_test is None:
+                message = (
+                    "a guard can't be inside of a pattern (put the 'if' after the whole pattern, or, to check just one item, use an infix check,"
+                    + " as in '[*_, x `. > 0`, *_]')"
+                )
+            else:
+                message = (
+                    "the pattern of a 'matches' test can't have a guard (use an infix check in the pattern, as in 'Point(`. > 0`, _)', or "
+                    + ("a lambda and 'and', as in 'x => x matches int() and x > 0')" if matches_test.group(1) else "'and', as in 'x matches int() and x > 0')")
+                )
+            return (message, endpoint + len(original[endpoint:]) - len(original[endpoint:].lstrip(" \t\x0c")))
 
     # two patterns with nothing between them, as in 'case Node(l r):'
     if kwd in ("case", "match") and not is_variant and in_pattern(original, endpoint):

@@ -46,6 +46,11 @@ type BadArg = ValueError | TypeError
 
 type NumberOr[T] = Number | T
 
+# (isinstance can't check for what's in these)
+type IntOrInts = int | int[]
+type StrOrIntOrInts = str | IntOrInts
+type IntStr = (int; str)
+
 data Pair(x: int, y: int)
 data Single(x: int)
 type PairAlias = Pair
@@ -225,10 +230,41 @@ def alias_value_test() -> bool:
     for comparison in any_of((Less, :type (<=), :type (>), :type (>=), :type (+) &: (<))):
         assert_raises(=> isinstance(1, comparison), TypeError)
 
-    # what Python can't check raises its error
+    # what Python can't check raises its error, which says what in the type alias it's about
     for bad in any_of((:type int[], :type (int; str), :type int -> str)):
         assert_raises(=> isinstance([], bad), TypeError)
-        assert error_of(=> isinstance([], bad)) == error_of(=> py_isinstance([], bad.__value__))
+        err_type, message, cause, context = error_of(=> isinstance([], bad))
+        py_err_type, py_message, py_cause, py_context = error_of(=> py_isinstance([], bad.__value__))
+        assert (err_type, cause, context) == (py_err_type, py_cause, py_context)
+        assert message.startswith(py_message + " (the type expression is " + py_repr(bad.__value__) + "; use "), message
+        assert message.endswith(" instead, since type arguments can't be checked)"), message
+    if not TYPE_CHECKING and hasattr(IntOrInts, "__value__"):
+        type NotAClass = 5
+        bad_aliases = (
+            (IntOrInts, "(the type alias IntOrInts contains typing.Sequence[int]; use collections.abc.Sequence instead,"),
+            (StrOrIntOrInts, "(the type alias IntOrInts contains typing.Sequence[int]; use collections.abc.Sequence instead,"),
+            (IntStr, "(the type alias IntStr is typing.Tuple[int, str]; use tuple instead,"),
+            ((bytes, NumberOr[IntStr]), "(the type alias IntStr is typing.Tuple[int, str]; use tuple instead,"),
+            (NumberOr[str], None),
+            (NotAClass, "(the type alias NotAClass is 5)"),
+        )
+        for bad, expected in bad_aliases:
+            for func in (=> isinstance(None, bad), => issubclass(type(None), bad)):
+                if expected is None:
+                    assert func() is False
+                else:
+                    assert_raises(func, TypeError, err_has=expected)
+        assert_raises(=> None matches IntOrInts(), TypeError, err_has="the type alias IntOrInts contains")
+        # (but not if it's from a class's own method)
+        class RaisesMeta(type):
+            def __instancecheck__(cls, obj):
+                raise TypeError("from the class")
+            # (which unions use instead on some Pythons)
+            def __subclasscheck__(cls, subcls):
+                raise TypeError("from the class")
+        Raises = RaisesMeta(py_str("Raises"), (), {})
+        type RaisesOrInts = Raises | int[]
+        assert error_of(=> isinstance("", RaisesOrInts))[1] == "from the class"
     return True
 
 def match_x(value: Any) -> Any:
