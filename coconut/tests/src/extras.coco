@@ -3387,6 +3387,10 @@ def test_one_token_errors() -> bool:
         ("f(\"a\", b\", \"c\")\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 8, 0, 9), None),
         ("x = \"abc\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 4, 0, 5), None),
         ("y = 'a' + 'b\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 10, 0, 11), None),
+        ("f(a\", \"b\")\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 3, 0, 4), None),
+        ("f(\"a\", rb\", \"c\")\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 9, 0, 10), None),
+        ("x = f\"{1}\" + \"b\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 13, 0, 14), None),
+        ("x = '''a 'b' c''' + d'''e''' + 'f\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 31, 0, 32), None),
         ("x = a `f` b + c g` d\n", "unmatched '`' (an infix call looks like 'a `f` b')", (0, 17, 0, 17), None),
         ("x = a `f b\n", "unmatched '`' (an infix call looks like 'a `f` b')", (0, 6, 0, 6), None),
         # (patterns and type signatures)
@@ -4031,6 +4035,7 @@ def kept(xs):
             "for i in xs:\n    import os\n    fs.append(=> os)",
             "for i in xs: fs.append([(=> i)() for _ in ys])",
             "for i in xs: pass\nelse:\n    fs.append(=> i)",
+            "run_all = (=> [f() for f in fs])\nfor i in xs:\n    fs.append(=> i)\n    run_all()",
         ):
             if target != "3.8" and ("nonlocal" in code or "async" in code):
                 continue
@@ -15884,6 +15889,7 @@ def test_eager_calls() -> bool:
     # (sections in a class body can't use its names in a comprehension)
     in_class = parse("class A:\n    n = 1\n    a = xs |> map$(. + n) |> list\n    b = xs |> map$(x => x + 1) |> list\n", "block")
     assert "a = (list)((map)(" in in_class and "b = [x + 1 for x in xs]" in in_class, in_class
+    assert "a = (list)((map)(" in parse("class A:\n    # comment\n    n = 1\n\n    # comment\n    a = xs |> map$(. + n) |> list\n", "block")
     # Python 2 evaluates list comprehensions in the scope around them
     setup(target="2", line_numbers=False)
     assert compiled("xs |> map$(x => x + 1) |> list") == "[_coconut_comp_x + 1 for _coconut_comp_x in xs]"

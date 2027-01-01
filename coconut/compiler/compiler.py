@@ -1054,9 +1054,6 @@ def dedent_d_string(text, loc, placeholder=None):
                     break
             indent = common
 
-    if indent is None:
-        indent = ""
-
     # apply dedentation
     result_lines = []
     for i, line in enumerate(lines):
@@ -1064,12 +1061,8 @@ def dedent_d_string(text, loc, placeholder=None):
         check_line = line.replace(placeholder, "X") if placeholder else line
         if check_line.strip() == "" and not is_last:
             result_lines.append("")
-        elif line.startswith(indent):
-            result_lines.append(line[len(indent):])
-        elif indent.startswith(check_line) and check_line.strip() == "":
-            result_lines.append("")
         else:
-            raise CoconutDeferredSyntaxError("inconsistent indentation in d-string", loc)
+            result_lines.append(line[len(indent):])
 
     return "\n".join(result_lines)
 
@@ -17216,13 +17209,16 @@ if TYPE_CHECKING:
         """Whether any function declares the given name as global or nonlocal, so that it's meant to be shared between functions."""
         return re.search(r"\b(?:global|nonlocal)\b[^\n;]*\b" + name + r"\b", outer_text(original, 0)[0], re.U) is not None
 
+    lambda_before_regex = lazy_compile_regex(r"[=-]>|[\u21d2\u2192\u03bb]|(?<![\w.])lambda\b", re.U)
+
     def is_used_in_other_func(self, original, name, loc):
-        """Whether a function that what's at loc isn't in uses the given name."""
+        """Whether a function (or a lambda that might get a name) that what's at loc isn't in uses the given name."""
         def enclosing_defs(at_loc):
             return set(start for start, line in block_starts(original, at_loc) if def_header_name_re.match(strip_line(line)))
         loop_defs = enclosing_defs(loc)
         return any(
             not enclosing_defs(match.start()) <= loop_defs
+            or self.lambda_before_regex.search(original, original.rfind("\n", 0, match.start()) + 1, match.start())
             for match in re.finditer(r"(?<![\w.])" + name + r"\b", original, re.U)
         )
 
