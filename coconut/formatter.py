@@ -1331,11 +1331,14 @@ class Formatter(object):
                 return "binary" if is_operand_start(nxt) else "custom postfix"
             return "custom prefix" if is_operand_start(nxt) else "atom"
         if kind == COLON:
-            if nxt is not None and not nxt.ws and nxt.text in explicit_prefix_keywords and not (
+            if nxt is not None and not nxt.ws and nxt.text in explicit_prefix_keywords and not self.is_python_colon(tokens, i, prev, frame) and not (
                 # (after an operand, this can only be Python's ':', as in '{x:type(y)}', unless what's after it can come after one)
                 nxt.text not in after_operand_keywords
                 and is_atom_end(prev)
-                and prev.text not in explicit_prefix_keywords
+                # (keywords can only come before others, as in async :match, other than in brackets if they have to be names)
+                and (prev.text not in explicit_prefix_keywords or frame.kind != "statement" and not tok.ws)
+                # (after a custom operator, it can be either)
+                and prev.kind != CUSTOM_OP
                 # (which 'if x :match [y] = z' gets a warning about, which changing how it's spaced could hide)
                 and not (nxt.text == "match" and tok.ws)
             ):
@@ -1395,13 +1398,24 @@ class Formatter(object):
         return "binary"
 
     @staticmethod
-    def is_equality_pattern(tokens, i, prev):
-        """Whether the == at tokens[i] starts an equality check pattern, like case ==x or Point(==x, _)."""
-        if not is_atom_end(prev):
+    def is_python_colon(tokens, i, prev, frame):
+        """Whether the colon at tokens[i] has to be Python's (or that of a type parameter's <: bound), even though there's a keyword
+        right after it, as in x:async int -> str or else:match [y] = z."""
+        if prev is None:
+            return False
+        if prev.text == "<" and frame.kind == "type params" or prev.role == "soft keyword" and prev.text == "where" or frame.in_lambda_params:
             return True
-        if prev.kind == NAME and prev.text == "matches":
-            return i >= 2 and (is_atom_end(tokens[i - 2]) or tokens[i - 2].kind == DOT or tokens[i - 2].text == "not")
-        return prev.kind == NAME and prev.text == "case" and i == 1
+        if prev.text in ("else", "try", "except", "finally") and frame.kind == "statement" and len(frame.items) == 1:
+            return True
+        if not is_atom_end(prev):
+            return False
+        keyword = tokens[i + 1].text
+        return (
+            # (the async of a function type, rather than that of a comprehension)
+            keyword == "async" and (i + 2 == len(tokens) or tokens[i + 2].text != "for")
+            or keyword == "then" and not any(tok.text == "if" for tok in frame.items)
+            or keyword == "where" and frame.kind != "statement"
+        )
 
     @staticmethod
     def simple_operand_end(tokens, j):

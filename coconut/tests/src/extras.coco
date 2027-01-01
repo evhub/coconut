@@ -18497,6 +18497,13 @@ def test_formatter() -> bool:
         #  (but not after variables with the same names)
         ("y = then-1\nmatch-1\ncase*2\nmatch==x\ncase==x\nif match-1: pass\n", "y = then - 1\nmatch - 1\ncase * 2\nmatch == x\ncase == x\nif match - 1: pass\n"),
         ("y = a.matches==1\nf = (.matches==1)\nz = not matches==1 or matches(1,2)\nw = {x:matches(1,2)}\n", "y = a.matches == 1\nf = (.matches == 1)\nz = not matches == 1 or matches(1, 2)\nw = {x:matches(1, 2)}\n"),
+        # (a : before a keyword that it can't be for is Python's)
+        ("def f(x:async int -> int, y:async (int) -> int=z): pass\ndef g[T <:async int -> int](x: T) = x\n", "def f(x: async int -> int, y: async (int) -> int = z): pass\ndef g[T <: async int -> int](x: T) = x\n"),
+        ("class A[T <:type]: pass\ndef f(union:type, data:type[int]=x) = {match:case, case:data}\n", "class A[T <: type]: pass\ndef f(union: type, data: type[int] = x) = {match: case, case: data}\n"),
+        ("if x: pass\nelse:match [y] = z\nx = y where:match = z\n", "if x: pass\nelse: match [y] = z\nx = y where: match = z\n"),
+        ("f = λ x:then\ng = [y:async for y in xs]\n", "f = λ x: then\ng = [y:async for y in xs]\n"),
+        #  (but a custom operator can come before an explicit keyword prefix)
+        ("operator .&.\nx = y .&. :type (z)\n", "operator .&.\nx = y .&. :type (z)\n"),
         # (every operator can be used in place, including Unicode ones)
         ("x∪={1}\nx ×=2\nx÷/= 3\nx ↦=f\nx ∘>= g\n", "x ∪= {1}\nx ×= 2\nx ÷/= 3\nx ↦= f\nx ∘>= g\n"),
         #  (but what's before an equality pattern isn't)
