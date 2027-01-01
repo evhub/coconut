@@ -2025,6 +2025,26 @@ def _coconut_field_round_trips(cls, name):
 def _coconut_update_copy(obj, new_obj, updates, items_only=False):
     """Apply the given updates to new_obj, a fresh shallow copy of obj, in order, by setting its items and attributes."""
     i = 0
+def _coconut_update_new_copy(obj, updates):
+    """Make the copy of obj that the given updates get applied to. That's what copy.copy gives, except when they set the items of an array from a library where that shares its items with obj."""
+    indices = [path[0][0] for path, _, _ in updates if _coconut.isinstance(path[0], _coconut.list)]
+    if indices:
+        obj_module = _coconut_get_base_module(obj)
+        if obj_module in _coconut.xarray_modules:
+            if not _coconut.hasattr(obj, "copy"):{COMMENT.the_loc_of_an_array_which_sets_that_arrays_items}
+                return obj
+            if _coconut.hasattr(obj, "ndim") or _coconut.any(_coconut.isinstance(index, _coconut.abc.Mapping) for index in indices):{COMMENT.a_Dataset_has_arrays_as_its_items_unless_its_indexed_with_positions}
+                return obj.copy(deep=True)
+        elif obj_module in _coconut.numpy_modules:
+            if _coconut.hasattr(obj, "clone"):{COMMENT.a_torch_Tensor}
+                return obj.clone()
+        else:
+            xp = _coconut_array_namespace(obj)
+            if xp is not None:
+                new_obj = xp.asarray(obj, copy=True)
+                if new_obj is not obj and new_obj.__class__ is obj.__class__:{COMMENT.it_isnt_for_a_subclass_of_numpys_arrays}
+                    return new_obj
+    return _coconut.copy.copy(obj)
     while i < _coconut.len(updates):
         step = updates[i][0][0]
         is_item = _coconut.isinstance(step, _coconut.list)
@@ -2154,7 +2174,7 @@ def _coconut_update(obj, *updates, **kwargs):
             new_items = _coconut.dict(obj)
             _coconut_update_copy(obj, new_items, updates, items_only=True)
             return obj | new_items
-        new_obj = _coconut.copy.copy(obj)
+        new_obj = _coconut_update_new_copy(obj, updates)
         if new_obj is obj:
             raise _coconut_update_error(obj, updates[0][0][0], " without mutating it, since copy.copy doesn't make a new copy of it")
         _coconut_update_copy(obj, new_obj, updates)
