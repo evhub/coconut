@@ -8976,6 +8976,11 @@ if TYPE_CHECKING:
 
     def replace_add_code_before_name(self, name, replacement, code):
         """Replace the given add_code_before name with the given replacement in code."""
+        default = name + "=" + name
+        if default in code and not re.match(r"\w+\Z", replacement):
+            # (a lambda that Coconut made has a default for a name that it might not be able to see (see make_lambda), which it
+            #  doesn't need if what the name gets replaced with isn't a name)
+            code = re.sub(r", " + default + r"(?=[,:])|(?<=\blambda) " + default + r"(?=:)|(?<=\blambda )" + default + r", ", "", code)
         return replace_name(name, replacement, code, and_spaces=name in self.add_code_before_spaced_names)
 
     # (the names are all of temporary variables (see get_temp_var and none_aware_temp_var), and looking for the underscore that
@@ -12607,6 +12612,8 @@ if TYPE_CHECKING:
             if open_index is None and self.later_header_regex.match(before) and not re.search(r"(?<!:):(?![:=])", before):
                 return False
             part = before[max([match.end() for match in self.expr_sep_regex.finditer(before)] or [0]):]
+            if self.none_aware_part_regex.search(before):
+                return False
             if self.lambda_regex.search(part):
                 return True
             # (the condition of a conditional expression comes after what it's the condition for)
@@ -12620,8 +12627,6 @@ if TYPE_CHECKING:
             if in_pattern(original, loc) or open_index is not None and "," in before and self.parenthesized_with_regex.search(original[max(0, open_index - max_call_arg_lookbehind):open_index]):
                 return False
             if open_index is not None:
-                if self.none_aware_part_regex.search(top_level_text(original[max(0, open_index - max_call_arg_lookbehind):open_index])):
-                    return False
                 loc = open_index
             elif isinstance(original, InnerText):
                 original, loc = original.outer_original, original.outer_loc
@@ -12689,7 +12694,8 @@ for {item} in {delegator}:
         if is_stmt:
             return loop
         # (the loop has to go before the whole statement, so that has to be the same as evaluating it where it is)
-        if not self.is_evaluated_first(original, loc):
+        # (nothing can go before the body of a lambda)
+        if self.inner_expr_scopes() or not self.is_evaluated_first(original, loc):
             in_async = self.in_async_func_body()
             # (there's no target to suggest for an async generator, since no supported version of Python has it in those yet)
             return self.raise_or_wrap_error(
@@ -17295,9 +17301,10 @@ if TYPE_CHECKING:
         finder.go_through(self.show_names_used_in_code_added_before(func_code, names, inside + (func_name,)), Scope("root"))
         return sorted(set(use.name for use in finder.uses if finder.is_root_var(use)))
 
-    def finish_comp(self, original, loc, elems, comp):
+    def finish_comp(self, original, loc, elems, comp, can_unpack=False):
         """Do what can only be done once all of the comprehension at loc with the given (compiled) elements and clauses has been
-        handled, returning (the elements, the clauses)."""
+        handled, returning (the elements, the clauses). If can_unpack, it can also return ([a generator expression], None), which
+        makes the elements (or (key, value) pairs of them)."""
         own_clauses = find_comp_clauses(comp)[0] if self.match_comp_funcs else ()
         # (any other comprehensions inside of this one have already done this for their own patterns)
         match_calls = [self.match_comp_call_regex.match(comp, clause_loc) for _, _, clause_loc in own_clauses]
@@ -17334,9 +17341,11 @@ if TYPE_CHECKING:
         ):
             # (a generator expression always gets a scope of its own)
             elem_vars = [self.get_temp_var("comp_elem", (loc, i)) for i in range(len(elems))]
-            comp = self.allow_nested_async_comps(": ".join(elems), comp)
-            is_async = get_comp_async_kind(self.with_f_str_exprs(": ".join(elems) + " " + comp)) is not None
-            comp = ("async " if is_async else "") + "for " + ", ".join(elem_vars) + " in (" + (elems[0] if len(elems) == 1 else tuple_str_of(elems)) + " " + comp + ")"
+            gen = "(" + (elems[0] if len(elems) == 1 else tuple_str_of(elems)) + " " + comp + ")"
+            if can_unpack and ":=" in self.with_f_str_exprs(gen):
+                # (Python doesn't allow assignment expressions in the iterables of a comprehension, even in lambdas)
+                return [gen], None
+            comp = "for " + ", ".join(elem_vars) + " in " + gen
             elems = elem_vars
         return elems, self.allow_nested_async_comps(": ".join(elems), comp)
 
@@ -17348,7 +17357,8 @@ if TYPE_CHECKING:
         expression). If a function in the comprehension (which can be one that Coconut makes, as for 'f(x) ?? x') uses one of its
         variables, though, and a function that the class is in has a variable of the same name, whatever else in the class body
         uses that (including methods) raises a NameError, gets the wrong value, or even crashes Python."""
-        if not self.parsing_context["func"] or not self.in_class_expr():
+        # (the bases of a class are evaluated outside of it)
+        if not self.parsing_context["func"] or not self.in_class_expr() or "assigns_to" in self.current_parsing_context("scope"):
             return False
         for expr_scope in reversed(self.parsing_context["expr_scope"]):
             if expr_scope == "class":
@@ -17544,8 +17554,8 @@ if TYPE_CHECKING:
             err = self.check_stored_lambdas(original, loc, [elem], comp)
         if err is not None:
             return err
-        (elem,), comp = self.finish_comp(original, loc, [elem], comp)
-        return elem + " " + comp
+        (elem,), comp = self.finish_comp(original, loc, [elem], comp, can_unpack=True)
+        return "*" + elem if comp is None else elem + " " + comp
 
     def normal_dict_comp_handle(self, original, loc, tokens):
         """Process standard dictionary comprehension."""
@@ -17555,7 +17565,10 @@ if TYPE_CHECKING:
             err = self.check_stored_lambdas(original, loc, [key, val], comp)
         if err is not None:
             return err
-        (key, val), comp = self.finish_comp(original, loc, [key, val], comp)
+        elems, comp = self.finish_comp(original, loc, [key, val], comp, can_unpack=True)
+        if comp is None:
+            return "_coconut_mk_dict(_coconut.iter(" + elems[0] + "))"
+        key, val = elems
         # on < 3.9 have to use _coconut.dict since it's different than py_dict (through _coconut_mk_dict, which it is
         #  at runtime, and the _coconut.iter, which doesn't do anything to a generator, since otherwise Pyright
         #  would give the values of {k: 0 for k in ks} the type Literal[0], rather than int)
@@ -25584,8 +25597,12 @@ else:
         (and not in a lambda, comprehension, or class inside of it)."""
         # (the base classes of a class are evaluated outside of it; see class_bases_manage)
         in_bases = "assigns_to" in self.current_parsing_context("scope")
+        setnames_contexts = self.parsing_context["expr_setnames"][:]
         for scope in reversed(self.parsing_context["expr_scope"]):
-            if scope == "class" and in_bases:
+            # (so are a lambda's defaults and a comprehension's first iterable; see outside_expr_scope_manage)
+            if scope in ("lambda", "comprehension") and setnames_contexts.pop()["outside"]:
+                continue
+            elif scope == "class" and in_bases:
                 in_bases = False
             elif scope != "no_assignment_expr":
                 if scope != "function":

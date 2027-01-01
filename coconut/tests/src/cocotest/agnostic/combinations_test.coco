@@ -2,8 +2,11 @@
 
 from contextlib import contextmanager
 
+if TYPE_CHECKING:
+    from typing import Any
 
-log = []
+
+log: list[Any] = []
 
 
 def logged(x):
@@ -30,7 +33,7 @@ class Config:
 def lazy_chain_assign_test() -> bool:
     """Test that ::= chains onto what its target was, wherever it is."""
     # (in a loop, where it's assigned to again)
-    chained = []
+    chained: int$[] = []
     for i in range(3):
         items = [i]
         chained ::= items
@@ -44,8 +47,8 @@ def lazy_chain_assign_test() -> bool:
 
     # (and in a class, whose variables a lambda can't see)
     class Chained:
-        xs = [1]
-        ys = [2]
+        xs: int$[] = [1]
+        ys: Any = [2]
         xs ::= ys
         ys = None
         for _ in range(2):
@@ -176,10 +179,12 @@ def type_expr_test() -> bool:
         chained = [False] :: [isinstance(1, type str | None)]
         chained ::= [isinstance(None, type str | None)]
         nones = [None ?? isinstance(x, type str) for x in ["a", 1]]
+        in_lazy = [res for _ in [1] for res in (| [isinstance(x, type str) for x in ["a", 1]] |)]
     assert list(InClass.lazy) == [True, False]
     assert list(InClass.comp) == [1, None]
     assert list(InClass.chained) == [False, False, True]
     assert InClass.nones == [True, False]
+    assert InClass.in_lazy == [[True, False]]
     return True
 
 

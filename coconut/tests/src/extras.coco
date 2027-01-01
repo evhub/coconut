@@ -6666,6 +6666,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         "x = a?.b + c((yield from g()))",
         "x = 1 if (yield from g()) else 2",
         "if a: x = (yield from g())",
+        "x = a(((b=(yield from g())) => b)(), [y for y in (yield from g())])",
         "class A((yield from g())): pass",
         "if (yield from g()): pass",
         "assert (yield from g()), a",
@@ -6683,6 +6684,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         "x = if a then b else (yield from g())",
         "x = a ?? (yield from g())",
         "x = a?.b(1).c[(yield from g())]",
+        "x = dict(a=b?((yield from g())), b=1)",
         "x = a < b < (yield from g())",
         "while (yield from g()): pass",
         "if a: pass\n    elif (yield from g()): pass",
@@ -6700,8 +6702,16 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
             err_has="found Python 3.16 'yield from' in an async generator in an expression that isn't always evaluated exactly once before the rest of its statement",
         )
         assert parse(yield_from_code.format(sometimes_stmt), "lenient")
-    # (what an asynchronous comprehension that has to go in another one compiles to is asynchronous too)
-    assert "[_coconut_comp_elem_0 async for _coconut_comp_elem_0 in (" in parse("async def f(v, g, xs):\n    class A(g([(def () => v) async for v in xs])): pass", "lenient")
+    setup(line_numbers=False, target="2.7")
+    for bad_stmt in ("x = a?((yield from g()), b)", "x = (() => (yield from g()))()"):
+        assert_raises(
+            => parse(yield_from_code.format(bad_stmt), "lenient"),
+            CoconutTargetError,
+            err_has="found Python 3.3 'yield from' in an expression that isn't always evaluated exactly once",
+        )
+    setup(line_numbers=False, target="3.6")
+    # (the bases of a class are evaluated outside of it, so what they use isn't in its scope)
+    assert "_coconut_comp_elem" not in parse("async def f(v, g, xs):\n    class A(g([(def () => v) async for v in xs])): pass", "lenient")
     # below 3.8, None-aware operators on anything but a name are compiled to lambdas, except in the body of a class or for what
     #  can't be in a lambda (see also test_same_on_every_target)
     assert "lambda _coconut_x" in parse("x = f()?.y", "block")
