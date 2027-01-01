@@ -1416,7 +1416,7 @@ class Grammar(object):
             disambiguate_literal("|", ["|>", "|*"])
             | fixto(Literal("\u222a"), "|")
         )
-        bar = disambiguate_literal("|", ["|)"]) | invalid_syntax("\xa6", "invalid broken bar character", greedy=True)
+        bar = disambiguate_literal("|", ["|)"]) | fixto(Literal("\u222a"), "|") | invalid_syntax("\xa6", "invalid broken bar character", greedy=True)
         percent = Literal("%")
         dollar = Literal("$")
         lshift = Literal("<<") | fixto(Literal("\xab"), "<<")

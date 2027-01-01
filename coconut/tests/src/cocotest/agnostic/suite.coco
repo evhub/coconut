@@ -181,6 +181,13 @@ def suite_test() -> bool:
     assert not one_to_five([0,1,2,3,4,5])
     assert one_to_five([1,5]) == []
     assert -4 == neg_square_u(2) ≠ 4 ∩ 0 ≤ neg_square_u(0) ≤ 0
+    assert {1} ∪ {2} == {1, 2} == (∪)({1}, {2}) == (. ∪ {2})({1})
+    some_set = {1}
+    some_set ∪= {2}
+    assert some_set == {1, 2}
+    assert [x matches (1 ∪ 2) for x in range(4)] == [False, True, True, False]
+    int_or_str: int ∪ str = 1
+    assert int_or_str `isinstance` int
     assert is_null(null1())
     assert is_null(null2())
     for depth in (depth_1, depth_2, depth_3):
