@@ -518,7 +518,7 @@ def shared_checks_test() -> bool:
     del seen[:]
 
     # a guard that fails can change whether the fields that a pattern leaves out have their defaults
-    default = []
+    default: list[int] = []
     Changes: Any = make_changing_default(default)
     def changing(obj):
         match obj:

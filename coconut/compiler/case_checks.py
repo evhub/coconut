@@ -187,6 +187,9 @@ simple_type_regex = lazy_regex(
     re.U,
 )
 
+# the annotation that T[] compiles to
+sequence_type_regex = lazy_regex(r"(?:[\w.]+\.)?Sequence\[([\w.]+)\]\Z", re.U)
+
 # annotations that aren't for strings, and ones that are for any of several types
 not_text_type_regex = lazy_regex(
     r"(?:[\w.]+\.)?(?:[Tt]uple|[Ll]ist|[Dd]ict|(?:[Ff]rozen)?[Ss]et)(?:\[.*\])?\Z|(?:_coconut\.)?(?:None|int|float|bool|complex)\Z", re.U | re.S,
@@ -223,6 +226,8 @@ typing_builtins = {
     "Set": "set",
     "Tuple": "tuple",
 }
+# built-in classes that can have type arguments, which isinstance never takes
+builtin_generic_types = ("dict", "frozenset", "list", "set", "tuple", "type")
 
 # several classes in parentheses
 class_tuple_regex = lazy_regex(r"\(((?:[^\W\d][\w.]*,\s*)+(?:[^\W\d][\w.]*)?)\)\Z", re.U)
@@ -649,6 +654,19 @@ def get_type_parts(comp, type_text, seen=()):
         else:
             parts.append(TypePart((("type", name),)))
     return parts
+
+
+def get_item_type(comp, type_text, fields):
+    """Get the type of what the given fields (given as in CaseChecks) of something of the given type (or None) lead to, or None if
+    we don't know it or if something on the way there could be of more than one type."""
+    for field in fields:
+        sequence_type = type_text and sequence_type_regex.match(type_text)
+        if sequence_type:
+            type_text = sequence_type.group(1) if isinstance(field, int) else None
+        else:
+            parts = get_type_parts(comp, type_text) if type_text else ()
+            type_text = parts[0].get_type(field) if len(parts) == 1 else None
+    return type_text
 
 
 unknown_part = TypePart((("type", None),))
@@ -1695,8 +1713,11 @@ class CaseChecks(object):
             def uses_field(field):
                 attr = r"\s*\.\s*" + re.escape(field) + r"\b" if isinstance(field, str) and field[:1] not in "*[" else r"\s*[.\[]"
                 return re.search(r"(?<![\w.])" + name + attr, code, re.U) is not None
-            type_text = get_type_text(pos[0]) if len(pos) == 1 and pos not in self.shown_any else None
-            has_simple_type = type_text is not None and simple_type_regex.match(type_text) is not None
+            type_text = get_type_text(pos[0]) if pos[:1] not in self.shown_any else None
+            item_type = get_item_type(self.comp, type_text, pos[1:])
+            has_simple_type = item_type is not None and simple_type_regex.match(item_type) is not None
+            if len(pos) > 1:
+                type_text = None
             if (
                 self.might_be_handled(pos, earlier, type_text, uses_field, has_simple_type)
                 or self.is_unseen(pos, uses_field, has_simple_type)

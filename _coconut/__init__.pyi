@@ -375,6 +375,12 @@ if MYPY:
 else:
     def only_for_mypy() -> _t.NoReturn: ...
 
+# (see Matcher.get_unmatched)
+if MYPY:
+    unmatched: _t.Any = ...
+else:
+    unmatched: _t.NoReturn = ...
+
 # type-checker-only exhaustiveness checking (see coconut/compiler/exhaustiveness.py);
 #  these are only ever called behind TYPE_CHECKING, so at runtime they're just no-ops
 @_t.final

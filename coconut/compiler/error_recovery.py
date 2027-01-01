@@ -564,6 +564,9 @@ class SourceRepairer(object):
             while self.parent(i) is not None:
                 i = self.parent(i)
             return self.replace(*self.whole_statement(i))
+        # (an 'if x then y' followed by an 'else z', which is all part of the same expression)
+        if message.endswith("since it continues on the next line)"):
+            return self.replace(*self.whole_statement(i))
         if stmt.has_bad_indent:
             siblings = self.siblings_before(i)
             if siblings and siblings[0].indent > stmt.indent and (

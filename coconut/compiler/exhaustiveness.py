@@ -935,6 +935,13 @@ def subject_parts(item, cases, data_type_fields):
     return parts, always_matched
 
 
+def has_alternatives(tokens):
+    """Whether anything that the given pattern matches as a whole is matched against an or pattern."""
+    if "paren" in tokens or "as" in tokens:
+        return has_alternatives(tokens[0])
+    return "or" in tokens or "and" in tokens and any(map(has_alternatives, tokens))
+
+
 def implied_checks(tokens):
     """Get the checks such that everything that the given pattern matches passes at least one of them, or None if there
     aren't any that we know of."""
@@ -1055,6 +1062,40 @@ def bound_names(tokens):
         if not isinstance(toks, str):
             names |= bound_names(toks)
     return names
+
+
+def bound_name_conds(tokens, data_type_fields, all_names=None, is_root=True):
+    """Get {name: a condition that it passes whenever the given pattern matches} for the names that the pattern binds to what another
+    pattern matches (as in the 'Circle() as c' in 'Pair(_, Circle() as c)'), if there's anything to say, other than what type checkers
+    know from the checks of what the whole pattern matches (for which is_root). all_names are the names that the whole pattern binds."""
+    if all_names is None:
+        all_names = bound_names(tokens)
+    conds = OrderedDict()
+    if "not" in tokens:
+        return conds
+    if "or" in tokens:
+        # (just what's true whichever one of them matched)
+        all_conds = [bound_name_conds(match, data_type_fields, all_names, is_root) for match in tokens]
+        conds.update((name, cond) for name, cond in all_conds[0].items() if all(other.get(name) == cond for other in all_conds[1:]))
+        return conds
+    names = tokens[1:] if "as" in tokens else [match[0] for match in tokens if "var" in match] if "and" in tokens else ()
+    if names:
+        # (type checkers don't know which alternatives of an or pattern could have matched, even if it's the whole pattern)
+        implied = None if is_root and not has_alternatives(tokens) else implied_checks(tokens)
+        excluded = usable_checks(excluded_checks(tokens, data_type_fields, all_names), all_names)
+        for name in names:
+            name_conds = [
+                None if implied is None or usable_checks(implied, all_names) != implied else implied_cond(name, implied, data_type_fields),
+                excluded_cond(name, excluded) if excluded else None,
+            ]
+            if name != wildcard and any(name_conds):
+                conds[name] = " and ".join(cond if "or" not in cond else "(" + cond + ")" for cond in name_conds if cond)
+    is_root = is_root and ("paren" in tokens or "as" in tokens or "and" in tokens)
+    for toks in tokens:
+        if not isinstance(toks, str) and toks is not None:
+            for name, cond in bound_name_conds(toks, data_type_fields, all_names, is_root).items():
+                conds.setdefault(name, cond)
+    return conds
 
 
 def adds_to_checks(tokens, excluded):

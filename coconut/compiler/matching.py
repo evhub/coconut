@@ -68,6 +68,7 @@ from coconut.compiler.scoping import (
 from coconut.compiler.exhaustiveness import (
     Unanalyzable,
     always_matches,
+    bound_name_conds,
     excluded_checks,
     excluded_cond,
     used_name_regex,
@@ -751,12 +752,17 @@ def share_data_fields(matchers):
                 shared_vars.append(first.fields)
             fields_def = call.fields + " = " + call.code
             fields_replacements.append((fields_def, fields_def + " if TYPE_CHECKING or " + first.fields + " is not " + call.item + " else " + call.item))
-            check_replacements[call.isinstance_check] = "(not TYPE_CHECKING and " + first.fields + " is " + call.item + " or " + call.isinstance_check + ")"
+            shared_check = "(not TYPE_CHECKING and " + first.fields + " is " + call.item + " or " + call.isinstance_check + ")"
+            check_replacements[call.isinstance_check] = first.fields + " = ", shared_check
         if fields_replacements:
             matcher.replace_code(fields_replacements)
             for child in matcher.get_tree():
-                for checks, _ in child.checkdefs:
-                    checks[:] = [check_replacements.get(check, check) for check in checks]
+                for checks, defs in child.checkdefs:
+                    for i, check in enumerate(checks):
+                        first_def_start, shared_check = check_replacements.get(check, (None, None))
+                        # (not the check for the first call itself, which another alternative of the same pattern can share)
+                        if shared_check is not None and not any(def_item.startswith(first_def_start) for def_item in defs):
+                            checks[i] = shared_check
     return "if not TYPE_CHECKING:\n" + openindent + " = ".join(shared_vars) + " = _coconut_sentinel\n" + closeindent if shared_vars else ""
 
 
@@ -1628,7 +1634,30 @@ class Matcher(object):
                     if not child.hidden_from_type_checkers:
                         yield child
 
-    def all_type_checking_decls(self, declared=None):
+    def get_unmatched(self, is_hidden=False):
+        """Get what type checkers see what a pattern sets start out as, where is_hidden is whether they don't see everything that sets it.
+
+        That's Never, so that it doesn't add anything to the types of what the pattern sets it to, except for MyPy, which gives a
+        name the type of the first thing that it's assigned, and so has to see it as Any."""
+        return "_coconut_sentinel" if is_hidden or self.comp.use_mypy_types else "_coconut.unmatched"
+
+    def names_hidden_from_type_checkers(self):
+        """Get the names that something that type checkers don't see might bind."""
+        names = set()
+        for child in self.iter_children():
+            names.update(child.all_names() if child.hidden_from_type_checkers else child.names_hidden_from_type_checkers())
+        return names
+
+    def old_valued_names(self):
+        """Get the names that this matcher doesn't always bind when it succeeds (since only some alternatives of an or pattern do)
+        and that might already be bound to something else before it, which they can then still be after it. Type checkers see
+        those as Any, since if they thought that they could only be what it binds them to, they could e.g. think that nothing
+        after 'if name is None:' can be reached."""
+        definite_names = self.definite_names()
+        names = [name for name in self.all_names() if name not in definite_names]
+        return self.comp.get_rebound_names(self.original, self.loc, names) if names and not self.comp.use_mypy_types else []
+
+    def all_type_checking_decls(self, declared=None, hidden_names=()):
         """Get the type_checking_decls and escaping_temp_decls of this matcher and all its children that type checkers see,
         and declarations of the variables that store what their names get bound to, other than those of names in declared or
         declared before (which the top-level matcher makes before any of its checks, since a child's checks can be anywhere
@@ -1636,14 +1665,14 @@ class Matcher(object):
         if declared is None:
             declared = set()
         decls = []
-        set_name_decls = [self.get_set_name_var(name) + " = _coconut_sentinel" for name in self.names]
+        set_name_decls = [self.get_set_name_var(name) + " = " + self.get_unmatched(name in hidden_names) for name in self.names]
         for decl in set_name_decls + self.type_checking_decls + self.escaping_temp_decls:
             name = assigned_name_regex.match(decl).group(1)
             if name not in declared:
                 declared.add(name)
                 decls.append(decl)
         for child in self.iter_type_checked_children():
-            decls.extend(child.all_type_checking_decls(declared))
+            decls.extend(child.all_type_checking_decls(declared, hidden_names))
         return decls
 
     def uses_old_rules(self):
@@ -2093,7 +2122,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             self.add_check(set_name_var + " == " + item)
             # (the matcher that sets set_name_var can be a child of an earlier child group, which type checkers can't tell
             #  always succeeded before this check runs)
-            self.type_checking_decls.append(set_name_var + " = _coconut_sentinel")
+            self.type_checking_decls.append(set_name_var + " = " + self.get_unmatched())
         elif varname in self.names:
             var_pos = self.names[varname]
             with self.down_to(var_pos):
@@ -3602,6 +3631,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         maybe_builtin = cls_name in self_match_types and not cls_name.startswith("py_") and not known_data
         if may_be_data:
             self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
+        self.warn_unchecked_alias(cls_name)
 
         cls = self.get_code_to_run(cls_name, is_outer=True)
         isinstance_check, has_mypy_pattern = self.add_data_isinstance_check(item, cls_name, may_be_data)
@@ -3763,7 +3793,9 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 + ("s " if len(missing_fields) > 1 else " ") + ", ".join(repr(field) for field in missing_fields)
                 + " of " + repr(cls_name)
                 + (", which doesn't have " + join_words(["a field " + repr(name) for name in unknown_names], "or") if unknown_names and fields else "")
-                + " (data patterns match all of the data type's fields, and the fields they leave out have to"
+                + " (data patterns match all of the data type's fields"
+                + (" (" + ", ".join(fields) + ")" if pos_matches and fields else "")
+                + ", and the fields they leave out have to"
                 + " have their defaults; to match any value of " + ("them" if len(missing_fields) > 1 else "it") + ", use "
                 + repr("class " + cls_name + "(...)") + ", or add "
                 + repr(", ".join(field + "=_" for field in missing_fields)) + " or " + repr("**_") + ")",
@@ -3772,6 +3804,23 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 noqa_able=True,
                 endpoint=endpoint,
             )
+
+    def warn_unchecked_alias(self, cls_name):
+        """Warn about a class or data pattern for a type alias that always raises a TypeError, since it's for a type with type
+        arguments."""
+        unchecked_type = self.comp.get_unchecked_type(cls_name)
+        if unchecked_type is None or self.comp.might_redefine_type(self.original, self.loc, cls_name):
+            return
+        type_text, checked_cls = unchecked_type
+        pattern_match = re.compile(r"(?<![\w.])" + re.escape(cls_name) + r"(?=[ \t]*\()").search(self.original, self.loc)
+        self.comp.strict_err_or_warn(
+            "pattern for the type alias " + repr(cls_name) + " always raises a TypeError, since type arguments can't be checked"
+            " (use " + repr(checked_cls) + " rather than " + repr(type_text) + " in the type alias)",
+            self.original,
+            self.loc if pattern_match is None else pattern_match.start(),
+            noqa_able=True,
+            endpoint=None if pattern_match is None else pattern_match.end(),
+        )
 
     def warn_only_matches_defaults(self, cls_name, required_fields, pos_matches, name_matches):
         """Warn about a data pattern that looks like it only checks the type, or that an Expected has a result, but only matches
@@ -4176,16 +4225,17 @@ else:
         type_ignore = self.comp.wrap_comment(" pyright: ignore[reportArgumentType]")
         if self.comp.use_mypy_types:
             type_ignore = self.comp.wrap_comment(" type: ignore[arg-type, call-overload, unused-ignore]") + " " + type_ignore
+        # (type checkers see every error being raised again, so that they know that the result is just what the function returns)
         self.add_def(
             handle_indentation(
                 """
 try:
     {func_result_var} = ({view_func})({item}) {type_ignore}
 except _coconut.Exception as _coconut_view_func_exc:
-    if _coconut.getattr(_coconut_view_func_exc.__class__, "__name__", None) == "MatchError":
-        {func_result_var} = _coconut_sentinel
-    else:
+    if TYPE_CHECKING or _coconut.getattr(_coconut_view_func_exc.__class__, "__name__", None) != "MatchError":
         raise
+    else:
+        {func_result_var} = _coconut_sentinel
                 """,
             ).format(
                 func_result_var=func_result_var,
@@ -4785,6 +4835,7 @@ except _coconut.Exception as _coconut_view_func_exc:
         if self.comp.target_info < (3, 10):
             return "", []
         bound = list(old_names)
+        old_valued_names = self.old_valued_names()
         match_stmts = []
         for tokens, item in self.top_level_matches:
             if not shadow_subject_regex.match(item):
@@ -4806,7 +4857,7 @@ except _coconut.Exception as _coconut_view_func_exc:
                 which type checkers see as Any, since they could be bound to anything.
                 (The pass keeps MyPy from calling the body unreachable when an earlier case always matches.)"""
                 code = "pass\n"
-                never_names = [name for name in names if other_names is not None and name not in other_names]
+                never_names = [name for name in names if other_names is not None and name not in other_names and name not in old_valued_names]
                 if never_names:
                     code += " = ".join(never_names) + " = _coconut.typing.cast(_coconut.typing.NoReturn, None)\n"
                 any_names = [name for name in names if name not in never_names]
@@ -5185,7 +5236,7 @@ if {check_var} and not ({guards}):
                     untyped_def_line, _, type_comment = def_line.partition(" #")
                     if type_comment:
                         out[:after_checks_ind] = [code.replace(def_line, untyped_def_line) for code in out[:after_checks_ind]]
-                    self.escaping_temp_decls.append(temp_var + " = _coconut_sentinel" + (" #" + type_comment if type_comment else ""))
+                    self.escaping_temp_decls.append(temp_var + " = " + self.get_unmatched() + (" #" + type_comment if type_comment else ""))
 
         # have type checkers report sequence patterns for strings, right before the checks if type checkers already get shown something
         #  there, and otherwise in place of the check for the old sequence matching rules, so that it never makes matching slower
@@ -5232,7 +5283,8 @@ if {matched}{old_rules_used}:
                 out.append("else:\n" + openindent + self.check_var + " = False\n" + facts_code + closeindent * 2)
 
         if not self.is_child and not self.hidden_from_all_type_checkers:
-            type_checking_lines = self.type_checking_setup + (text_checks if check_text_first else []) + self.all_type_checking_decls()
+            hidden_names = self.names_hidden_from_type_checkers()
+            type_checking_lines = self.type_checking_setup + (text_checks if check_text_first else []) + self.all_type_checking_decls(hidden_names=hidden_names)
             # (MyPy first sees the names declared with the types the shadow gives them, if they're declared here)
             declarations = self.names_declaration
             if declarations is None:
@@ -5241,7 +5293,10 @@ if {matched}{old_rules_used}:
                     assigned_name_matches = [assigned_name_regex.match(line) for line in type_checking_lines]
                     declared = set(assigned_name_match.group(1) for assigned_name_match in assigned_name_matches if assigned_name_match is not None)
                     declarations = type_checking_declarations([self], unavailable=self.names_assigned_by_checks() - declared)
-            names_lines = [name + " = _coconut_sentinel" for name in self.all_names()]
+            names_lines = []
+            if self.all_names():
+                any_names = hidden_names.union(self.old_valued_names())
+                names_lines = [name + " = " + self.get_unmatched(name in any_names) for name in self.all_names()]
             if type_checking_lines or declarations or names_lines:
                 out[type_checking_ind] = (
                     "if TYPE_CHECKING:\n" + openindent
@@ -5277,12 +5332,24 @@ if {matched}{old_rules_used}:
         old_rule_conds.append(child_flag)
         return child_flag
 
-    def matched_asserts(self, kwd="if"):
-        """Get code that shows type checkers what's known once this has matched: what's being matched (see subject_check), and
-        what the guards tell them about the types of things (e.g. that x is an int after 'if isinstance(x, int)'), to go at
-        the start of the code that runs when the match succeeds (since, at runtime, those are only checked once, in the code
-        that sets check_var, which they can't see through)."""
+    def matched_lines(self):
+        """Get the lines of code that show type checkers what's known about what's being matched (see subject_check) and about what
+        names are bound to once this has matched. (They see most names as what the checks narrowed them to, but not those that other
+        patterns match the same thing as, since what those check is put in a variable of its own. MyPy sees them as Any.)"""
         lines = narrowing_lines(self.subject_check)
+        if not self.comp.use_mypy_types:
+            for tokens, _ in self.top_level_matches:
+                for name, cond in bound_name_conds(tokens, self.comp.data_type_fields).items():
+                    if name not in self.type_checking_shadow_names:
+                        lines += narrowing_lines(cond)
+        return lines
+
+    def matched_asserts(self, kwd="if"):
+        """Get code that shows type checkers what's known once this has matched: matched_lines, and what the guards tell them
+        about the types of things (e.g. that x is an int after 'if isinstance(x, int)'), to go at the start of the code that
+        runs when the match succeeds (since, at runtime, those are only checked once, in the code that sets check_var, which
+        they can't see through)."""
+        lines = self.matched_lines()
         if self.guards:
             guards = paren_join(self.guards, "and")
             # (unlike the 'if' of a guard, an assert needs parentheses around an assignment expression)
@@ -5293,9 +5360,9 @@ if {matched}{old_rules_used}:
         """Get matched_asserts with the line number of the pattern."""
         return self.comp.mark_lines_with_ln(self.matched_asserts(), lineno(self.loc, self.original))
 
-    def build(self, stmts=None, set_check_var=True, invert=False, declare_check_var=False, set_check_var_only=False, else_suite=None, unmatched_check=None):
+    def build(self, stmts=None, set_check_var=True, invert=False, declare_check_var=False, set_check_var_only=False, else_suite=None, unmatched_lines=()):
         """Construct code for performing the match then executing stmts, and else_suite, if given, otherwise (or just for setting
-        check_var, if set_check_var_only). If given, unmatched_check is what type checkers should be told is true if it fails."""
+        check_var, if set_check_var_only). unmatched_lines are the lines of code that type checkers should see if it fails."""
         out = []
         if set_check_var:
             out.append(
@@ -5308,7 +5375,7 @@ if {matched}{old_rules_used}:
         out.append(self.out())
         if stmts is not None:
             stmts = "".join(stmts)
-            get_asserts = [self.matched_asserts, partial(type_checking_block, narrowing_lines(unmatched_check))]
+            get_asserts = [self.matched_asserts, partial(type_checking_block, unmatched_lines)]
             if invert:
                 get_asserts.reverse()
             stmts_asserts, else_asserts = get_asserts
@@ -5317,7 +5384,7 @@ if {matched}{old_rules_used}:
             if else_suite is not None:
                 out.append("else" + self.comp.put_in_block(else_suite, else_asserts(), ":"))
             # (without an else, the guards aren't needed)
-            elif not invert or self.subject_check is not None:
+            elif not invert or self.matched_lines():
                 # (which has to have the last line number before it, since the line number after that is what comes after it)
                 out.append(self.comp.mark_lines_with_ln(else_asserts(kwd="elif"), self.comp.last_ln_in(stmts, lineno(self.loc, self.original))))
         return "".join(out)

@@ -626,6 +626,9 @@ class filter(_builtins.filter[_T]):
     #  partials that return Any, which are also partials that return bool, unlike partials of type guards)
     @_t.overload
     def __new__(cls, function: _t.Union[__coconut.operator._coconut_complex_partial_of[bool], __coconut.operator._coconut_left_section[_t.Any]], iterable: _t.Iterable[_T]) -> filter[_T]: ...
+    # (the same goes for anything else that returns Any, such as a composition like .age ..> (. > 0))
+    @_t.overload
+    def __new__(cls, function: _t.Callable[[_T], _coconut_unknown], iterable: _t.Iterable[_T]) -> filter[_T]: ...
     @_t.overload
     def __new__(cls, function: _t.Callable[[_S], _TypeGuard[_T]], iterable: _t.Iterable[_S]) -> filter[_T]: ...
     @_t.overload
@@ -816,6 +819,8 @@ class takewhile(_coconut_base_while[_T]):
     def __new__(cls, predicate: _coconut_is_not_none, iterable: _t.Iterable[_t.Optional[_T]]) -> takewhile[_T]: ...
     @_t.overload
     def __new__(cls, predicate: _t.Union[__coconut.operator._coconut_complex_partial_of[bool], __coconut.operator._coconut_left_section[_t.Any]], iterable: _t.Iterable[_T]) -> takewhile[_T]: ...
+    @_t.overload
+    def __new__(cls, predicate: _t.Callable[[_T], _coconut_unknown], iterable: _t.Iterable[_T]) -> takewhile[_T]: ...
     @_t.overload
     def __new__(cls, predicate: _t.Callable[[_S], _TypeGuard[_T]], iterable: _t.Iterable[_S]) -> takewhile[_T]: ...
     @_t.overload
@@ -1972,6 +1977,14 @@ def _coconut_complex_partial(
     *args: _t.Any,
     **kwargs: _t.Any,
 ) -> __coconut.operator._coconut_complex_partial_of[zip[_t.Tuple[_t.Any, ...]]]: ...
+# (so that which overload of a function gets used, such as of a dictionary's get, depends on the argument that it gets)
+@_t.overload
+def _coconut_complex_partial(
+    _coconut_func: _t.Callable[[_t.Any, _T], _U],
+    _coconut_argdict: _t.Dict[_t.Literal[1], _T],
+    _coconut_arglen: _t.Literal[2],
+    _coconut_pos_kwargs: _t.Tuple[()],
+) -> __coconut.operator._coconut_complex_partial_of[_U]: ...
 @_t.overload
 def _coconut_complex_partial(
     _coconut_func: _t.Callable[..., _T],
@@ -2067,6 +2080,8 @@ class _coconut_filter_partial(_coconut_partial_of_func[_Tco]):
     @_t.overload
     def __call__(self: _coconut_filter_partial[_t.Union[__coconut.operator._coconut_complex_partial_of[bool], __coconut.operator._coconut_left_section[_t.Any]]], iterable: _t.Iterable[_T], /) -> filter[_T]: ...
     @_t.overload
+    def __call__(self: _coconut_filter_partial[_t.Callable[[_t.Any], _coconut_unknown]], iterable: _t.Iterable[_T], /) -> filter[_T]: ...
+    @_t.overload
     def __call__(self: _coconut_filter_partial[_t.Callable[[_S], _TypeGuard[_T]]], iterable: _t.Iterable[_S], /) -> filter[_T]: ...
     @_t.overload
     def __call__(self: _coconut_filter_partial[_t.Callable[[_S], _TypeIs[_T]]], iterable: _t.Iterable[_S], /) -> filter[_T]: ...
@@ -2081,6 +2096,8 @@ class _coconut_takewhile_partial(_coconut_partial_of_func[_Tco]):
     def __call__(self: _coconut_takewhile_partial[_coconut_is_not_none], iterable: _t.Iterable[_t.Optional[_T]], /) -> takewhile[_T]: ...
     @_t.overload
     def __call__(self: _coconut_takewhile_partial[_t.Union[__coconut.operator._coconut_complex_partial_of[bool], __coconut.operator._coconut_left_section[_t.Any]]], iterable: _t.Iterable[_T], /) -> takewhile[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_takewhile_partial[_t.Callable[[_t.Any], _coconut_unknown]], iterable: _t.Iterable[_T], /) -> takewhile[_T]: ...
     @_t.overload
     def __call__(self: _coconut_takewhile_partial[_t.Callable[[_S], _TypeGuard[_T]]], iterable: _t.Iterable[_S], /) -> takewhile[_T]: ...
     @_t.overload
@@ -2245,10 +2262,14 @@ class _coconut_update_target_t(_t.Generic[_V]):
     def __call__(self, _coconut_new_value: _V, /) -> None: ...
 class _coconut_sets_anything(_t.Protocol):  # (something whose items can be set to a value of any type, such as a pandas.DataFrame)
     def __setitem__(self, key: _t.Any, value: _coconut_unknown, /) -> None: ...
+class _coconut_array_indexer(_t.Protocol):  # (such as the .loc of a pandas.DataFrame)
+    @property
+    def ndim(self) -> int: ...
+    def __setitem__(self, key: _t.Any, value: _t.Any, /) -> None: ...
 # (what an array's items are set to gets broadcast, so it can be a number where they're arrays)
 # (without a / after these parameters, since with one, older versions of jedi fail to complete what's imported from here)
 @_t.overload
-def _coconut_update_target(old: _t.Any, container: _t.Union[_coconut_array, _coconut_sets_anything]) -> _coconut_update_target_t[_t.Any]: ...
+def _coconut_update_target(old: _t.Any, container: _t.Union[_coconut_array, _coconut_array_indexer, _coconut_sets_anything]) -> _coconut_update_target_t[_t.Any]: ...
 @_t.overload
 def _coconut_update_target(old: _V, container: object = ...) -> _coconut_update_target_t[_V]:
     """Get a function that only type checkers see, which takes a value of the type of what an update replaces."""
@@ -2283,13 +2304,15 @@ _coconut_generic = _t.Union[
 
 # what comes after the first function in a composition, as (func, number of stars, whether none-aware)
 _coconut_then = _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]]
-_coconut_then_or_generic = _t.Tuple[_t.Union[_coconut_generic, _t.Callable[[_T], _U]], _t.Literal[0], _t.Literal[False]]
+_coconut_then_generic = _t.Tuple[_coconut_generic, _t.Literal[0], _t.Literal[False]]
 _coconut_then_or_generic_func = _t.Tuple[_t.Union[_coconut_generic_func, _t.Callable[[_T], _U]], _t.Literal[0], _t.Literal[False]]
 _coconut_none_then = _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[True]]
 _coconut_star_then = _t.Tuple[_Callable, _t.Literal[1, 2], bool]
 _coconut_star_or_none_then = _t.Union[_coconut_star_then, _t.Tuple[_Callable, _t.Literal[0], _t.Literal[True]]]
-# (not using _coconut_star_or_none_then, since MyPy doesn't find the type variables with a union in a union)
-_coconut_then_or_unchecked = _t.Union[_coconut_then_or_generic[_T, _U], _coconut_star_then, _t.Tuple[_Callable, _t.Literal[0], _t.Literal[True]]]
+# (not using _coconut_star_or_none_then, since MyPy doesn't find the type variables with a union in a union; for Pyright, generic
+#  functions have a tuple of their own, and after _coconut_then, since it would otherwise take every lambda and implicit partial to
+#  be generic, and so not check what comes after them)
+_coconut_then_or_unchecked = _t.Union[_coconut_then[_T, _U], _coconut_then_generic, _coconut_star_then, _t.Tuple[_Callable, _t.Literal[0], _t.Literal[True]]]
 _coconut_then_or_unchecked_func = _t.Union[_coconut_then_or_generic_func[_T, _U], _coconut_star_then, _t.Tuple[_Callable, _t.Literal[0], _t.Literal[True]]]
 _coconut_any_then = _t.Tuple[_Callable, int, bool]
 
@@ -3436,6 +3459,15 @@ _coconut_MakeableFrom2 = _t.Union[_t.Callable[[_t.Any, _t.Any], object], _t.Type
 _coconut_MakeableFrom3 = _t.Union[_t.Callable[[_t.Any, _t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object, object]]], _coconut_MakeableFrom2]
 _coconut_MakeableFrom4 = _t.Union[_t.Callable[[_t.Any, _t.Any, _t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object, object, object]]], _coconut_MakeableFrom3]
 _coconut_MakeableFrom5 = _t.Union[_t.Callable[[_t.Any, _t.Any, _t.Any, _t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object, object, object, object]]], _coconut_MakeableFrom4]
+# (a pattern like int(n), where int really is the built-in, which binds n to the whole thing)
+if not MYPY:
+    @_t.overload
+    def _coconut_match_fields(
+        item: _T,
+        cls: _t.Type[_t.Union[_builtins.int, _builtins.float, _builtins.str, _builtins.bytes, _builtins.bytearray, _builtins.list[_t.Any], _builtins.tuple[_t.Any, ...], _builtins.dict[_t.Any, _t.Any], _builtins.set[_t.Any], _builtins.frozenset[_t.Any]]],
+        cls_name: _t.Literal["bool", "int", "py_int", "float", "str", "py_str", "bytes", "bytearray", "list", "tuple", "dict", "set", "frozenset"],
+        num_pos: _t.Literal[1],
+    ) -> _t.Tuple[_T]: ...
 # (a data type that can be constructed from just that many arguments has defaults for the rest)
 @_t.overload
 def _coconut_match_fields(

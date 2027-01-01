@@ -2040,6 +2040,268 @@ def of_any_color(color: Any, maybe_color: Color | None) -> int:
     return blue.value + red.value
 """
 
+# (each "# TYPE" is what Pyright should say that what's revealed on that line is, with the types of a union in alphabetical order)
+pattern_types_snip = """
+from typing import Any, Callable  # NOQA
+
+union Shape:
+    data Circle(r: int)
+    data Square(s: str)
+    data Pair(a: Shape, b: Shape)
+
+union Tree[T]:
+    data Leaf(x: T)
+    data Node(l: Tree[T], x: T, r: Tree[T])
+
+class Plain:
+    v: int = 1
+
+# nested matches are exhaustive, so there's nothing after them that returns None
+def leftmost(tree: Tree[int]) -> int:
+    match tree:
+        case Leaf(x):
+            reveal_type(x)  # TYPE int
+            return x
+        case Node(l, x, _):
+            reveal_type(x)  # TYPE int
+            match l:
+                case Leaf(y):
+                    return y
+                case Node(l2, _, _):
+                    return leftmost(l2)
+def missing_case(tree: Tree[int]) -> int:
+    match tree:
+        case Leaf(x):
+            return x
+        case Node(l, x, _):
+            match l:  # ERR
+                case Leaf(y):
+                    return y
+            return x
+def wrong_type(tree: Tree[int]) -> str:
+    match tree:
+        case Leaf(x):
+            return x  # ERR
+        case Node(_, x, _):
+            x.upper()  # ERR
+            return ""
+
+# what names are bound to in all kinds of statements
+def in_statements(shape: Shape, whole: Shape, shapes: Shape[], nums: int[], obj: object, opt: int | str | None):
+    Pair(a, _) = whole
+    reveal_type(a)  # TYPE Circle | Pair | Square
+    match Circle(r) in shape:
+        reveal_type(r)  # TYPE int
+    match Square(s) not in shape:
+        return
+    reveal_type(s)  # TYPE str
+    for Circle(n) in shapes:
+        reveal_type(n)  # TYPE int
+    radii = [n match for Circle(n) in shapes]
+    reveal_type(radii)  # TYPE list[int]
+    [first, *rest] = nums
+    reveal_type(first)  # TYPE int
+    reveal_type(rest)  # TYPE list[int]
+    match obj:
+        case int(i) if i > 0:
+            reveal_type(i)  # TYPE int
+        case str(t) or [str(t), *_]:
+            reveal_type(t)  # TYPE str
+        case "a" + other:
+            reveal_type(other)  # TYPE str
+    match opt:
+        case not (str() | None) as num:
+            reveal_type(num)  # TYPE int
+    1 + ""  # ERR
+
+# what another pattern matches the same thing as
+def as_names(shape: Shape, opts: (int?; int | str)) -> int:
+    match shape:
+        case Pair(Circle(_) as c, Square(_) | Circle(_) as d):
+            reveal_type(c)  # TYPE Circle
+            reveal_type(d)  # TYPE Circle | Square
+            match c:
+                case Circle(r):
+                    return r
+        case Pair(Square(_) as e, Pair(_, _)) | Pair(Pair(_, _), Square(_) as e):
+            reveal_type(e)  # TYPE Square
+        case Pair(_, Pair(_, _) as f) if f.nope:  # ERR
+            reveal_type(f)  # TYPE Pair
+        case _:
+            pass
+    for Pair(_, Circle(_) as g) in [shape]:
+        reveal_type(g)  # TYPE Circle
+    Pair(_, Circle(_) as h) = shape
+    reveal_type(h)  # TYPE Circle
+    (not None as i, not str() as j) = opts
+    reveal_type(i)  # TYPE int
+    reveal_type(j)  # TYPE int
+    return ""  # ERR
+
+# names that something else might have bound before are still that where the pattern doesn't match
+def bound_before(shape: Shape, tree: Tree[str], last: str | None) -> int:
+    found = None
+    match shape:
+        case Circle(found):
+            reveal_type(found)  # TYPE int
+        case Pair(_, _):
+            if found is None:
+                1 + ""  # ERR
+        case _:
+            if found is None:
+                1 + ""  # ERR
+    if found is None:
+        1 + ""  # ERR
+    text = "a"
+    match Circle(text) in shape:
+        reveal_type(text)  # TYPE int
+    else:
+        text.upper()
+    match shape:
+        case Circle(k) if k > 1:
+            return ""  # ERR
+        case Square(k):
+            reveal_type(k)  # TYPE str
+        case _:
+            if isinstance(k, int):
+                1 + ""  # ERR
+    match tree:
+        case Leaf(k):
+            pass
+        case Node(_, k, _):
+            pass
+    reveal_type(k)  # TYPE str
+    return last  # ERR
+def bound_in_loop(shapes: Shape[]) -> None:
+    for shape in shapes:
+        match shape:
+            case Circle(x):
+                reveal_type(x)  # TYPE int
+            case Square(y):
+                reveal_type(y)  # TYPE str
+                if x is None:
+                    1 + ""  # ERR
+            case Pair(_, _):
+                if isinstance(y, int):
+                    1 + ""  # ERR
+        x = None
+        y = 1
+def bound_in_some_alternatives(digit: str, num: int | str, unknown: object) -> None:
+    other = None
+    "1" as one or "2" as other = "1"
+    reveal_type(one)  # TYPE Literal['1']
+    if other is None:
+        1 + ""  # ERR
+    text = None
+    match num:
+        case int(n) or str(text):
+            reveal_type(n)  # TYPE int
+            if text is None:
+                1 + ""  # ERR
+    match unknown:
+        case [int(item), _] or str(text) or not int(item):
+            if text is None:
+                1 + ""  # ERR
+            if item is None:
+                1 + ""  # ERR
+def bound_outside(shape: Shape) -> None:
+    global level
+    match shape:
+        case Circle(level):
+            pass
+        case _:
+            if level is None:
+                1 + ""  # ERR
+level = None
+def bound_in_try(shape: Shape) -> None:
+    last = None
+    try:
+        Circle(last) = shape
+    except MatchError:
+        if last is None:
+            1 + ""  # ERR
+        return
+    reveal_type(last)  # TYPE int
+
+# nothing else becomes unreachable
+def no_match(num: int, plain: Plain, unknown: Any) -> int:
+    match num:
+        case str(s):
+            1 + ""  # ERR
+        case Circle(r):
+            1 + ""  # ERR
+        case _:
+            1 + ""  # ERR
+    match plain:
+        case Plain(v=v):
+            1 + ""  # ERR
+        case _:
+            1 + ""  # ERR
+    match Circle(r) in unknown:
+        1 + ""  # ERR
+    else:
+        1 + ""  # ERR
+    match (str -> viewed) in num:
+        viewed.upper()
+    return ""  # ERR
+
+# what view patterns' functions return
+def parsed(text: str) -> int? = int(text) if text else None
+def viewed_arg((len) -> size) -> int:
+    reveal_type(size)  # TYPE int
+    return size
+def viewed_names(text: str, nums: int[]) -> int:
+    match text:
+        case (parsed) -> num:
+            reveal_type(num)  # TYPE None | int
+        case _:
+            1 + ""  # ERR
+    match nums:
+        case [_, (str) -> shown]:
+            reveal_type(shown)  # TYPE str
+            return shown  # ERR
+    (str.split) -> [word, *_] = text
+    reveal_type(word)  # TYPE str
+    return 1 + ""  # ERR
+
+# a name for what matched any of several alternatives
+union Option:
+    data Flag(name: str)
+    data Setting(name: str, value: str)
+    data Argument(value: str)
+def alternatives(option: Option, num: int | str | None) -> int:
+    match option:
+        case Flag(_) | Setting(_, _) as named:
+            reveal_type(named)  # TYPE Flag | Setting
+            return len(named.name)
+        case Argument(_) and argument:
+            reveal_type(argument)  # TYPE Argument
+    match num:
+        case (int() or None) as i:
+            reveal_type(i)  # TYPE None | int
+        case s:
+            return len(s)
+    return 0
+
+# other scopes see just what the patterns bind too
+def captured(tree: Tree[int]) -> Callable[[], str]:
+    match tree:
+        case Leaf(x):
+            return () => x  # ERR
+        case Node(_, x, _):
+            def get_x() -> str:
+                return x  # ERR
+            return get_x
+match (1, "a"):
+    case (top, _):
+        pass
+class HasNames:
+    (Circle(r), s) = (Circle(1), "a")
+def use_names() -> int:
+    reveal_type(HasNames.r)  # TYPE int
+    return top.upper()  # ERR
+"""
+
 match_narrowing_redundancy_snip = """
 from .defs import Shape, Circle, Square, Plain, Other
 def imported_classes(shape: Shape | Plain | Other) -> int:
@@ -3856,6 +4118,18 @@ case def not_by_other_class_err:
     case(Box(val=_), _) = 1
     case(x, _) = x.val  # ERR
 data Named(name: Optional[str], n: int)
+# (names next to what an infix check or view pattern checks, or that one checks, keep their types if what they're in says what those are)
+def is_even(n: int) -> bool = n % 2 == 0
+def is_text(x: str) -> bool = bool(x)
+def is_no_text(x: Optional[str]) -> bool = not x
+case def beside_checks:
+    type(xs: Sequence[int], x: (int; str), w: List[Named]) -> int
+    case([n `is_even`, *_], _, _) = n.missing  # ERR
+    case(_, (n, s `is_text`), _) = n if n else s  # ERR
+    case(_, (_, s) and (n `is_even`, _), _) = s  # ERR
+    case(_, _, [Named(name, n `is_even`), *_]) = n.missing  # ERR
+    case(_, _, [Named(name `is_no_text`, _), *_]) = name.missing
+    case(_, _, _) = 0
 case def by_named_field:
     type(x: Named) -> int
     case(x if x.name is None) = x.n
@@ -4822,6 +5096,8 @@ async def main() -> None:
 
 composition_snip = '''
 import typing
+import decimal
+from fractions import Fraction
 def show(x: int) -> str = str(x)
 def inc(x: int) -> int = x + 1
 def shout(x: str) -> str = x + "!"
@@ -4834,6 +5110,7 @@ class Num:
     def __init__(self, x: int):
         self.x = x
     def plus(self, y: int) -> int = self.x + y
+    def to[T](self, cls: type[T], default: T? = None) -> T = cls()
 class FromAny(typing.Any):
     def __init__(self, x: int, y: int): ...
 
@@ -4868,6 +5145,15 @@ f23 = (
 )
 f24 = max ..> show ..> inc  # ERR
 f25 = 5 ..> inc  # ERR
+# (classes as a method's arguments don't keep type checkers from seeing what the method returns)
+f26 = Num ..> .to(str) ..> inc  # PYRIGHT
+f27 = Num ..> .to(Num) ..> .no_such_method()  # PYRIGHT
+f28 = Num ..> .to(Fraction) ..> shout  # PYRIGHT
+f29 = Num ..> .to(decimal.Decimal) ..> shout  # PYRIGHT
+f30 = Num ..> .plus(str)  # ERR
+f31 = safe_call$(inc) ..> .expect_error(ValueError) ..> .no_such_method()  # PYRIGHT
+f32 = show ..> .upper() ..> inc  # PYRIGHT
+f33 = Num ..> (n => n.plus(1)) ..> shout  # PYRIGHT
 
 # functions that do
 g1: int -> str = inc ..> inc ..> show ..> shout
@@ -4891,6 +5177,21 @@ g16: int -> int? = inc ..> find ..?> inc ..> ident
 g17: int -> FromAny = FromAny$(?, 1)  # (a class that inherits from an unknown one could be anything)
 g18: int -> str = FromAny$(?, 1) ..> str ..> shout
 g12("a")  # ERR
+g19: int -> int = Num ..> .to(str) ..> shout ..> len ..> Num ..> .to(Num, default=Num(1)) ..> .plus(1)
+g20: int -> int = Num ..> .to(Fraction) ..> .numerator
+g21 = safe_call$(inc) ..> .expect_error(ValueError, KeyError) ..> .result_or(None)
+# what's known about a variable isn't known in a lambda, so type checkers don't see one that uses it
+def in_loop(y: int?, xs: int[]) -> list[int]:
+    found: list[int] = []
+    while y is not None:
+        found += xs |> map$(Num ..> .plus(y)) |> list
+        y = y - 1 if y > 0 else None
+    return found
+class InClass:
+    Inner = str
+    shouted = Num ..> .to(Inner) ..> shout
+    match int(Limit) in 1:
+        over = Num ..> .plus(Limit) ..> inc
 '''
 
 data_ops_snip = '''
@@ -7584,6 +7885,34 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
                 ])
             finally:
                 shutil.rmtree(narrowing_dir)
+
+        def test_pattern_types(self):
+            pattern_types_dir = tempfile.mkdtemp()
+            try:
+                pattern_types_coco = os.path.join(pattern_types_dir, "pattern_types_test.coco")
+                with open(pattern_types_coco, "w") as pattern_types_file:
+                    pattern_types_file.write(pattern_types_snip)
+                snip_lines = pattern_types_snip.splitlines()
+                # lines marked "# ERR" should get an error, which nothing else should, and those marked "# TYPE" should reveal that type
+                expected_errors = set(i + 1 for i, line in enumerate(snip_lines) if "# ERR" in line)
+                expected_types = dict((i + 1, set([line.split("# TYPE ")[1]])) for i, line in enumerate(snip_lines) if "# TYPE " in line)
+                for target_args in ([], ["--target", "3.8"], ["--target", "3.9"], ["--target", "sys"]):
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", pattern_types_coco, "--force", "--no-cache"] + target_args + ["--pyright"],
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    error_lines = set(int(ln) for ln in re.findall(r"pattern_types_test\.coco:([0-9]+): error:", output))
+                    assert error_lines == expected_errors, (target_args, error_lines ^ expected_errors, output)
+                    types = {}
+                    for ln, revealed in re.findall(r'pattern_types_test\.coco:([0-9]+): information: Type of "[^\n]*" is "([^"\n]*)"', output):
+                        # (a list written as int[] in the source is a List)
+                        types.setdefault(int(ln), set()).add(" | ".join(sorted(revealed.replace("List[", "list[").split(" | "))))
+                    assert types == expected_types, (target_args, [(ln, types.get(ln)) for ln in expected_types if types.get(ln) != expected_types[ln]], output)
+                    # (including how the types are shown in errors)
+                    assert not re.search(r"NoReturn|Never|unmatched|_coconut_|\.py:[0-9]+:", output), (target_args, output)
+            finally:
+                shutil.rmtree(pattern_types_dir)
 
         def test_case_def_exhaustiveness(self):
             exhaustiveness_dir = tempfile.mkdtemp()
