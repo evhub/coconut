@@ -2366,6 +2366,33 @@ def partial_attrs_test() -> bool:
 data ComparedPair(left, right)
 data ComparedOther(left, right)
 data ComparedGeneric[T](left: T, right: T)
+# (and, for subscripted_data_test, an ordinary generic class and every other kind of generic data type)
+class SubscriptedClass[T]:
+    @staticmethod
+    def __marker__() = 5
+data SubscriptedTyped[T](x: T):
+    @staticmethod
+    def __marker__() = 5
+    @staticmethod
+    def marker() = 6
+data SubscriptedUntyped[T](x):
+    @staticmethod
+    def __marker__() = 5
+data SubscriptedStarred[T](*xs: T):
+    @staticmethod
+    def __marker__() = 5
+subscripted_typed: Any = SubscriptedTyped  # (MyPy doesn't let one data type with fields inherit from another)
+data SubscriptedFrom[T](y: T) from subscripted_typed[T]
+union SubscriptedUnion[T]:
+    data SubscriptedVariant(x: T)
+    data SubscriptedEmpty
+    match data SubscriptedMatched(x is int)
+    with:
+        @staticmethod
+        def __marker__() = 5
+data SubscriptedOwn[T](x: T):
+    @classmethod
+    def __class_getitem__(cls, item: Any) -> Any = (cls, item)
 data ComparedOddly(left, right):
     def __iter__(self) = iter(())  # NOQA
     def __len__(self) = 0
@@ -2937,6 +2964,38 @@ def lazy_iterators_test() -> bool:
     for only_next in (reiterable(untyped(GivesOnlyNext())), reiterable(untyped(GivesOnlyNext())) :: range(0)):
         start = iter(only_next)
         assert next(start) == 1 and list(only_next) == [1, 2, 3] == list(only_next) and list(start) == [2, 3]
+    return True
+
+
+def subscripted_data_test() -> bool:
+    # subscripting a generic data type gives what subscripting any other generic class does, whatever the target
+    def subscript(cls: Any, args: Any) -> Any = cls[args]
+    alias_type = type(subscript(SubscriptedClass, int))
+    for cls in (
+        SubscriptedClass,
+        SubscriptedTyped,
+        SubscriptedUntyped,
+        SubscriptedStarred,
+        SubscriptedFrom,
+        SubscriptedVariant,
+        SubscriptedEmpty,
+        SubscriptedMatched,
+    ):
+        any_cls: Any = cls
+        alias = subscript(any_cls, int)
+        assert type(alias) is alias_type, any_cls
+        assert any_cls.__marker__() == 5 and not hasattr(alias, "__marker__"), any_cls
+        assert alias.__origin__ is any_cls and alias.__args__ == (int,), any_cls
+        assert pickle_round_trip(alias) == alias == subscript(any_cls, int) != subscript(any_cls, str), any_cls
+        assert_raises(=> subscript(any_cls, (int, str)), TypeError, err_has=any_cls.__name__)
+        if cls is not SubscriptedClass and cls is not SubscriptedEmpty:
+            made = alias(1)
+            assert type(made) is any_cls and made == any_cls(1) and isinstance(made, any_cls), any_cls
+            assert made[:] == (1,) and pickle_round_trip(made) == made, any_cls
+    assert subscript(SubscriptedTyped, int).marker() == 6 == subscript(SubscriptedFrom, int).marker()
+    assert subscript(SubscriptedOwn, int) == (SubscriptedOwn, int)
+    assert SubscriptedTyped[int](1) matches SubscriptedTyped(int(1))
+    assert Expected[int](1) == Expected(1)
     return True
 
 
@@ -7104,5 +7163,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert lazy_fmap_and_zip_test()
     assert early_super_test()
     assert object_bases_test()
+    if sys.version_info >= (3, 7):
+        assert subscripted_data_test()
 
     return True

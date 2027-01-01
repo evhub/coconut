@@ -15959,6 +15959,15 @@ def __hash__(self) -> _coconut.int: ...
             )
         ) + (
             ("__replace__", "_coconut.data_copy_replace"),
+        ) + (
+            # (the one that any other generic class has, rather than tuple's, which would come first on Python 3.9+, and which
+            #  doesn't check the number of type arguments; a variant gets its type parameters from its union's base class,
+            #  only Python 3.7+ uses it, below which there's nothing to get, and a generic NamedTuple made with the class
+            #  syntax, which is what the data type gets its fields from on 3.12+ if they have types, already has it)
+            ("__class_getitem__", '_coconut.typing.Generic.__dict__.get("__class_getitem__")'),
+        ) * int(
+            (bool(paramdefs) or variant_of is not None and "[" in variant_of[0])
+            and not (self.native_type_params and namedtuple_call.startswith(data_fields_prefix + data_name + "["))
         ):
             if not defines(method_name):
                 own_methods.append(method_name + " = " + method_def)
