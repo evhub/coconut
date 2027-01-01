@@ -3194,6 +3194,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             "_coconut." + seq_type + "(" + items + ")",
             as_list=seq_type == "list",
             deprecated=deprecated,
+            reads_head=reads_items,
         )
 
     def match_implicit_tuple(self, tokens, item):
@@ -3243,7 +3244,13 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
         # match sequence
         temp_item_var = self.get_temp_var()
-        self.take_items_from(item, temp_item_var, "list", deprecated=deprecated)
+        # (the starred pattern gets a slice of the items, unless it gets all of them; searches are slow either way)
+        reads_items = (
+            len(seq_groups) > 1 and sum(gtype == "capture" for gtype, _ in seq_groups) == 1
+            # (getting anything else twice could run other code)
+            and (is_simple_name(item) or self.resolve_fact_item(item) is not None)
+        )
+        self.take_items_from(item, temp_item_var, "list", deprecated=deprecated, reads_items=reads_items)
         with self.down_a_level():
             self.handle_sequence(None, seq_groups, temp_item_var)
 
@@ -3527,7 +3534,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
     def add_data_isinstance_check(self, item, cls_name, may_be_data=True):
         """Check that item is an instance of cls_name in a pattern for it, where may_be_data is whether the pattern can be for a
-        data type that isn't defined in this file, and return whether MyPy sees that as a check for its pattern_class.
+        data type that isn't defined in this file, and return (the check, whether MyPy sees that as a check for its pattern_class).
 
         Checking for a generic data type changes its type parameters to Any for MyPy (see make_mypy_pattern_data), which it then
         compares to what they were for all of the variants of a union whenever anything uses item."""

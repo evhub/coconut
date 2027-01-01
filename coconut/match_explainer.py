@@ -219,6 +219,11 @@ def called_name(node):
     return None
 
 
+def makes_list(node):
+    """Whether the given expression makes a new list, rather than just giving what it's for if that's one already."""
+    return called_name(node) == "list" and not getattr(node, "_coconut_can_be_arg", False)
+
+
 def method_call(node):
     """Get (the object, the name of the method, the arguments) if the given expression calls a method of a match variable, or Nones."""
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
@@ -333,7 +338,7 @@ class Look(object):
         self.value = value
         self.place = place
         self.fixed = fixed
-        self.has_same_items = isinstance(value, (tuple, type(b""), type(""))) or called_name(code) == "list"
+        self.has_same_items = isinstance(value, (tuple, type(b""), type(""))) or makes_list(code)
         self.code = code
         self.item_places = item_places
         self.max_len = max_len
@@ -822,7 +827,14 @@ class Explainer(object):
             item_places = item_places(value)
         if type(value) is tuple:
             max_len = self.taken_len(code)
-        return Look(value, place, look.fixed, code, item_places, max_len)
+        look = Look(value, place, look.fixed, code, item_places, max_len)
+        if called_name(code) == "list" and not look.has_same_items:
+            # (since it's only what it's for itself if that's one already)
+            try:
+                look.has_same_items = type(self.look(code.args[0]).value) is not list
+            except Exception:
+                pass
+        return look
 
     def taken_len(self, code):
         """Get how many items the given code takes from an iterable, or None if it takes all of them."""
@@ -1114,7 +1126,7 @@ class Explainer(object):
 
     def get_searched(self, look):
         """Get the value that the given list has the items of, or Unsure if it might have other ones now."""
-        if called_name(look.code) != "list":
+        if not makes_list(look.code):
             return Unsure
         try:
             value = self.look(look.code.args[0]).value
