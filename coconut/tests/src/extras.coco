@@ -4411,7 +4411,14 @@ def test_api() -> bool:
     assert_raises(=> cmd("-pa ."), SystemExit)
     assert_raises(=> cmd("-n . ."), SystemExit)
     # (these shouldn't start the interpreter)
-    cmd("--strict", state=None)
+    cmd(args=["--strict"], state=None)
+    # (the arguments are those of the current program by default)
+    old_argv = sys.argv
+    sys.argv = ["extras.py", "--nonexistent"]
+    try:
+        assert_raises(=> cmd(state=None), SystemExit)
+    finally:
+        sys.argv = old_argv
     cmd_sys("--strict", state=None)
 
     setup()
