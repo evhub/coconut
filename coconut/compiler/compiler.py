@@ -14736,12 +14736,24 @@ def __hash__(self) -> _coconut.int: ...
                     out += " "
             return out
 
+    def may_use_annotated(self, typedef):
+        """Whether the given compiled type could have a typing.Annotated in it, including one that's imported as something else."""
+        return "[" in typedef and any(
+            name == "Annotated" or any(target.endswith(".Annotated") for names in (self.import_targets, self.earlier_names["import_targets"]) for target in names.get(name, ()))
+            for name in name_regex.findall(typedef)
+        )
+
     def make_namedtuple_call(self, name, namedtuple_args, types=None, of_args=None, duplicate=False):
         """Construct a namedtuple call."""
         if types:
+            # (Pyright only understands an Annotated in the fields of a functional NamedTuple when it's inside of something else, and
+            #  a union with just one type in it is that type)
             wrapped_types = [
-                self.wrap_typedef(types.get(i, "_coconut.typing.Any"), for_py_typedef=False, duplicate=duplicate)
-                for i in range(len(namedtuple_args))
+                self.wrap_typedef(
+                    "_coconut.typing.Union[" + typedef + "]" if name is not None and self.may_use_annotated(typedef) else typedef,
+                    for_py_typedef=False, duplicate=duplicate,
+                )
+                for typedef in (types.get(i, "_coconut.typing.Any") for i in range(len(namedtuple_args)))
             ]
         else:
             wrapped_types = None
