@@ -2006,8 +2006,8 @@ def consistent_iterators_test() -> bool:
         def __reversed__(self) = iter([2, 1])
     assert list(reversed(OnlyReversible())) == [2, 1] and next(reversed(OnlyReversible())) == 2
     # (an Expected is a data type like any other, so it can be given both fields without going through its __new__)
-    result_and_error = makedata(Expected, 1, "err")
-    assert repr(result_and_error) == "Expected(result=1, error=" + repr("err") + ")" and repr(makedata(Expected, None, 2)) == "Expected(error=2)"
+    result_and_error = makedata(Expected, 1, 2)
+    assert repr(result_and_error) == "Expected(result=1, error=2)" and repr(makedata(Expected, None, 2)) == "Expected(error=2)"
     assert copy_module.copy(result_and_error) == result_and_error == copy_module.deepcopy(result_and_error)
     for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
         assert pickle.loads(pickle.dumps(result_and_error, protocol)) == result_and_error
