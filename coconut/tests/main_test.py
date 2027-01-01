@@ -64,6 +64,7 @@ from coconut.util import (
     update_old_kernel_file,
     get_ai_docs,
     ver_str_to_tuple,
+    retry_if_in_use,
 )
 from coconut._pyparsing import USE_COMPUTATION_GRAPH
 from coconut.terminal import (
@@ -4126,6 +4127,66 @@ case def ticket_text:
     case(Waiting(_), class PaidEvent()) = "paid"
     case(class Waiting() | class Served() as ticket, class NamedEvent()) = ticket.clerk
     case(ticket, _) = ticket.clerk
+
+# the functions of view patterns
+def viewer(x: int) -> int = x
+def two_args(x: int, y: int) -> int = x + y
+case def only_str:
+    type(x: str) -> str
+    case(str(x)) = x
+case def views:
+    type(s: str, k: int) -> int
+    type(viewer: int, k: int) -> int
+    case(safe_call(int) -> Expected(n), 0) = n  # ERR
+    case(safe_call$(int) -> Expected(n), 1) = n
+    case(two_args -> n, 2) = n  # ERR
+    case(two_args$(1) -> n, 3) = n
+    case([(5 -> n), 1], k) = n  # ERR
+    case(viewer.missing -> n, 4) = n  # type: ignore
+    case(.missing -> n, 5) = n
+    case(viewer -> n, 5) = n
+    case(k, (. + k) -> n) = n
+    case(k, (n => n + k) -> n) = n
+    case((def (x) => x) -> n, 6) = n
+    case(only_str -> n, 7) = n
+# (one that can't take what's being matched might raise a MatchError, which just means that the view pattern doesn't match, but
+#  any other errors in the code for one are still errors)
+case def only_int:
+    type(x: int) -> int
+    case(int(x)) = x
+class OnlyInt:
+    case def get:
+        type(self, x: int) -> int
+        case(_, int(x)) = x
+def view_stmt(x: int | str, getter: OnlyInt) -> int:
+    match x:
+        case (only_int -> n): return n
+        case (getter.get -> n): return n
+        case (two_args$(1) -> n): return n
+        case (two_args -> n): return n  # ERR-IN-CALL
+        case (getter.missing -> n): return n  # ERR-IN-CALL
+    return 0
+def view_expr(x: int | str) -> int = match x:
+    case (only_int -> n) = n
+    case _ = 0
+def view_matches(x: int | str) -> bool = x matches (only_int -> _)
+def view_comp(xs: list[int | str]) -> list[int] = [n match for (only_int -> n) in xs]
+case def view_untyped:
+    case(int() | str() as x and (only_int -> n)) = n
+match def view_def(int() | str() as x and (only_int -> n)) = n
+'''
+
+# (there's no way to only have Pyright ignore a call that none of a function's type signatures match, as it also uses that error for
+#  calls with too few arguments)
+mypy_case_def_types_snip = '''
+case def int_or_bytes:
+    type(x: int) -> int
+    type(x: bytes) -> bytes
+    case(x) = x
+def view_overloaded(x: int | str) -> int:
+    match x:
+        case (int_or_bytes -> n): return n
+    return 0
 '''
 
 # (these need a specific target)
@@ -7584,6 +7645,24 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
                     num_errors = len(re.findall(r"\.coco:[0-9]+: error:", mypy_output))
                     assert "\nFound " + str(num_errors) + " errors in 1 file (checked 1 source file)\n" in mypy_output, (target_args, num_errors, mypy_output)
 
+                # (nor does it count the files that only have errors that aren't shown, as MyPy doesn't know that Coconut's isinstance
+                #  takes type aliases, which it says for each one that's imported from another file)
+                count_dir = os.path.join(generated_code_dir, "error_count_test")
+                os.mkdir(count_dir)
+                for name, code in (
+                    ("counted_alias.coco", "type Num = int | float\n"),
+                    ("counted_hidden.coco", "from counted_alias import Num\ndef f(x: object) -> bool = isinstance(x, Num)\ndef g(x: object) -> bool = isinstance(x, Num)\n"),
+                    ("counted_shown.coco", "x: int = 'a'\n"),
+                ):
+                    with open(os.path.join(count_dir, name), "w") as counted_file:
+                        counted_file.write(code)
+                stdout, stderr, retcode = call_output(
+                    ["coconut", count_dir, "--force", "--no-cache", "--target", "sys", "--mypy", "--cache-dir", os.path.join(generated_code_dir, ".mypy_cache")],
+                    color=False,
+                )
+                output = "".join(stdout + stderr)
+                assert "Found 1 error in 1 file (checked 3 source files)" in output, output
+
                 # (code with nothing to complain about should pass MyPy's --strict, which complains about unneeded
                 #  type: ignore comments and generic types without type arguments, including in Coconut's stubs, but
                 #  not about the ones that are only unneeded on some of the lines that their source line compiles to)
@@ -8028,7 +8107,8 @@ print('{"generalDiagnostics": ["no threads"]}')
 
                         watch.stop(retcode=1)
             finally:
-                shutil.rmtree(watch_dir)
+                # (on Windows, what --watch had started can still be using it for a moment after it's killed)
+                retry_if_in_use(lambda: shutil.rmtree(watch_dir))
 
         def test_mypy_long_paths(self):
             # when the path is long (as those of temporary files on macOS always are), MyPy puts the message on the line after it
@@ -8404,15 +8484,24 @@ print('{"generalDiagnostics": ["no threads"]}')
                 case_def_coco = os.path.join(case_def_dir, "case_def_test.coco")
                 # (type checkers see the cases as match statements from 3.10, and as if statements below it)
                 for target_args in ([], ["--target", "3.5"], ["--target", "3.9", "--no-wrap-types", "--no-tco"], ["--target", "sys"]):
-                    case_def_snip = case_def_types_snip + (py35_case_def_types_snip if target_args else "")
-                    with open(case_def_coco, "w") as case_def_file:
-                        case_def_file.write(case_def_snip)
                     for checker_args in [["--pyright"], ["--mypy", "--cache-dir", os.path.join(case_def_dir, ".mypy_cache"), "--warn-unused-ignores"]] + both_checkers_args(target_args):
+                        case_def_snip = (
+                            case_def_types_snip
+                            + (py35_case_def_types_snip if target_args else "")
+                            + (mypy_case_def_types_snip if "--mypy" in checker_args else "")
+                        )
+                        with open(case_def_coco, "w") as case_def_file:
+                            case_def_file.write(case_def_snip)
+                        # (Pyright takes MyPy's type: ignores to be for all errors, so it doesn't see the ERR-IN-CALL ones then)
                         expected_errors = [
                             i + 1 for i, line in enumerate(case_def_snip.splitlines())
                             if "# ERR" in line and (
                                 "--mypy" in checker_args
-                                or not ("# ERR-TYPED-YIELD" in line and not target_args or "# ERR-IN-FUNC" in line and target_args != ["--target", "sys"])
+                                or not (
+                                    "# ERR-TYPED-YIELD" in line and not target_args
+                                    or "# ERR-IN-FUNC" in line and target_args != ["--target", "sys"]
+                                    or "# ERR-IN-CALL" in line and "--use-mypy-types" in checker_args
+                                )
                             )
                         ]
                         stdout, stderr, retcode = call_output(
@@ -8426,6 +8515,7 @@ print('{"generalDiagnostics": ["no threads"]}')
                         assert not re.search(r"case_def_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
                         # (nothing that only exists in the compiled code should be in what's reported)
                         assert "_coconut" not in output, (target_args, checker_args, output)
+                        assert not re.search(r"not\s+covered\s+by", output), (target_args, checker_args, output)
             finally:
                 shutil.rmtree(case_def_dir)
 
@@ -9688,6 +9778,7 @@ assert not imported, imported
                     ("__init__.coco", ""),
                     ("helper.coco", "def unused(x) = missing\ndef same(x) = x\n"),
                     ("test_in_pkg.coco", "from test_plugin_pkg.helper import same\ndef test_in_pkg():\n    x = 1\n    x\n    assert same(x) == 1\n"),
+                    ("docs.coco", '"""Docs.\n\n>>> 2 |> same |> twice\n5\n"""\nfrom .helper import same\ndef twice(x) = same(x) * 2\n'),
                 ):
                     with open(os.path.join(plugin_dir, "test_plugin_pkg", name), "w") as pkg_file:
                         pkg_file.write(code)
@@ -9727,13 +9818,18 @@ assert not imported, imported
                         "\nFAILED plugin_doctests.coco::plugin_doctests.fact",
                         "1 failed, 2 passed",
                     )),
-                    (None, 1, (
+                    # (given just files, runs coconut.doctest)
+                    ("plugin_doctests.coco", 1, (
                         "plugin_doctests.coco\", line 10, in plugin_doctests.fact\nFailed example:\n    3 |> fact\nExpected:\n    7\nGot:\n    6\n",
+                    )),
+                    # (as part of their package, for the sake of relative imports)
+                    (os.path.join("test_plugin_pkg", "docs.coco"), 1, (
+                        "docs.coco\", line 3, in test_plugin_pkg.docs\nFailed example:\n    2 |> same |> twice\nExpected:\n    5\nGot:\n    4\n",
                     )),
                 ):
                     stdout, stderr, retcode = call_output(
                         [sys.executable, "-m"] + (
-                            ["coconut.doctest", "plugin_doctests.coco"] if extra_args is None
+                            ["coconut.doctest", extra_args] if not isinstance(extra_args, list)
                             else ["pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider"] + extra_args
                         ),
                         color=False,
@@ -10264,7 +10360,8 @@ if __name__ == "__main__":
             call_python([main_py], assert_output="THIRD", convert_to_import=False)
             call_python([new_py], assert_output="NEW", convert_to_import=False)
         finally:
-            shutil.rmtree(watch_dir)
+            # (on Windows, what --watch had started can still be using it for a moment after it's killed)
+            retry_if_in_use(lambda: shutil.rmtree(watch_dir))
 
     if PY37:
         def test_kill_watch(self):
@@ -12373,6 +12470,9 @@ def run_all(*codes):
 run_all("import tb_mod", "tb_mod.match_fail(1)", "%xmode Verbose", "tb_mod.match_fail(1)", "%xmode Plain", "tb_mod.match_fail(1)", "%xmode Context", "tb_mod.recurse(0)")
 with open("tb_mod.coco") as tb_mod:
     run_all("%load_ext coconut", "%%coconut --strict\\n" + tb_mod.read(), "match_fail(1)", "%xmode Plain", "match_fail(1)", "%xmode Context", "%%coconut\\nx = 1\\nx |> match_fail |> print", "%coconut 2 |> fail", "%coconut (y, 1) = (1, 2)", "%xmode Plain", "%coconut (y, 1) = (1, 2)")
+run_all("%xmode Context")
+print("the next cell's number is " + str(shell.execution_count))
+shell.run_cell("%%coconut\\nnot_a_name", store_history=True)
 """,
                 }) as temp_dir:
                     stdout, stderr, _ = call_output([sys.executable, "run_shell.py"], cwd=temp_dir, color=False)
@@ -12400,6 +12500,9 @@ with open("tb_mod.coco") as tb_mod:
                     assert "_coconut" not in tb and "line in Coconut source" not in tb, (tb, stderr)
                 # (what didn't match is under what the MatchError says)
                 assert stdout.count("MatchError: pattern-matching failed for '(y, 1) = (1, 2)' in (1, 2)\n  [1] is 2, but the pattern needs 1\n") == 2, (stdout, stderr)
+                # (a cell's traceback says which cell it's from)
+                cell_number = re.search(r"the next cell's number is (\d+)", stdout).group(1)
+                assert set(re.findall(r"(?:Cell In\[|<ipython-input-)(\d+)", tbs[-1])) <= {cell_number}, (tbs[-1], stderr)
 
         @unittest.skipIf(not PY38, "IPython doesn't highlight tracebacks this way before Python 3.8")
         def test_ipython_traceback_highlighting(self):

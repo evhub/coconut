@@ -37,7 +37,8 @@ some of the signatures (see SignatureSeparator.get_reach). The same goes for one
 argument (see SignatureSeparator.unsure_conds).
 
 Data patterns that never match get reported in the same way as in a match statement (see Matcher.data_patterns_to_check), once,
-at the start of the body of the first signature.
+at the start of the body of the first signature. So do functions in view patterns that can't be called with one argument (see
+Matcher.view_funcs).
 """
 
 # -----------------------------------------------------------------------------------------------------------------------

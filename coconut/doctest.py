@@ -40,7 +40,7 @@ from contextlib import contextmanager
 from copy import copy
 from io import StringIO
 
-from coconut.constants import custom_op_var
+from coconut.constants import custom_op_var, code_exts
 from coconut.exceptions import CoconutException
 from coconut.util import exiting_on_closed_output
 from coconut.tracebacks import (
@@ -405,14 +405,26 @@ def DocFileSuite(*paths, **kwargs):
 
 
 def import_file(filename):
-    """Import the given .coco or .py file as a module (compiling it, if it's a .coco file)."""
+    """Import the given .coco or .py file as a module (compiling it, if it's a .coco file), as part of the package that it's in, if
+    any, since its relative imports need that."""
     import coconut.api  # NOQA (turns on automatic compilation of .coco files)
     dirname, basename = os.path.split(os.path.abspath(filename))
-    sys.path.insert(0, dirname)
+    module_name = os.path.splitext(basename)[0]
+    root_dir = dirname
+    while any(os.path.isfile(os.path.join(root_dir, "__init__" + ext)) for ext in code_exts + (".py",)):
+        root_dir, package_name = os.path.split(root_dir)
+        module_name = package_name if module_name == "__init__" else package_name + "." + module_name
+    sys.path.insert(0, root_dir)
+    # (modules in a package can still import the ones next to them as if it weren't one, if nothing else has their names)
+    add_dirname = dirname not in sys.path
+    if add_dirname:
+        sys.path.append(dirname)
     try:
-        return importlib.import_module(os.path.splitext(basename)[0])
+        return importlib.import_module(module_name)
     finally:
-        sys.path.pop(0)
+        sys.path.remove(root_dir)
+        if add_dirname:
+            sys.path.remove(dirname)
 
 
 def main(args=None):

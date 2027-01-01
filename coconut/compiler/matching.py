@@ -208,16 +208,21 @@ def is_tuple_or_list_check(item):
     return "_coconut.isinstance(" + item + ", _coconut.tuple) or _coconut.isinstance(" + item + ", _coconut.list)"
 
 
+def has_items_check(item):
+    """Check whether item, if it's an array, isn't a zero-dimensional one, whose class says that it has items when it doesn't."""
+    return "(TYPE_CHECKING or _coconut.getattr(" + item + ", \"ndim\", 1) != 0)"
+
+
 def is_sequence_check(item):
     """Check whether item is a collections.abc.Sequence, quickly for tuples and lists (and their subclasses,
     which are always Sequences), since checking against the ABC itself is slow."""
-    return "(" + is_tuple_or_list_check(item) + " or _coconut.isinstance(" + item + ", _coconut.abc.Sequence))"
+    return "(" + is_tuple_or_list_check(item) + " or _coconut.isinstance(" + item + ", _coconut.abc.Sequence) and " + has_items_check(item) + ")"
 
 
 def is_iterable_check(item):
     """Check whether item is a collections.abc.Iterable, quickly for the most common ones (which type checkers don't see,
     since they'd see anything that they don't know isn't one of those as one afterwards)."""
-    return "(not TYPE_CHECKING and _coconut_type(" + item + ") in _coconut_iterable_types or _coconut.isinstance(" + item + ", _coconut.abc.Iterable))"
+    return "(not TYPE_CHECKING and _coconut_type(" + item + ") in _coconut_iterable_types or _coconut.isinstance(" + item + ", _coconut.abc.Iterable) and " + has_items_check(item) + ")"
 
 
 def len_check(min_len, max_len, item_len):
@@ -980,6 +985,7 @@ class Matcher(object):
         "hidden_from_all_type_checkers",
         "could_match_text",
         "data_patterns_to_check",
+        "view_funcs",
         "left_out_checks",
         "left_out_var",
         "left_out_used",
@@ -1107,6 +1113,8 @@ class Matcher(object):
         #  other than those for a data type defined in the same file that they could match, for type checkers to check if they could
         #  if they don't see any of the code of this matcher)
         self.data_patterns_to_check = []
+        # (for the top-level matcher, the code for the function of each view pattern)
+        self.view_funcs = []
         # ({check that only fails if a data pattern can't match because of the fields that it leaves out: (the opposite of it, what
         #  MatchError needs to say so)}, and, if what's raised when this fails should say so but isn't a raise_stmt (see out), the
         #  variable to put that in, setting check_var to None, if one of those checks fails, and whether any of them does that)
@@ -1330,6 +1338,64 @@ class Matcher(object):
             if names.intersection(self.comp.names_used_by(code)):
                 used_names |= Renamer(self.comp, names).get_outer_names(code)
         return [name for name in all_names if name in used_names]
+
+    def find_early_uses(self, match, bound_names, later_names, early_uses):
+        """Add what get_early_uses gets for the given match (or function argument) to early_uses, where bound_names is the set of the names
+        that what comes before the match binds (in any alternative), to which this adds those that it binds, and later_names is a dict
+        from the names that anything in the whole pattern binds to whether what binds them could go before the match."""
+        if isinstance(match, str) or match is None:
+            return
+
+        def add_uses(code_pieces, own_names=()):
+            """Add the early uses in the given code, which runs right before something that binds own_names."""
+            for code in code_pieces:
+                for name in self.comp.names_used_by([code]):
+                    if name in later_names and name not in bound_names:
+                        early_uses.append((code, name, later_names[name] and name not in own_names))
+
+        default = ()
+        if isinstance(match, tuple):
+            match, default = match
+        add_uses(default or ())
+        if "dict" in match:
+            for pair in match[0]:
+                add_uses(self.get_used_code("dict", [[pair]])[0], get_all_match_names(pair[1]))
+                self.find_early_uses(pair[1], bound_names, later_names, early_uses)
+            bound_names.update(name for name in match[1:] if name is not None)
+            return
+        if "not" in match:
+            # (what's in a not pattern can't bind anything outside of it)
+            bound_names = set(bound_names)
+            later_names = dict(dict((name, True) for name in get_all_match_names(match[1])), **later_names)
+        as_names = match[1:] if "as" in match else ()
+        later_names = dict(later_names, **dict((name, False) for name in as_names))
+        code_pieces = [code for flag in self.matchers if flag in match for code in self.get_used_code(flag, match)[0]]
+        # (an infix check that uses names from its own pattern comes after it)
+        comes_after = "infix" in match and self.infix_uses_own_names(match)
+        if not comes_after:
+            add_uses(code_pieces, get_all_match_names(match))
+        if "var" in match:
+            bound_names.add(match[0])
+        for toks in match:
+            self.find_early_uses(toks, bound_names, later_names, early_uses)
+        bound_names.update(as_names)
+        if comes_after:
+            add_uses(code_pieces)
+
+    def get_early_uses(self):
+        """Get [(the code, the name that it uses, whether what binds the name could go before the code instead)] for each use in the
+        whole pattern (or in the default of an argument) of a name that only something after it in the pattern binds, so that the name
+        is what it was before the match there."""
+        early_uses = []
+        bound_names = set()
+        later_names = dict((name, True) for name in self.get_whole_pattern_names())
+        for match in self.whole_pattern:
+            self.find_early_uses(match, bound_names, later_names, early_uses)
+        # (what a search or an or pattern has to find can come after what's after it in the pattern)
+        return [
+            (code, name, can_move) for code, name, can_move in early_uses
+            if not any(name in names and code in used_code for used_code, names in self.all_used_code)
+        ]
 
     def names_to_restore(self, last=True):
         """Get the names that have to be restored if what this matcher is part of fails, which are those that it or any of its
@@ -3300,6 +3366,9 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
     def match_rest_names(self, dubstar_match, item, match_args, num_pos_matches, name_matches):
         """Match a double-starred data/class pattern against a dict of all the remaining match_args attributes."""
+        # (**_ doesn't need the dict, which takes longer to make than the rest of the pattern takes to match)
+        if "var" in dubstar_match and dubstar_match[0] == wildcard:
+            return
         rest_var = self.get_temp_var()
         attr_var = self.get_temp_var()
         self.add_def(
@@ -3986,6 +4055,7 @@ else:
         """Matches view patterns"""
         view_func, view_pattern = tokens
         self.runs_other_code = True
+        self.get_top_matcher().view_funcs.append(view_func)
 
         func_result_var = self.get_temp_var()
         view_func = self.get_code_to_run(view_func)
@@ -3993,6 +4063,14 @@ else:
         look = IteratorLook("call", self, self.locate(item), item, call=call)
         self.iterator_looks.append(look)
         self.item_locations[func_result_var] = look.loc.get_result(look)
+
+        # a pattern-matching function that raises a MatchError for what's being matched, which here just means that the view
+        #  pattern doesn't match, has a signature that type checkers see, which can say that it doesn't take what's being
+        #  matched, as when its parameter's pattern is a class pattern, or when it's a case def with type signatures (which type
+        #  checkers can't tell from any other function)
+        type_ignore = self.comp.wrap_comment(" pyright: ignore[reportArgumentType]")
+        if self.comp.use_mypy_types:
+            type_ignore = self.comp.wrap_comment(" type: ignore[arg-type, call-overload, unused-ignore]") + " " + type_ignore
         self.add_def(
             handle_indentation(
                 """
@@ -4008,10 +4086,7 @@ except _coconut.Exception as _coconut_view_func_exc:
                 func_result_var=func_result_var,
                 view_func=view_func,
                 item=item,
-                # (a pattern-matching function that raises a MatchError for what's being matched, which here just means
-                #  that the view pattern doesn't match, has a signature that type checkers see, which can say that it
-                #  doesn't take what's being matched, as when its parameter's pattern is a class pattern)
-                type_ignore=self.comp.wrap_comment(" pyright: ignore[reportArgumentType]"),
+                type_ignore=type_ignore,
             )
         )
 
@@ -4778,8 +4853,13 @@ elif not TYPE_CHECKING and {failed}:
 
         # remember what the names that might get assigned before this fails were
         old_vars = []
-        if not self.names_are_new and (not self.is_child or self.can_be_retried):
-            old_vars = [(name, self.outer_vars.get(name) or self.get_temp_var()) for name in self.names_to_restore()]
+        if self.can_be_retried or not self.is_child and not self.names_are_new:
+            to_restore = self.names_to_restore()
+            if self.names_are_new and to_restore:
+                # (what's tried next assigns all the others, or else the whole match fails)
+                unsure_names = self.get_top_matcher().get_unsure_names()
+                to_restore = [name for name in to_restore if name in unsure_names]
+            old_vars = [(name, self.outer_vars.get(name) or self.get_temp_var()) for name in to_restore]
         for name, old_var in OrderedDict(old_vars + list(self.outer_vars.items())).items():
             out.append(
                 handle_indentation(

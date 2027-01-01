@@ -476,6 +476,14 @@ class PyMatrix:
     def ndim(self) -> int = 2
     def __len__(self) -> int = len(self.rows)
     def reshape(self, *shape: Any) -> "PyMatrix" = self
+    def __copy__(self) -> "PyMatrix" = PyMatrix([row[:] for row in self.rows])
+    def __getitem__(self, index: int) -> "PyMatrix" = PyMatrix([self.rows[index]])
+    def __setitem__(self, index: int, value: "PyMatrix | int | List[int]") -> None:
+        """Set a row to one of the same length, where a number is broadcast to it."""
+        old = self.rows[index]
+        self.rows[index] = [value] * len(old) if isinstance(value, int) else value if isinstance(value, list) else value.rows[0]
+    def __mul__(self, other: float) -> "PyMatrix" = PyMatrix([[int(x * other) for x in row] for row in self.rows])
+    __rmul__ = __mul__
     @classmethod
     def __matconcat__(cls, arrs: List["PyMatrix"], axis: int) -> "PyMatrix" =
         cls(
@@ -2538,6 +2546,33 @@ def syntax_typing_test() -> bool:
         bad_mul = unit |> (.pos.x *= 2.5)  # type: ignore[arg-type]
         bad_name = unit |> (.pos.x += 1) |> (.name = 2)  # type: ignore[arg-type]
         bad_map = [unit] |> map$(.hp -= "a") |> list  # type: ignore[operator]
+        def last_units(units: (Unit | Vec2)$[]) -> Unit$[]:
+            # (including when that's a variable that a loop changes the type of)
+            last: Unit | Vec2 | None = None
+            for x in units:
+                if isinstance(last, Unit):
+                    last |>= (.hp = 5)
+                    last |>= (.pos.x += dmg)
+                    yield last
+                else:
+                    last = x
+        # (and MyPy doesn't ask for annotations of what Coconut names itself)
+        to_multisets = {1: [2]}.items() |> map$(def ((k, v)) => (k, multiset(v)))
+    # (an array's items can be set to anything that gets broadcast to them, which isn't of the type that they have)
+    grid = PyMatrix([[1, 2], [3, 4]])
+    scale = 2.0
+    grids = {"a": grid}
+    if TYPE_CHECKING:
+        assert_type(grid |> (.[0] = 5) |> (.[1] = [6, 7]), PyMatrix)
+        bad_rows = grid |> (.rows = 5)  # type: ignore[arg-type]
+        bad_grid = grids |> (.["a"] = 5)  # type: ignore[arg-type]
+        # a number times an array could be any array
+        assert_type(scale grid, Any)
+        assert_type(scale dmg, float)
+        bad_call: str = scale dmg  # type: ignore[assignment]
+    assert (grid |> (.[0] = 5) |> (.[1] = [6, 7])).rows == [[5, 5], [6, 7]]
+    assert (grids |> (.["a"][1] = 0))["a"].rows == [[1, 2], [0, 0]] and grid.rows == [[1, 2], [3, 4]]
+    assert (scale grid).rows == [[2, 4], [6, 8]]
     assert unit |> (.pos.x += 1) |> (.hp -= dmg) == Unit(Vec2(2, 2), 7, "a", None)
     assert unit |> (.shield ??= 5) |> (.name = "b") |> (.hp |>= abs) == Unit(Vec2(1, 2), 10, "b", 5)
     assert [unit] |> map$(.hp -= dmg) |> list == [Unit(Vec2(1, 2), 7, "a", None)] and unit |> (.hp += 10) |> .hp == 20

@@ -604,6 +604,8 @@ duplicate data field 'x' (line 1)
         ("x = 1\n    y = 2", "unexpected indent"),
         ("try:\n    pass\ny = 1", "expected 'except' or 'finally' after the 'try' block on line 1"),
         ("x = 1\nelse:\n    pass", "'else' must come right after"),
+        ("match [x] in y:\n    pass\nelif z:\n    pass", "a 'match' block can have an 'else', but not an 'elif' (put an 'if' inside of its 'else' instead)"),
+        ("match = 1\nelif z:\n    pass", "'elif' must come right after"),
         ("x && y", "use 'and' instead of '&&'"),
         ("x || y", "use 'or' instead of '||'"),
         ("if !x: pass", "use 'not' instead of '!'"),
@@ -1353,6 +1355,8 @@ duplicate data field 'x' (line 1)
         ("x = match y:\n    case 1 = 2\n    default: 3", "use 'case _ =' instead of 'default:' (the match expression on line 1 can only contain cases, as in 'case <pattern> = <result>') (line 3)"),
         ("x = match y:\n    case 1 = 2\n    default = 3", "use 'case _ =' instead of 'default =' (the match expression on line 1 can only contain cases, as in 'case <pattern> = <result>') (line 3)"),
         ("x = match y:\n    case 1 = 2\n    print(y)", "expected 'case' (the match expression on line 1 can only contain cases, as in 'case <pattern> = <result>') (line 3)"),
+        ('def f(x) = match x:\n    """Doc."""\n    case _ = 1', "expected 'case' (the match expression on line 1 can only contain cases, as in 'case <pattern> = <result>'; to give the function a docstring, end its 'def' line with the '=', and put the docstring and then the match expression in its block) (line 2)"),
+        ('x = match y:\n    """Doc."""\n    case _ = 1', "expected 'case' (the match expression on line 1 can only contain cases, as in 'case <pattern> = <result>') (line 2)"),
         ("f = x => (print(x); x)", "only statement lambdas can have more than one statement, separated by ';' (as in '(def x => print(x); ...)', which returns its last statement's value)"),
         ("ys = xs |> map$((x, y) => (print(x); y))", "only statement lambdas can have more than one statement, separated by ';' (as in '(def (x, y) => print(x); ...)'"),
         ("f(a; b)", "';' separates statements, so it can't go inside parentheses (line 1)"),
@@ -4947,6 +4951,9 @@ line 6''')
     assert_raises(=> parse_with_state("f = print\nf(def (x) => x, 1)"), CoconutStyleError, err_has="found statement lambda in a call's arguments with a comma in its last expression")
     assert_raises(=> parse_with_state("abc = f'abc'"), CoconutStyleError, err_has="\n        ^")
     assert_raises(=> parse_with_state('f"{f"{f"infinite"}"}"'), CoconutStyleError, err_has="f-string with no expressions")
+    # (a t-string without any is still a Template, which a normal string isn't)
+    for template in ('t""', 't"<br>"'):
+        assert "Template" in parse_with_state("x = " + template), template
     try:
         parse(d"""
         import abc
@@ -5169,7 +5176,26 @@ line 6''')
         "def f():\n    data abc(1) or int() = 1\n    return 2",
     ):
         assert_raises(=> parse(undefined_code, "block"), CoconutStyleError, err_has="found undefined name 'abc'")
+    # (nor does a passthrough in an expression, and the parameters of a function in one are only defined in its block)
+    for undefined_code in (
+        "x = \\(abc.x) + abc",
+        "\\\\cdef int f(int abc) except -1:\n    return abc\nprint(abc)",
+        "\\\\cdef f(x):\n    return abc\n\\\\cdef g(abc):\n    return abc",
+        "\\\\cdef class A(abc):\n    pass\nabc()",
+    ):
+        assert_raises(=> parse(undefined_code, "block"), CoconutStyleError, err_has="found undefined name 'abc'")
     for defined_code in (
+        "\\\\cdef f(abc):\n    return abc |> print",
+        "\\\\cdef int f(x, int y, *args, double abc=(1)) except -1:\n    if x:\n        for z in y:\n            def g(w) = f'{abc + w}'\n            print(f, args, g)",
+        "if 1 == 1:\n    \\\\cdef f(abc): # comment\n        return abc",
+        "\\\\cdef f(x,\n        abc):\n    return abc",
+        "\\\\cdef abc(x):\n    return x\nabc(1)",
+        "\\\\cdef int x, abc\nprint(abc)",
+        "\\\\for abc in range(10):\n    print(abc)\nprint(abc)",
+        "\\\\with open('x') as abc:\n    print(abc)\nprint(abc)",
+        "\\\\from x cimport *\nabc",
+        "\\(\nimport abc\n)\nabc.x",
+        "def f(x):\n    \\\\abc = 1\n    return x + abc",
         "data abc(x)\ndata abc(y) = abc(1)",
         "data abc(x=1): y = 1\nabc",
         "match data abc(x=1): y = 1\nabc",
@@ -5675,7 +5701,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     assert_raises(=> parse("y = [] |*> (.x = 1)"), CoconutSyntaxError, err_has="cannot star pipe into update section")
     # (but the parentheses of a call with only the update section count)
     #  (where type checkers see it applied in a lambda, so they can check it against the type of what it updates)
-    assert parse("f = map$(.x.y[0] = 1)", "lenient") == 'f = _coconut_lambda_partial(map, ((lambda _coconut_obj: _coconut_update(_coconut_obj, (("x", "y", [0]), "=", 1), _coconut_check=lambda _coconut_upd_obj, _coconut_upd_0: (_coconut_update_target(_coconut_upd_obj.x.y[0])(1),))) if TYPE_CHECKING else _coconut_updater((("x", "y", [0]), "=", 1))))'
+    assert parse("f = map$(.x.y[0] = 1)", "lenient") == 'f = _coconut_lambda_partial(map, ((lambda _coconut_obj: _coconut_update(_coconut_obj, (("x", "y", [0]), "=", 1), _coconut_check=lambda _coconut_upd_obj, _coconut_upd_0: (_coconut_update_target(_coconut_upd_obj.x.y[0], _coconut_upd_obj.x.y)(1),))) if TYPE_CHECKING else _coconut_updater((("x", "y", [0]), "=", 1))))'
     # (what's repeated in the lambda is only what type checkers see of any others in it, so the code doesn't double in size each time)
     assert parse("f = g = 1\nf(.x = g((.y.z)))", "lenient").splitlines()[-1] == 'f(((lambda _coconut_obj: _coconut_update(_coconut_obj, (("x",), "=", g(((lambda _coconut_obj: _coconut_obj.y.z)))), _coconut_check=lambda _coconut_upd_obj, _coconut_upd_0: (_coconut_update_target(_coconut_upd_obj.x)(_coconut_upd_0[2]),))) if TYPE_CHECKING else _coconut_updater((("x",), "=", g((_coconut.operator.attrgetter("y.z")))))))'
     for nested in ("f(.x = {})", "f(.x = (y={}) => y)", "f((.x = 1), a=(.x += g(.y[0] = {})))", "f(.x[{}] = 1)", "f(.x.y) + f(.x = {})"):
@@ -8695,6 +8721,9 @@ match a.b:
     constrained_data = parse("data P[T: (int, str)](x: T, y: str)\n", "lenient")
     assert constrained_data.count("(_coconut.typing.Tuple['_coconut.typing.Union[T, str]', ...], _coconut.data_fields_of[_coconut.typing.Tuple['T', 'str']]):") == 1 == constrained_data.count("(_coconut.typing.Tuple['T', 'str'], _coconut.data_fields):"), constrained_data
     assert "data_fields_of" not in parse("data P[T <: int](x: T, y: str)\n", "lenient")
+    # **_ in a data pattern doesn't put the rest of the fields in a dict that nothing uses
+    for rest, makes_dict in (("rest", True), ("_", False)):
+        assert ("_coconut.dict(" in parse("data P(x, y)\nmatch P(x=1, **" + rest + ") in P(1, 2): pass", "lenient")) is makes_dict, rest
     #  (a comment that's already there gets merged into that one, since type checkers only read the first one on a line)
     for own_ignore, merged_ignore in (
         ("type: ignore", "type: ignore"),
@@ -9840,6 +9869,10 @@ def f[T](x):
         ('b = 1\nxs = [\n    "a"\n    b,\n]\n', ('"a"', '"a",')),
         #  (where, in a statement lambda, it's a ';' that's missing)
         ("L = [2]\nM = L |> map$(def (x) =>\n    y = 1/x\n    y * 2)\n", ("x", "x;")),
+        #  (and where the next line only looks like a statement because it starts with a bracket)
+        ("f = (def (x) =>\n    y = f(x)  # comment\n    [y, 1])\n", ("y = f(x)", "y = f(x);")),
+        ("f = (def (x) =>\n    x;\n    y = f(\n        x\n    )\n\n    # comment\n    (y, 1))\n", None),
+        ("def g(x) = [x] |> map$(def (x) => z = x;\n    a = x; y = 'a'\n    [a, y, z])\n", ("a = x; y = 'a'", "a = x; y = 'a';")),
     ):
         with collect_warnings() as collected:
             parse(deprecated_code)
@@ -9859,6 +9892,20 @@ def f[T](x):
         with collect_warnings() as collected:
             parse(impl_call_code)
         assert not collected, (impl_call_code, collected)
+    #  (nor for brackets in a statement lambda that aren't on a line of their own with the indentation of a statement)
+    assert "starts with '[', which subscripts" in error_of("# coconut: --strict\nf = (def (x) =>\n    y = f(x)\n    [y, 1])\n").bare_message
+    for lambda_lines_code in (
+        "f = (def (x) =>\n    y = f(x);\n    [y, 1])\n",
+        "f = (def (x) =>\n    y = f(x)\n        [0])\n",
+        "f = (def (x) => f\n     (x))\n",
+        "f = (def (x) =>\n    x in\n    [1, 2])\n",
+        "f = (def (x) =>\n    (x)\n    .index(1))\n",
+        "f = (def (x) =>\n    y = f(x)  # NOQA\n    [1])\n",
+        "f = (def (x) =>\n    y = f(x,\n    [1]);\n    y)\n",
+    ):
+        with collect_warnings() as collected:
+            parse(lambda_lines_code)
+        assert not collected, (lambda_lines_code, collected)
     # (but assigning to a variable named 'match' isn't a pattern, so it gets no such warning)
     for match_var_code in ("match = 1\n", "match = {}\nmatch[1] = 2\n", "# coconut: --strict\nmatch = 1\nprint(match)\n"):
         with collect_warnings() as collected:
@@ -11179,6 +11226,12 @@ def f[T](x):
                 unsure_vars: dict = {}
                 exec(unsure_compiled, unsure_vars)
                 assert_raises(=> eval(f"f({unsure_arg})", unsure_vars), UnboundLocalError)
+        if or_target == "3.8" and sys.version_info >= (3, 8):
+            # (nor when an alternative that binds it matched as part of one that then didn't, other than in code that also has to
+            #  work on Python 2, where the name can't always be deleted again)
+            unsure_vars = {}
+            exec(unsure_name_warnings("match def f([[x, 1] or [_, 2], [3, _] or [4, _]] or [_, [5, _]]) = x")[0], unsure_vars)
+            assert_raises(=> eval("f([[7, 1], [5, 5]])", unsure_vars), UnboundLocalError)
         for unsure_code in (
             "match A():\n    case A() or B() as x:\n        print(x)",
             "def f(x) = x\nclass C:\n    match A():\n        case A() or B() as x:\n            print(x)",
@@ -11296,6 +11349,106 @@ def f[T](x):
     assert_raises(=> parse_or_pattern("match def f([a, b] | {'a': a}) = (a, b)"), CoconutStyleError, err_has=some_bind_warning("b"))
     # (but a syntax error later in the statement gets reported instead)
     assert_raises(=> parse_or_pattern("x = ((def (A() or B() as x) => x), 1 1)"), CoconutSyntaxError, not_Exc=CoconutStyleError)
+    setup(line_numbers=False)
+
+    # names that code in a pattern uses before the part of the pattern that binds them
+    def early_use_warnings(code) =
+        with collect_warnings() as collected:
+            compiled = parse_or_pattern("k = xs = (1, 2)\n" + code)
+        (compiled, [warn.bare_message for warn in collected if "before the part of the pattern" in warn.bare_message])
+    early_use_warning = (
+        "'n' is used before the part of the pattern that binds it, which is an error, since {} ({}only use {} after the pattern, as in a guard) (add '# NOQA' to suppress)"
+    ).format
+    first_early_warning = early_use_warning("it doesn't have a value yet", "put the part that binds 'n' first, or ", "it")
+    hiding_early_warning = early_use_warning("that makes it a variable of this function rather than the one outside of it", "put the part that binds 'n' first, or ", "it")
+    for early_target in ("2.7", "3.8", "sys", "3.15"):
+        setup(line_numbers=False, target=early_target)
+        for early_code, early_warning in (
+            ("match def f(==n, n) = 1\nf(1, 2)", first_early_warning),
+            ("match def f([*_, ==n, *_], n) = 1\nf([1], 2)", first_early_warning),
+            ("match def f(x=n, *, n) = 1\nf(n=1)", first_early_warning),
+            ("class A:\n    match def f(self, ==n, n) = 1\nA().f(1, 2)", first_early_warning),
+            ("case def f:\n    case(n, ==n) = 1\n    case(==n, n) = 2\nf(1, 2)", first_early_warning),
+            ("f = (def (==n, n) => n)\nf(1, 2)", first_early_warning),
+            ("match data D(==n, n)\nD(1, 2)", first_early_warning),
+            ("[1 for (==n, n) in [xs]]", first_early_warning),
+            ("match xs:\n    case (==n, n):\n        pass\nn = 1", first_early_warning),
+            ("match xs:\n    case ((. + n) -> y, n):\n        pass", first_early_warning),
+            ("match xs:\n    case ((x => x + n) -> y, n):\n        pass", first_early_warning),
+            ("match xs:\n    case (_ `isinstance` n, n):\n        pass", first_early_warning),
+            ("match xs:\n    case (==n.y, n):\n        pass", first_early_warning),
+            ("match xs:\n    case (in n, n):\n        pass", first_early_warning),
+            ("match {1: 2}:\n    case {==n: 1, 1: n}:\n        pass", first_early_warning),
+            ("match xs:\n    case (1, 3, n):\n        pass\n    case (==n, n):\n        pass", first_early_warning),
+            ("for x in [xs]:\n    (==n, n) = x", first_early_warning),
+            ("match for (==n, n) in [xs]:\n    pass", first_early_warning),
+            # (where what binds it can't go first)
+            ("match k:\n    case ((. + (n,)) -> n):\n        pass", early_use_warning("it doesn't have a value yet", "", "'n'")),
+            ("match k:\n    case ==n as n:\n        pass", early_use_warning("it doesn't have a value yet", "", "'n'")),
+            # (where what it is outside of the function doesn't matter)
+            ("n = 1\ndef f(x):\n    (==n, n) = x\nf(xs)", hiding_early_warning),
+            ("def f(x):\n    (==id, \\id) = x\nf(xs)", hiding_early_warning.replace("'n'", "'id'")),
+            ("def f(n):\n    def g(x):\n        match x:\n            case (==n, n):\n                pass\n    return g\nf(1)(xs)", hiding_early_warning),
+        ):
+            early_compiled, early_msgs = early_use_warnings(early_code)
+            assert early_msgs == [early_warning], (early_code, early_target, early_msgs)
+            if early_target == "sys":
+                assert_raises(=> exec(early_compiled, {}), NameError)
+        for early_code in ("xs matches (==_n, _n)", "xs |> (. matches (==_n, _n))", "xs matches not (==_n, _n)"):
+            early_compiled, early_msgs = early_use_warnings(early_code)
+            assert early_msgs == [first_early_warning.replace("'n'", "'_n'")], (early_code, early_target, early_msgs)
+            if early_target == "sys":
+                assert_raises(=> exec(early_compiled, {}), NameError)
+        for early_code in (
+            "match xs:\n    case (n, ==n):\n        pass",
+            "match xs:\n    case {1: n, ==n: 1}:\n        pass",
+            "match xs:\n    case (n `isinstance` n):\n        pass",
+            # (where it's what it was before the match)
+            "n = 1\nmatch xs:\n    case (==n, n):\n        pass",
+            "n = 1\nmatch def f(==n, n) = 1",
+            "match def f(==n, n) = 1\nn = 1",
+            "import os as n\ncase def f:\n    case(==n, n) = 1",
+            "match def f(==id, \\id) = 1",
+            "def f(n) = [1 for (==n, n) in xs]",
+            "def f(n):\n    match data D(==n, n)\n    return D",
+            "def f(_n) = xs matches (==_n, _n)",
+            "[1 for n in xs for (==n, n) in xs]",
+            "[[1 for (==n, n) in xs] for n in xs]",
+            "def f(n):\n    match xs:\n        case (==n, n):\n            pass",
+            "def f():\n    global n\n    match xs:\n        case (==n, n):\n            pass",
+            "def f(x):\n    if x:\n        n = 1\n    (==n, n) = xs",
+            "for x in xs:\n    match x:\n        case (1, n):\n            pass\n        case (==n, n):\n            pass",
+            "for x in xs:\n    match x:\n        case (1, ==n, n):\n            pass\n    n = 1",
+            "class A:\n    n = 1\n    match xs:\n        case (==n, n):\n            pass",
+            "n = 1\nclass A:\n    match xs:\n        case (==n, n):\n            pass",
+            "globals()['n'] = 1\nmatch xs:\n    case (==n, n):\n        pass",
+            "try:\n    match xs:\n        case (==n, n):\n            pass\nexcept NameError:\n    pass",
+            "\\\\n = 1\nmatch xs:\n    case (==n, n):\n        pass",
+            # (where another alternative might have bound it)
+            "match def f((n, 1) or 2, ==n) = 1",
+            # (where it isn't the name that the pattern binds)
+            "match def f(k(), k) = 1",
+            "match xs:\n    case (k(n=1) -> y, n):\n        pass",
+            "match xs:\n    case ('n' + y, k.n, n):\n        pass",
+            "match xs:\n    case ((n => n + 1) -> y, n):\n        pass",
+            "match xs:\n    case ((ys => [n for n in ys]) -> y, n):\n        pass",
+            # (where it might only be used once the pattern has bound it)
+            "match xs:\n    case ((x => (=> n)) -> g, n):\n        pass",
+            "match xs:\n    case (k$((=> n)) -> g, n):\n        pass",
+        ):
+            early_msgs = early_use_warnings(early_code)[1]
+            assert early_msgs == [], (early_code, early_target, early_msgs)
+    setup(line_numbers=False, target="3.8")
+    early_msgs = early_use_warnings("def f():\n    n = 1\n    def g():\n        nonlocal n\n        (==n, n) = xs")[1]
+    assert early_msgs == [], early_msgs
+    setup(line_numbers=False, target="sys", strict=True)
+    try:
+        parse_or_pattern("match def f(1, x, ==n, n) = 1")
+    except CoconutStyleError as err:
+        assert "'n' is used before the part of the pattern that binds it" in str(err), str(err)
+        assert str(err).endswith("\n  match def f(1, x, ==n, n) = 1\n                      ^~"), str(err)
+    else:
+        assert False
     setup(line_numbers=False)
 
     # lazy lists only capture the variables of the comprehensions that they're in, and otherwise compile to what they always do
@@ -12734,10 +12887,47 @@ def test_numpy() -> bool:
     assert A B `np.array_equal` A * B
     obj_arr = np.array([[1, "a"], [2.3, "abc"]], dtype=object)
     assert obj_arr |> multi_enumerate |> map$(.[0]) |> list == [(0, 0), (0, 1), (1, 0), (1, 1)]
+    assert obj_arr |> multi_enumerate |> map$(.[1]) |> list == [1, "a", 2.3, "abc"]
+    # (the order is always that of the indices, whatever order the array is in memory)
+    assert list(multi_enumerate(A.T)) == [((0, 0), 1), ((0, 1), 3), ((1, 0), 2), ((1, 1), 4)] == [multi_enumerate(A.T)[i] for i in range(4)]
+    assert list(multi_enumerate(np.array(5))) == [((), 5)]
+    assert all_equal(A) is False and all_equal(np.array([1, 1])) is True
+    no_rows = np.zeros((0, 3))
+    assert (no_rows |> fmap$(.+1)).shape == (0, 3) and (no_rows |> fmap$(.+1)) is not no_rows
+
+    # an updated copy of an array is of the same class
+    class UnitArray(np.ndarray):
+        unit: Any = None
+        def __array_finalize__(self, obj):
+            self.unit = getattr(obj, "unit", None)
+    with_unit = A.view(UnitArray)
+    with_unit.unit = "m"
+    updated = with_unit |> (.[0, 0] = 9)
+    assert updated `isinstance` UnitArray and updated.unit == "m" and updated.tolist() == [[9, 2], [3, 4]]
 
     # must come at end; checks no modification
     assert A `np.array_equal` np.array([1, 2;; 3, 4])
     assert B `np.array_equal` np.array([5, 6;; 7, 8])
+    # zero-dimensional arrays are iterable Sequences as far as their class knows, but don't have any items to match
+    zero_dim = np.array(5)
+    def match_items(arr) = [
+        arr matches [_, *_],
+        arr matches [_],
+        arr matches [],
+        arr matches [*_, 5, *_],
+        arr matches [5] + _,
+        arr matches (| 5 |) :: _,
+        arr matches (*_,),
+    ]
+    assert not any(match_items(zero_dim))
+    assert match_items(np.array([5])) == [True, True, False, True, True, True, True]
+    assert zero_dim matches 5
+    assert_raises((def ([_, *_]) => None)$(zero_dim), MatchError)
+    case def num_items:
+        case([]) = 0
+        case([_, *rest]) = 1 + len(rest)
+        case(_) = None
+    assert [np.array([]), A, zero_dim] |> map$(num_items) |> list == [0, 2, None]
     return True
 
 
@@ -12787,6 +12977,10 @@ def test_array_api() -> bool:
 
     assert fmap(=> _ + 1, m) `arr_eq` xp.asarray([2, 3;; 4, 5])
     assert fmap(=> _ * 2, xp.asarray([])) `arr_eq` xp.asarray([])
+
+    # update sections don't change the original, though copy.copy shares its items
+    assert (a |> (.[0] = 9) |> (.[1] += 9)) `arr_eq` xp.asarray([9, 11])
+    assert a `arr_eq` xp.asarray([1, 2])
     return True
 
 
@@ -12802,9 +12996,17 @@ def test_pandas() -> bool:
     d3 = d2 |> fmap$(fmap$(.+1))
     assert d3["a"] |> list == range(1, 4) |> list  # pyright: ignore[reportIndexIssue]
     assert d3["b"] |> list == range(2, 5) |> list  # pyright: ignore[reportIndexIssue]
-    assert multi_enumerate(d1) |> list == [((0, 0), 1), ((1, 0), 2), ((2, 0), 3), ((0, 1), 'a'), ((1, 1), 'b'), ((2, 1), 'c')]
-    assert not all_equal(d1)
-    assert not all_equal(d2)
+    assert multi_enumerate(d1) |> list == [((0, 0), 1), ((0, 1), 'a'), ((1, 0), 2), ((1, 1), 'b'), ((2, 0), 3), ((2, 1), 'c')]
+    # (positions rather than labels, in the same order as iterating)
+    for frame in (d1, d1["nums"], pd.Series([5, 6], index=[1, 0])):
+        frame_enumeration = multi_enumerate(frame)
+        assert len(frame_enumeration) == frame.size
+        assert [frame_enumeration[i] for i in range(frame.size)] == list(frame_enumeration)
+    assert all_equal(d1) is False
+    assert all_equal(d2) is False
+    assert all_equal(pd.Series([1, 1])) is True
+    assert pd.Index([1, 2]) |> fmap$(.+1) |> list == [2, 3]
+    assert pd.Series(["a", "b"], dtype="category").array |> fmap$(.upper()) |> list == ["A", "B"]
     assert cartesian_product(d1["nums"], d1["chars"]) `np.array_equal` np.array([
         1; 'a';;
         1; 'b';;
@@ -12823,10 +13025,30 @@ def test_pandas() -> bool:
     assert df["456"] |> list == [4, 5, 6]
     mapreduce(ident, [("789", [7, 8, 9])], collect_in=df, reduce_func=False)
     assert df["789"] |> list == [7, 8, 9]
+    # update sections can set the items of what .loc and the like give, which are those of the object itself
+    old_df = pd.DataFrame({"a": [1, 2], "b": [3, 4]})
+    assert old_df |> (.loc[0, "a"] = 5) |> .values |> .tolist() == [[5, 3], [2, 4]]
+    assert old_df |> (.loc[old_df["a"] > 1, "b"] += 5) |> .values |> .tolist() == [[1, 3], [2, 9]]
+    assert old_df |> (.iloc[0, 0] = 5) |> (.at[1, "a"] = 6) |> (.iat[1, 1] = 7) |> .values |> .tolist() == [[5, 3], [6, 7]]
+    assert old_df |> (.["c"] = old_df["a"]) |> (.loc[0, "c"] = 5) |> .["c"] |> .tolist() == [5, 2]
+    assert old_df |> (.["a"].iloc[0] = 5) |> .["a"] |> .tolist() == [5, 2]
+    assert old_df.values.tolist() == [[1, 3], [2, 4]]
+    pd_arr = pd.array([1, 2])
+    assert pd_arr |> (.[0] = 5) |> list == [5, 2]
+    assert list(pd_arr) == [1, 2]
+    for bad_update in ((.[0, "a"] = 5) <.. .loc, (.loc = 5), (.loc.obj = 5)):
+        try:
+            bad_update(old_df)
+        except (TypeError, AttributeError):
+            pass
+        else:
+            assert False
+    assert old_df.values.tolist() == [[1, 3], [2, 4]]
     return True
 
 
 def test_xarray() -> bool:
+    import pandas as pd
     import xarray as xr
     # use \np to avoid shadowing warning since np is imported elsewhere in this file
     import numpy as \np
@@ -12834,16 +13056,71 @@ def test_xarray() -> bool:
     da = xr.DataArray([10, 11;; 12, 13], dims=["x", "y"])
     ds = xr.Dataset({"a": da, "b": da + 10})
     assert ds$[0] == "a"
-    ds_ = [da; da + 10]
-    assert ds `dataset_equal` ds_
-    ds__ = [da; da |> fmap$(.+10)]
-    assert ds `dataset_equal` ds__
+    ds_ = [xr.Dataset({"a": da}); xr.Dataset({"b": da + 10})]
+    assert ds `dataset_equal` ds_ and list(ds_) == ["a", "b"]
+    ds__ = [xr.Dataset({"a": da}); da.rename("b") |> fmap$(.+10)]
+    assert ds `dataset_equal` ds__ and list(ds__) == ["a", "b"]
     assert ds `dataset_equal` (ds |> fmap$(ident))
     assert da.to_numpy() `np.array_equal` (da |> fmap$(ident) |> .to_numpy())  # pyright: ignore[reportAttributeAccessIssue]
     assert (ds |> fmap$(r => r["a"] + r["b"]) |> .to_numpy()) `np.array_equal` np.array([30; 32;; 34; 36])  # pyright: ignore[reportCallIssue, reportArgumentType, reportAttributeAccessIssue]
-    assert not all_equal(da)
-    assert not all_equal(ds)
+    # DataArrays should be concatenated along the same dimension as numpy arrays would be, keeping everything else about them
+    da2 = xr.DataArray([10, 11;; 12, 13], dims=["x", "y"], name="da2", coords={"x": ["b", "a"], "lat": ("x", [1.5, 2.5])}, attrs={"units": "m"})
+    rows: Any = [da2 ;; da2 + 10 ;; da2.sel(x="a")]
+    assert rows.dims == ("x", "y") and rows.values.tolist() == [[10, 11], [12, 13], [20, 21], [22, 23], [12, 13]]
+    assert rows.x.values.tolist() == ["b", "a", "b", "a", "a"] and rows.lat.values.tolist() == [1.5, 2.5, 1.5, 2.5, 2.5]
+    assert rows.name == "da2" and rows.attrs == {"units": "m"}
+    assert [da ;; da].identical(xr.concat([da, da], dim="x"))
+    assert [da ; da + 10].identical(xr.concat([da, da + 10], dim="y"))
+    assert [da[0] ; da[1]].identical(xr.concat([da[0], da[1]], dim="y"))
+    assert [da ; \np.array([1;; 2])].identical(xr.DataArray([10, 11, 1;; 12, 13, 2], dims=["x", "y"]))
+    assert [1, 2 ;; da].identical(xr.DataArray([1, 2;; 10, 11;; 12, 13], dims=["x", "y"]))
+    da3 = xr.DataArray(\np.arange(8).reshape(2, 2, 2), dims=["x", "y", "z"])
+    assert [da3 ; da3].identical(xr.concat([da3, da3], dim="z"))
+    assert [da3 ;;; da3].identical(xr.concat([da3, da3], dim="x"))
+    ds_rows: Any = [ds ;; ds]
+    assert ds_rows.identical(xr.concat([ds, ds], dim="x"))
+    #  (but not if that would fill it with NaNs or repeat what's in it)
+    for bad_concat in (
+        => [da2 ;; da2.rename(x="z")],
+        => [da3 ; da],
+        => [da2[:, 0] ;; da2],
+        => [da2.assign_coords(y=[1, 2]) ;; da2.assign_coords(y=[3, 4])],
+    ):
+        try:
+            bad_concat()
+        except ValueError:
+            pass
+        else:
+            assert False
+    # and so should fmap
+    da2_plus_1 = da2 |> fmap$(. + 1)
+    assert da2_plus_1.identical((da2 + 1).assign_attrs(da2.attrs))  # type: ignore
+    assert da |> fmap$(. + 1) |> .identical(da + 1)
+    assert da[0, 0] |> fmap$(. + 1) |> .identical(da[0, 0] + 1)
+    assert da2 |> fmap$(x => pd.Series({"p": x, "q": -x})) |> .["q"].values.tolist() == [[-10, -11], [-12, -13]]  # type: ignore
+    assert all_equal(da) is False
+    assert all_equal(ds) is False
     assert multi_enumerate(da) |> list == [((0, 0), 10), ((0, 1), 11), ((1, 0), 12), ((1, 1), 13)]
+    assert multi_enumerate(da)[2] == ((1, 0), 12)
+    assert len(multi_enumerate(ds)) == 8
+    # update sections don't change the original, though copy.copy shares its items
+    arr = \np.array([1, 2;; 3, 4])
+    assert da |> (.[0, 0] = 5) |> (.[1] += 1) |> .values |> .tolist() == [[5, 11], [13, 14]]
+    assert da |> (.values[0, 0] = 5) |> .values |> .tolist() == [[5, 11], [12, 13]]
+    assert ds |> (.["a"][0, 0] = 5) |> .["a"].values.tolist() == [[5, 11], [12, 13]]
+    assert ds |> (.[{"x": 0}] = 5) |> .["b"].values.tolist() == [[5, 5], [22, 23]]
+    assert ds |> (.["c"] = da) |> list == ["a", "b", "c"]
+    #  (and neither do ones of the items of its .loc, or of items that an earlier update put there)
+    assert da2 |> (.loc["a"] = 5) |> .values |> .tolist() == [[10, 11], [5, 5]]  # type: ignore
+    assert da2 |> (.loc[{"x": "b"}][1] += 5) |> .identical((da2 |> (.[0, 1] = 16)))  # type: ignore
+    assert ds |> (.loc[{"x": [0]}] = 5) |> .["b"].values.tolist() == [[5, 5], [22, 23]]  # type: ignore
+    assert ds |> (.["a"].loc[{"x": [0]}] = 5) |> .["a"].values.tolist() == [[5, 5], [12, 13]]
+    assert ds |> (.["c"] = da) |> (.[{"x": 0}] = 5) |> (.loc[{"x": [1]}] = 6) |> .["c"].values.tolist() == [[5, 5], [6, 6]]  # type: ignore
+    assert da |> (.values = arr) |> (.[0] = 5) |> .values |> .tolist() == [[5, 5], [3, 4]]  # type: ignore
+    assert arr.tolist() == [[1, 2], [3, 4]]
+    assert da2.values.tolist() == [[10, 11], [12, 13]]
+    assert da.values.tolist() == [[10, 11], [12, 13]] == ds["a"].values.tolist()
+    assert ds |> list == ["a", "b"]
     assert cartesian_product(da.sel(x=0), da.sel(x=1)) `np.array_equal` np.array([10; 12;; 10; 13;; 11; 12;; 11; 13])  # type: ignore
     return True
 
@@ -16721,6 +16998,16 @@ def test_typecheck_messages() -> bool:
     ):
         assert CopiedErrors().is_copy(err, "c.coco", ["isinstance(x, A)  #1"], 0) is is_wrong, err
         assert not CopiedErrors().is_copy(err, "c.coco", ["py_isinstance(x, A)  #1"], 0), err
+    # (nor does Pyright always know the type of what an update section in a loop updates)
+    update_err = 'Argument of type "(_coconut_upd_obj: Never, _coconut_upd_0: tuple[tuple[str], Literal[\'=\'], Literal[5]]) -> tuple[None]" cannot be assigned to parameter "_coconut_check" of type "((_T@_coconut_update, *_Ts@_coconut_update) -> object) | None" in function "_coconut_update"'
+    update_type_err = 'Argument of type "Literal[5]" cannot be assigned to parameter "_coconut_new_value" of type "Never" in function "__call__"'
+    for err, is_wrong in (
+        (update_err, True),
+        (update_err.replace("Never", "A"), False),
+        (update_type_err, True),
+        (update_type_err.replace("Never", "str"), False),
+    ):
+        assert CopiedErrors().is_copy(err, "c.coco", ["x = _coconut_update(x)  #1"], 0) is is_wrong, err
     generic_err = "Parameterized generics cannot be used with class or instance checks  [misc]"
     assert CopiedErrors([(("c.coco", 0), mypy_err)]).is_copy(generic_err, "c.coco", ["isinstance(x, A)  #1"], 0)
     assert not CopiedErrors([(("c.coco", 1), mypy_err)]).is_copy(generic_err, "c.coco", ["isinstance(x, A)  #1"], 0)
@@ -16798,6 +17085,7 @@ def test_typecheck_messages() -> bool:
     assert not is_internal_note("Incompatible types in assignment", compiled_lines, 0)
     # (nor are there any variables to annotate for its errors about the ones that nested calls get split up into)
     assert is_internal_note('Need type annotation for\n"_coconut_stage_12"  [var-annotated]', compiled_lines, 1)
+    assert is_internal_note('Need type annotation for "_coconut_lambda_0"  [var-annotated]', compiled_lines, 1)
     assert not is_internal_note('Need type annotation for "y"  [var-annotated]', compiled_lines, 1)
     for own_ignore, is_own in (("misc", True), ("override, unused-ignore", True), ("no-untyped-def, unused-ignore", True), ("override", False), ("no-untyped-def", False), ("arg-type, misc", False)):
         ignore_note = f'Error code "arg-type" not covered by "type: ignore[{own_ignore}]" comment'
@@ -17004,7 +17292,7 @@ def test_isinstance() -> bool:
             compiled = parse(f"{before}\nmatch {cls}() in x: pass", "lenient")
             assert f"_coconut.isinstance(_coconut_match_to_0, {cls})" in compiled, compiled
         compiled = parse("from m import A\nmatch A(y) in x: pass", "lenient")
-        assert "_coconut.isinstance(_coconut_match_to_0, A if _coconut_type(A) is _coconut_type else _coconut_checkable(A))" in compiled, compiled
+        assert "_coconut.isinstance(_coconut_match_to_0, A if TYPE_CHECKING or _coconut_type(A) is _coconut_type else _coconut_checkable(A))" in compiled, compiled
         compiled = parse("match m.A(y) in x: pass", "lenient")
         assert "_coconut_isinstance(_coconut_match_to_0, m.A)" in compiled, compiled
         # patterns don't use an isinstance that shadows the built-in one
@@ -18247,6 +18535,11 @@ def test_formatter() -> bool:
             "y = match x:\n    case ==a = 1\n    case b, ==c = match b:\n        case f(d=1) = 2\n        case _ = 3\n    case _ = 4\n",
         ),
         ("def f[T <= int, U: str, V: (int, str)](x: T) = x\n", "def f[T <: int, U <: str, V: (int, str)](x: T) = x\n"),
+        # (including for operators and dotted names)
+        ("operator ><\n\n\ndef (><)[T<:int,U: str](x: T,y: U) = x\n", "operator ><\n\n\ndef (><)[T <: int, U <: str](x: T, y: U) = x\n"),
+        ("class A:\n    def (+)[T<:int](self, x: T)=x\n\n\ndef A.f[T<=int](self, x: T)=x\n", "class A:\n    def (+)[T <: int](self, x: T) = x\n\n\ndef A.f[T <: int](self, x: T) = x\n"),
+        #  (but not for subscripts after something that ends in a parenthesis)
+        ("x = f((def (x) => x), y)[::-1]\n", "x = f((def (x) => x), y)[::-1]\n"),
         ("case x:\n    match 1:\n        y = 1\nelse:\n    y = 3\n", "match x:\n    case 1:\n        y = 1\nelse:\n    y = 3\n"),
         ("match a:\n    case 1:\n        match b:\n            case 2:\n                pass\n", "match a:\n    case 1:\n        match b:\n            case 2:\n                pass\n"),
         ("match x is int in y: pass\n", "match x is int in y: pass\n"),
@@ -18345,6 +18638,45 @@ def test_formatter() -> bool:
         ("x=lambda x: x  # fmt: skip\ny=lambda x: x\n", "x=lambda x: x  # fmt: skip\ny = x => x\n"),
         # (whitespace at the end of a line doesn't keep what's after it from being fixed)
         ("x = 1  \n   \ny = lambda x: x\nz = (  \n  lambda x: x)\n", "x = 1\n\ny = x => x\nz = (\n    x => x)\n"),
+        # (operators after soft keywords are unary)
+        ("y = match x:\n    case -1=2\n    case *_,-2=3\n    case ==a=4\n", "y = match x:\n    case -1 = 2\n    case *_, -2 = 3\n    case ==a = 4\n"),
+        ("y = match -x:\n    case _ = 1\ndef f(x) = match -x:\n    case _ = 1\n", "y = match -x:\n    case _ = 1\n\n\ndef f(x) = match -x:\n    case _ = 1\n"),
+        ("match *a,b=x\nmatch -1=x\n:match ==a=x\nx=1; match ==x=y\nif x: match -1=x\nf = (def (x)=>match -1=x; x)\n", "match *a, b = x\nmatch -1 = x\n:match ==a = x\nx = 1; match ==x = y\nif x: match -1 = x\nf = (def (x) => match -1 = x; x)\n"),
+        ("y = if x then-1 else-2\nz = (if a then(b)else if c then+d else~e)\n", "y = if x then -1 else -2\nz = (if a then (b) else if c then +d else ~e)\n"),
+        ("y = x matches -1 and(x)matches(1,2)\nf = (. matches -1)\ng = (. not matches -1)\nz = (x :matches ==y)\n", "y = x matches -1 and (x) matches (1, 2)\nf = (. matches -1)\ng = (. not matches -1)\nz = (x :matches ==y)\n"),
+        ("y = (1)where:\n    x = 1\n", "y = (1) where:\n    x = 1\n"),
+        #  (but not after variables with the same names)
+        ("y = then-1\nmatch-1\ncase*2\nmatch==x\ncase==x\nif match-1: pass\n", "y = then - 1\nmatch - 1\ncase * 2\nmatch == x\ncase == x\nif match - 1: pass\n"),
+        ("y = a.matches==1\nf = (.matches==1)\nz = not matches==1 or matches(1,2)\nw = {x:matches(1,2)}\n", "y = a.matches == 1\nf = (.matches == 1)\nz = not matches == 1 or matches(1, 2)\nw = {x:matches(1, 2)}\n"),
+        # (a : before a keyword that it can't be for is Python's)
+        ("def f(x:async int -> int, y:async (int) -> int=z): pass\ndef g[T <:async int -> int](x: T) = x\n", "def f(x: async int -> int, y: async (int) -> int = z): pass\ndef g[T <: async int -> int](x: T) = x\n"),
+        ("class A[T <:type]: pass\ndef f(union:type, data:type[int]=x) = {match:case, case:data}\n", "class A[T <: type]: pass\ndef f(union: type, data: type[int] = x) = {match: case, case: data}\n"),
+        ("if x: pass\nelse:match [y] = z\nx = y where:match = z\n", "if x: pass\nelse: match [y] = z\nx = y where: match = z\n"),
+        ("f = λ x:then\ng = [y:async for y in xs]\n", "f = λ x: then\ng = [y:async for y in xs]\n"),
+        #  (but a custom operator can come before an explicit keyword prefix)
+        ("operator .&.\nx = y .&. :type (z)\n", "operator .&.\nx = y .&. :type (z)\n"),
+        # (every operator can be used in place, including Unicode ones)
+        ("x∪={1}\nx ×=2\nx÷/= 3\nx ↦=f\nx ∘>= g\n", "x ∪= {1}\nx ×= 2\nx ÷/= 3\nx ↦= f\nx ∘>= g\n"),
+        #  (but what's before an equality pattern isn't)
+        ("match x:\n    case 1|==y: pass\n    case (|==y|): pass\nx = (|=> y|)\n", "match x:\n    case 1 | ==y: pass\n    case (| ==y |): pass\nx = (| => y |)\n"),
+        #  (nor is what's before an implicit lambda)
+        ("f = xs |>=> g(_)\nh = f ..>=> g(_)\n", "f = xs |> => g(_)\nh = f ..> => g(_)\n"),
+        #  (nor is a custom operator in the definition of its postfix form)
+        ("operator <+>\n\n\ndef x <+>=x\ndef f(x): x <+>=x\n", "operator <+>\n\n\ndef x <+> = x\ndef f(x): x <+>= x\n"),
+        ("f = 1..>g ..> 1..real\n", "f = 1 ..> g ..> 1..real\n"),
+        # (a custom operator only keeps the spacing of the operators that would become it)
+        ("operator .>\nx=f((. > 1),a**2)\n", "operator .>\nx = f((. > 1), a**2)\n"),
+        # (spaces that keep the code from getting a warning about a likely mistake, or that there's such a warning about, stay)
+        ("x = + +i\ny = ++i\nz = a-- - b\n", "x = + +i\ny = ++i\nz = a - - -b\n"),
+        ("def f(x):\n    y = x\n    +  g(x)\n    return y\n    - 1\n", "def f(x):\n    y = x\n    + g(x)\n    return y\n    - 1\n"),
+        ("y = x\n- 1 |> f |> g\n", "y = x\n(\n    -1\n    |> f\n    |> g\n)\n"),
+        # (fixes to syntax that the spacing keeps from being recognized)
+        ("match x:\n    case a .b: pass\n    case (c|d.e): pass\n    case {1:d.e}: pass\n", "match x:\n    case ==a.b: pass\n    case (c | ==d.e): pass\n    case {1: ==d.e}: pass\n"),
+        # (copyclosure functions inside of each other compile to strings inside of each other)
+        (
+            "def f():\n    x = 1\n    copyclosure def g():\n        y = 1\n        copyclosure def h():\n            return  1\n        return h\n    return g\n",
+            "def f():\n    x = 1\n\n    copyclosure def g():\n        y = 1\n\n        copyclosure def h():\n            return 1\n\n        return h\n\n    return g\n",
+        ),
         # (strings that splitting a line puts on lines of their own have a + between them, as they do if they already were)
         (
             "x = \"" + "a" * 40 + " \" \"" + "b" * 40 + " \" \"c\"\n",
@@ -18612,6 +18944,10 @@ def test_formatter() -> bool:
         ("g = def (int(first), second) => first + second\n", "g = def (int(first), second) => first + second\n"),
         ("ys = map((def ([x, y]) => x + y), xs_and_more)\n", "ys = map(\n    (def ([x, y]) => x + y),\n    xs_and_more,\n)\n"),
         ("y = (first_argument, second_arg) => first_argument\n", "y = (first_argument, second_arg) => first_argument\n"),
+        # (lines that were probably meant to continue the ones before them, which there's a warning about, don't get parentheses)
+        ("y = x\n- some_function(x, y) + other_function(x)\n", "y = x\n- some_function(x, y) + other_function(\n    x\n)\n"),
+        # (a line of parameters that gets a comma at the end is split at the same time)
+        ("def f(\n    first:\n    int, second: int, third_arg: int = 1\n):\n    pass\n", "def f(\n    first:\n    int,\n    second: int,\n    third_arg: int = 1,\n):\n    pass\n"),
         ("y = f(first, second, third, fourth_arg_x1)  # type: ignore\n", "y = f(first, second, third, fourth_arg_x1)  # type: ignore\n"),
     ):
         assert format_code(code, line_length=40) == formatted, (code, format_code(code, line_length=40), formatted)

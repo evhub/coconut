@@ -1215,6 +1215,9 @@ class cartesian_product(_t.Iterable[_Tco]):
     repeat: int
     @_t.overload
     def __new__(cls) -> cartesian_product[_t.Tuple[()]]: ...
+    if not MYPY:  # (MyPy doesn't let __new__ return anything else)
+        @_t.overload
+        def __new__(cls, arr: _coconut_array, /, *arrs: _coconut_array, repeat: _SupportsIndex = 1) -> _t.Any: ...
     @_t.overload
     def __new__(cls, iter1: _t.Iterable[_T1], /) -> cartesian_product[_t.Tuple[_T1]]: ...
     @_t.overload
@@ -1628,6 +1631,23 @@ def _coconut_call_or_coefficient(
     _func: _t.Callable[..., _T],
     *args: _t.Any,
 ) -> _T: ...
+# (an array can be multiplied with something of another type, which gives an array, though not always one of the same type)
+@_t.overload
+def _coconut_call_or_coefficient(
+    _func: _Tarray,
+    *args: _Tarray,
+) -> _Tarray: ...
+@_t.overload
+def _coconut_call_or_coefficient(
+    _func: _coconut_array,
+    *args: _t.Any,
+) -> _t.Any: ...
+@_t.overload
+def _coconut_call_or_coefficient(
+    _func: _t.Union[complex, _t.SupportsFloat],
+    _x: _coconut_array,
+    *args: _t.Any,
+) -> _t.Any: ...
 @_t.overload
 def _coconut_call_or_coefficient(
     _func: _T,
@@ -2204,7 +2224,8 @@ def _coconut_attritemgetter(
 _coconut_update_t = _t.Tuple[_t.Tuple[_t.Any, ...], _t.Text, _t.Any]
 # _coconut_check is a lambda that only type checkers see, which checks that each update's path exists on obj and that its
 #  new value has the type of what it replaces (as _coconut_update's result has the type of obj), given obj and each update
-#  (see Compiler.update_check_lambda), by passing the new value to _coconut_update_target(<old value>)
+#  (see Compiler.update_check_lambda), by passing the new value to _coconut_update_target(<old value>), or, if it's an item of
+#  something, to _coconut_update_target(<old value>, <what it's an item of>)
 def _coconut_update(
     obj: _T,
     *updates: _Unpack[_Ts],
@@ -2222,7 +2243,14 @@ def _coconut_implicit_lambda(func: _t.Callable[..., _T], /) -> _t.Callable[..., 
 class _coconut_update_target_t(_t.Generic[_V]):
     # (typecheck_messages.py uses the name of this parameter to recognize what Pyright says about it)
     def __call__(self, _coconut_new_value: _V, /) -> None: ...
-def _coconut_update_target(old: _V, /) -> _coconut_update_target_t[_V]:
+class _coconut_sets_anything(_t.Protocol):  # (something whose items can be set to a value of any type, such as a pandas.DataFrame)
+    def __setitem__(self, key: _t.Any, value: _coconut_unknown, /) -> None: ...
+# (what an array's items are set to gets broadcast, so it can be a number where they're arrays)
+# (without a / after these parameters, since with one, older versions of jedi fail to complete what's imported from here)
+@_t.overload
+def _coconut_update_target(old: _t.Any, container: _t.Union[_coconut_array, _coconut_sets_anything]) -> _coconut_update_target_t[_t.Any]: ...
+@_t.overload
+def _coconut_update_target(old: _V, container: object = ...) -> _coconut_update_target_t[_V]:
     """Get a function that only type checkers see, which takes a value of the type of what an update replaces."""
     ...
 class _coconut_updater:
@@ -3193,6 +3221,7 @@ if not MYPY:
 
 _Tdata = _t.TypeVar("_Tdata", bound=_coconut_SupportsData)
 # (bytearray has to come before bytes, since older type checkers treat bytearray as a subtype of bytes)
+_Tarray = _t.TypeVar("_Tarray", bound="_coconut_array")
 _Tbytes = _t.TypeVar("_Tbytes", bytearray, bytes)
 
 _coconut_section = _t.Union[__coconut.operator._coconut_right_section[_t.Any], __coconut.operator._coconut_left_section[_t.Any]]

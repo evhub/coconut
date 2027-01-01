@@ -560,6 +560,7 @@ from coconut.compiler.scoping import (
     case_names_start,
     case_names_end,
     names_always_used,
+    used_when_run,
     names_in_target,
     separate_case_names,
 )
@@ -598,6 +599,7 @@ from coconut.compiler.case_checks import (
     param_prefix,
     param_regex,
     any_value,
+    any_item,
     unknown_cond,
     unchecked_body,
     type_ignore_pyright,
@@ -1488,6 +1490,9 @@ class Compiler(Grammar, CompilerSettings):
         self.known_star_imports = set()
         self.global_names = set()
         self.passthrough_names = set()
+        # the names in passthroughs that are whole statements, which could define them, other than the ones in the parentheses of a
+        #  header, as in '\\cdef f(x):', which are only defined in its block (see is_passthrough_param)
+        self.passthrough_defined_names = set()
         # whether the exception groups have to be global variables of the module (see exc_group_proc)
         self.binds_exc_groups = False
         # whether globals() is used in a way that could define names (as in 'globals().update(...)')
@@ -2250,7 +2255,8 @@ class Compiler(Grammar, CompilerSettings):
         """Show the code passthrough with the given reference data as it was written."""
         text = ref[0] if isinstance(ref, tuple) else ref
         if is_line:
-            return "\\\\" + (ref[2] if isinstance(ref, tuple) else "") + text
+            # (see wrap_passthrough)
+            return "\\\\" + (ref[2] if isinstance(ref, tuple) and len(ref) > 2 else "") + text
         return "\\(" + text + ")"
 
     def compiled_as_written(self, code):
@@ -5980,6 +5986,28 @@ class Compiler(Grammar, CompilerSettings):
         self.set_skips(skips)
         return "".join(out)
 
+    # a header with parentheses in a passthrough, as in 'cdef int f(int x) except -1:'
+    passthrough_header_regex = lazy_compile_regex(r"([^(]*\w)[ \t]*\((.*)\)([^()]*:)\s*(?:#.*)?\Z", re.S)
+    # what defines names that aren't in it
+    passthrough_star_import_regex = lazy_compile_regex(r"\b(?:c?import[ \t]*\(?[ \t]*\*|include\b)")
+
+    def note_passthrough_names(self, text, is_stmt):
+        """Keep track of the names that a passthrough of the given text, which is a whole statement if is_stmt, has in it."""
+        self.passthrough_names.update(word_regex.findall(text))
+        if is_stmt:
+            header_match = self.passthrough_header_regex.match(text)
+            self.passthrough_defined_names.update(word_regex.findall(text if header_match is None else header_match.group(1) + header_match.group(3)))
+            if self.passthrough_star_import_regex.search(text):
+                self.globals_modified = True
+
+    def is_passthrough_param(self, original, loc, name):
+        """Determine whether what's at loc is in the block of a passthrough that has the given name in it, as in '\\\\cdef f(x):'."""
+        for _, line in block_starts(original, loc):
+            hidden_match = self.hidden_code_regex.match(strip_line(line))
+            if hidden_match is not None and hidden_match.group(1).startswith("\\") and name in word_regex.findall(self.ref_as_written(hidden_match)):
+                return True
+        return False
+
     def passthrough_proc(self, inputstring, **kwargs):
         """Process python passthroughs."""
         # passthroughs are rare, so short-circuit if we know there are none
@@ -6004,7 +6032,7 @@ class Compiler(Grammar, CompilerSettings):
                     source_indent = line[:len(line) - len(line.lstrip(" \t"))]
                     out.append(self.wrap_passthrough(found, multiline, source_indent=source_indent))
                     self.user_passthrough = True
-                    self.passthrough_names.update(word_regex.findall(found))
+                    self.note_passthrough_names(found, is_stmt=not inputstring[line_start:i - len(found) - 2].strip())
                     found = None
                     hold = None
                     count = None
@@ -9796,7 +9824,8 @@ if TYPE_CHECKING:
                 elif shown is not None:
                     new_cls = "_coconut_checkable(" + cls + ") if _coconut.at_runtime and not TYPE_CHECKING else " + shown
                 elif self.class_name_regex.match(cls):
-                    new_cls = cls + " if _coconut_type(" + cls + ") is _coconut_type else _coconut_checkable(" + cls + ")"
+                    # (without the TYPE_CHECKING, Pyright would narrow the class itself, or _coconut_type, which goes wrong in loops)
+                    new_cls = cls + " if TYPE_CHECKING or _coconut_type(" + cls + ") is _coconut_type else _coconut_checkable(" + cls + ")"
                 elif data_match is not None:
                     new_cls = "_coconut_checkable(" + cls + ")"
                 else:
@@ -12131,12 +12160,15 @@ if TYPE_CHECKING:
         name of the object being updated (_coconut_upd_obj) and of the update's (path, op, value) tuple, which are the
         parameters of the lambda that update_check_lambda makes, or None if it can't be checked."""
         old = "_coconut_upd_obj"
+        # what has the item that the last step gets, if that's what it does, since some types' items can be set to what they never are
+        container = None
         # updating a slice (e.g. of a tuple) can change the length, so only the path is checked
         check_new = True
         for step in path:
             if isinstance(step, str):  # .attr
                 if not self.is_lambda_safe_attr_path(step):
                     return None
+                container = None
                 old += "." + step
             else:  # [index] or [index, ...] (as in update_section_item)
                 indices = [index for index in step if index != ","]
@@ -12146,6 +12178,7 @@ if TYPE_CHECKING:
                     return None
                 if "_coconut.slice(" in index:
                     check_new = False
+                container = old
                 old += "[" + index + "]"
         new_format = update_check_formats.get(op)
         if not check_new or new_format is None or op == "@=" and self.target_info < (3, 5):
@@ -12155,7 +12188,7 @@ if TYPE_CHECKING:
             # a literal's own type is more precise than its type as an item of the update's tuple (e.g. for Literal types)
             value=value if self.is_literal_methodcaller_args(value) else update_var + "[2]",
         )
-        return "_coconut_update_target(" + old + ")(" + new + ")"
+        return "_coconut_update_target(" + old + (", " + container if container else "") + ")(" + new + ")"
 
     def update_check_lambda(self, updates):
         """Get the lambda that type checkers check the given update sections' (path, op, value) tokens with, or None if none
@@ -13040,6 +13073,7 @@ else:
         data_loc = self.get_data_loc(original, loc, decorators)
         ln_markers, matcher.guard_ln_marker = self.get_param_ln_markers(original, data_loc, cond is not None)
         matcher.match_function_toks(matches, ln_markers=ln_markers)
+        self.check_early_uses(original, loc, matcher, in_func=True)
         unsure_checks = self.unsure_name_checks(original, loc, matcher)
         if cond is not None:
             matcher.add_guard(cond)
@@ -15925,6 +15959,15 @@ def __hash__(self) -> _coconut.int: ...
             )
         ) + (
             ("__replace__", "_coconut.data_copy_replace"),
+        ) + (
+            # (the one that any other generic class has, rather than tuple's, which would come first on Python 3.9+, and which
+            #  doesn't check the number of type arguments; a variant gets its type parameters from its union's base class,
+            #  only Python 3.7+ uses it, below which there's nothing to get, and a generic NamedTuple made with the class
+            #  syntax, which is what the data type gets its fields from on 3.12+ if they have types, already has it)
+            ("__class_getitem__", '_coconut.typing.Generic.__dict__.get("__class_getitem__")'),
+        ) * int(
+            (bool(paramdefs) or variant_of is not None and "[" in variant_of[0])
+            and not (self.native_type_params and namedtuple_call.startswith(data_fields_prefix + data_name + "["))
         ):
             if not defines(method_name):
                 own_methods.append(method_name + " = " + method_def)
@@ -17461,8 +17504,11 @@ if TYPE_CHECKING:
             matched, unmatched = else_suite, stmts
         else:
             matched, unmatched = stmts, else_suite
-        if matched is not None:
-            self.check_unsure_stmt_names(original, self.stmt_pattern_loc(original, loc), matching, cond, "".join(matched))
+        pattern_loc = self.stmt_pattern_loc(original, loc)
+        if matched is None:
+            self.check_early_uses(original, pattern_loc, matching, stmt_info=((), None))
+        else:
+            self.check_unsure_stmt_names(original, pattern_loc, matching, cond, "".join(matched))
         narrowing = self.get_match_narrowing(item, [(matches, cond, matched)], unmatched)
         matching.subject_check = narrowing.matched[0]
         matching.hides_guards = narrowing.hides_guards[0]
@@ -17624,6 +17670,7 @@ if TYPE_CHECKING:
         those of a function's patterns, could have been bound before it, given its guard (or None), the code that runs if it matches,
         where the earlier cases of the same statement that can't have bound anything are, as (start, end) for each, and the
         loop_header_loc of the statement if it's a loop."""
+        self.check_early_uses(original, loc, matcher, stmt_info=(failed_case_spans, loop))
         unsure_checks = self.unsure_name_checks(original, loc, matcher)
         # (if there's a guard, it could be what checks which alternative matched)
         used_names = self.unsure_names_used(unsure_checks, body if guard is None else guard, is_expr=guard is not None)
@@ -17653,6 +17700,88 @@ if TYPE_CHECKING:
         ]
         if unbound_names:
             self.unsure_names_err_or_warn(original, unsure_checks, unbound_names, ln=outer_ln)
+
+    def check_early_uses(self, original, loc, matcher, stmt_info=None, in_func=False, in_comp=False):
+        """Warn about any code in the given matcher's pattern, which comes after loc, that uses a name that only a later part of the
+        pattern binds, if nothing gives that name a value before the match, once everything has been parsed. For the pattern of a
+        statement, whose names are variables of what the statement is in, stmt_info is (failed_case_spans, loop) as for
+        check_unsure_stmt_names. Otherwise, in_func is whether the current scope is that of the function that the pattern is for, and
+        in_comp is whether it's the pattern of a comprehension."""
+        early_uses = OrderedDict()
+        for code, name, can_move in matcher.get_early_uses():
+            if stmt_info is not None:
+                # (a function that it makes but doesn't call could still see what the match binds)
+                is_used = used_when_run(self, code, name)
+            else:
+                is_used = Renamer(self, (name,)).get_outer_names(piece for piece, _ in self.code_used_by([code]))
+            if is_used:
+                early_uses[name] = early_uses.get(name, True) and can_move
+        if not early_uses:
+            return
+        scope = self.current_parsing_context("scope")
+        expr_setnames_context = self.current_parsing_context("expr_setnames")
+        if stmt_info is not None:
+            failed_case_spans, loop = stmt_info
+            outer_loop = self.outermost_loop(scope)
+            check = partial(
+                self.is_unbound_in_stmt_pattern,
+                scope=scope,
+                failed_case_spans=failed_case_spans,
+                loop=loop if outer_loop is None else outer_loop,
+            )
+        # (the interpreter's later input could still define it)
+        elif self.may_get_defined_later(scope, expr_setnames_context):
+            return
+        else:
+            early_uses = OrderedDict((name, can_move) for name, can_move in early_uses.items() if name not in all_builtins and name not in unshadow_checked_builtins)
+            check = partial(
+                self.is_undefined_name,
+                scope=scope["parent"] if in_func else scope,
+                expr_setnames_context=expr_setnames_context["parent"] if in_comp and expr_setnames_context is not None else expr_setnames_context,
+                handled_early=in_comp,
+            )
+        pattern_span = loc, comp_target_end(original, loc) if in_comp else line_bounds(original, loc)[1]
+        self.root_scope(scope)["callbacks"].append(partial(self.warn_early_uses, original, loc, early_uses, check, pattern_span, scope, self.outer_ln))
+
+    def is_unbound_in_stmt_pattern(self, original, loc, name, scope, failed_case_spans, loop, not_in):
+        """Determine whether the given name can't have a value yet when the pattern of the statement after loc in the given scope, which
+        binds it, gets matched. See check_unsure_stmt_names for failed_case_spans and loop; not_in is the span of the pattern."""
+        return not (
+            self.might_be_bound_before(name, scope, loc, failed_case_spans, loop, not_in)
+            or self.declares_nonlocal(outer_text(original, loc)[0], name)
+            or in_try_for_name_error(*outer_text(original, loc))
+        )
+
+    def warn_early_uses(self, original, loc, early_uses, check, pattern_span, scope, outer_ln):
+        """Run a deferred check from check_early_uses, where early_uses is {name: whether what binds it could go before what uses it}, and
+        check determines whether a name doesn't have a value before the match."""
+        for name, can_move in early_uses.items():
+            if (
+                name in self.passthrough_names
+                or name in self.namedexpr_targets
+                # (what's right before the pattern isn't in it, but is in everything that the pattern is in)
+                or not check(original, max(loc - 1, 0), name, not_in=pattern_span)
+            ):
+                continue
+            # what a statement in a function binds is a variable of the function, whatever it is outside of it
+            hides_outer = False
+            outer_scope = scope["parent"] if check.func == self.is_unbound_in_stmt_pattern and not scope.get("is_class") else None
+            while outer_scope is not None:
+                hides_outer = hides_outer or name in all_builtins or name in (outer_scope["all_vars"] or ())
+                outer_scope = outer_scope["parent"]
+            use_match = re.compile(r"(?<![\w.])" + re.escape(name) + r"(?!\w|\s*=(?!=))", re.U).search(original, loc)
+            self.strict_err_or_warn(
+                "'{name}' is used before the part of the pattern that binds it, which is an error, since {reason} ({hint} after the pattern, as in a guard)".format(
+                    name=name,
+                    reason="that makes it a variable of this function rather than the one outside of it" if hides_outer else "it doesn't have a value yet",
+                    hint=("put the part that binds '{name}' first, or only use it" if can_move else "only use '{name}'").format(name=name),
+                ),
+                original,
+                loc if use_match is None else use_match.start(),
+                ln=outer_ln,
+                noqa_able=True,
+                endpoint=None if use_match is None else use_match.end(),
+            )
 
     def might_be_bound_before(self, name, scope, loc, failed_case_spans, loop, own_span):
         """Determine whether the given name might already have a value when what's at loc in the given scope runs, erring on the side
@@ -17718,6 +17847,7 @@ if TYPE_CHECKING:
         matcher = self.get_matcher(original, loc, check_var)
         ln_markers, matcher.guard_ln_marker = self.get_param_ln_markers(original, loc, cond is not None) if mark_ln else ([], None)
         matcher.match_function_toks(matches, first_arg=first_arg, ln_markers=ln_markers)
+        self.check_early_uses(original, loc, matcher, in_func=True)
         unsure_checks = self.unsure_name_checks(original, loc, matcher)
         if cond is not None:
             matcher.add_guard(cond)
@@ -18052,6 +18182,7 @@ if TYPE_CHECKING:
                 matcher.left_out_var = left_out_var
                 matcher.hidden_from_all_type_checkers = is_typed
                 matcher.match_function_toks(case_toks[2], include_setup=False)
+                self.check_early_uses(original, int(case_toks[1]), matcher, in_func=True)
                 unsure_checks = self.unsure_name_checks(original, int(case_toks[1]), matcher)
                 has_guard = len(case_toks) == 5
                 if has_guard:
@@ -18738,8 +18869,8 @@ if TYPE_CHECKING:
         the tokens and parameters of each of its type signatures, and the names of its type parameters. Returns
 
         - (the line, the guard, the body, the matcher's data_patterns_to_check, what SignatureSeparator.get_plain_names gives for
-          it if it could be for more than one signature, otherwise None, and whether it takes any of the calls of more than one
-          of them) for each case, and
+          it if it could be for more than one signature, otherwise None, whether it takes any of the calls of more than one of
+          them, and the functions of its view patterns, each with the names that it uses) for each case, and
         - (the names of its parameters, those of the type parameters that it doesn't use, (the index of each case that it can
           reach, and that case's own_names, names, aliases, and what case_code_blocks gives for it, and the statements that check
           that it's for the signature, or None if it isn't, or False if its guard isn't either), the indices of the cases in each
@@ -18792,6 +18923,7 @@ if TYPE_CHECKING:
                 tuple(OrderedDict.fromkeys(matchers[i].data_patterns_to_check)),
                 tuple(sorted(plain_names[i])) if plain_names[i] is not None else None,
                 len([case_codes for case_codes in sig_codes if i in case_codes]) > 1,
+                tuple((view_func, tuple(self.names_used_by([view_func]))) for view_func in OrderedDict.fromkeys(matchers[i].view_funcs)),
             )
             for i, (case_loc, cond, body) in enumerate(cases)
         ]
@@ -18808,8 +18940,8 @@ if TYPE_CHECKING:
                     i, tuple(case_code.own_names), tuple(case_code.names), tuple(case_code.aliases),
                     pre, tuple(headers), before, checks,
                 ))
-            # (the data patterns are only checked with the first one)
-            has_checks = any(clause[-1] not in (None, False) for clause in clauses) or j == 0 and any(data_patterns for _, _, _, data_patterns, _, _ in checked_cases)
+            # (the data patterns and the functions of the view patterns are only checked with the first one)
+            has_checks = any(clause[-1] not in (None, False) for clause in clauses) or j == 0 and any(data_patterns or view_funcs for _, _, _, data_patterns, _, _, view_funcs in checked_cases)
             all_sig_checks.append((tuple(param_types), unused_type_params, tuple(clauses), groups) if has_checks else None)
         return tuple(checked_cases), tuple(all_sig_checks)
 
@@ -18888,7 +19020,7 @@ if TYPE_CHECKING:
         guard_code = {}
         with self.code_only_for("type checkers"):
             for i in clauses:
-                ln, cond, body, _, plain_names, _ = checked_cases[i]
+                ln, cond, body, _, plain_names, _, _ = checked_cases[i]
                 case_code[i] = self.process_deferred_code(body).strip("\n") + "\n"
                 guard_code[i] = self.process_deferred_code(self.mark_lines_with_ln("if " + cond + ":", ln) + "\n") if cond is not None else ""
                 # (type checkers can't tell that a check for what's only for another of the signatures can't pass)
@@ -18903,7 +19035,7 @@ if TYPE_CHECKING:
         for i in clauses:
             check_vars[i] = None
             # (only Pyright needs this, but MyPy understands it too, other than having to skip a case below 3.10)
-            if checked_cases[i][-1] and (not self.use_mypy_types or self.target_info >= (3, 10)):
+            if checked_cases[i][5] and (not self.use_mypy_types or self.target_info >= (3, 10)):
                 if self.target_info >= (3, 10):
                     if own_flow_regex.search(guard_code[i] + (case_code[i] or "")):
                         check_vars[i] = self.get_temp_var("case_misfit")
@@ -19031,10 +19163,20 @@ if TYPE_CHECKING:
                 + self.wrap_comment(" type: _coconut_matched_fields") + "\n",
                 ln,
             )
-            for ln, _, _, data_patterns, _, _ in checked_cases
+            for ln, _, _, data_patterns, _, _, _ in checked_cases
             for cls, num_pos, names in data_patterns
             if cls.split(".", 1)[0].strip() not in bound_names
         )
+        # the same goes for whether the functions of the view patterns can be called, with an Any, since a pattern-matching function
+        #  that doesn't take what it's called with just keeps the view pattern from matching
+        for i, (ln, _, _, _, _, _, view_funcs) in enumerate(checked_cases):
+            for view_func, names in view_funcs:
+                # (these can't be in a lambda, and the code of a statement lambda would have to come before it)
+                if any(name in ("await", "yield") or name in self.add_code_before or name in self.lambda_builder_names for name in names):
+                    continue
+                # (anything that the pattern binds, or that means something else in the function that type checkers see, is an Any)
+                params = [name for name in names if name in bound_names or name in pattern_names.get(i, ())]
+                data_checks += self.mark_lines_with_ln(any_value + "(" + make_lambda("(" + view_func + ")(" + any_item + ")", ", ".join(params)) + ")\n", ln)
 
         # put together the code for each signature
         def_ln = lineno(loc, original)
@@ -19260,6 +19402,7 @@ if TYPE_CHECKING:
                 internal_assert(followed_by == "", "invalid stmt_lambdef followed_by", followed_by)
                 if len(stmts_toks) == 2:
                     self.check_stmt_lambdef_commas(original, loc, int(end_loc), is_expr="tests" in stmts_toks)
+                self.check_stmt_lambdef_lines(original, loc, int(end_loc))
 
             is_async = False
             add_kwds = []
@@ -19586,6 +19729,72 @@ if TYPE_CHECKING:
                 endpoint=end_loc,
             )
 
+    # what can end a statement in a statement lambda or the line that it's on, the brackets around what can't, what starts the
+    #  first statement, and what starts another statement lambda
+    stmt_lambdef_line_regex = lazy_compile_regex(r"[()\[\]{};\x0c]|[=-]>|[\u21d2\u2192]|\bdef\b", re.U)
+    indent_regex = lazy_compile_regex(r"[ \t]*")
+    # what an expression can end with (or a keyword)
+    after_expr_regex = lazy_compile_regex(r"(\w+|[)\]}" + unwrapper + r"])[ \t\x0c]*\Z", re.U)
+
+    def check_stmt_lambdef_lines(self, original, loc, end_loc):
+        """Warn if a line of the statement lambda in original[loc:end_loc] starts with a ( or [ and is indented just like the line that
+        starts the statement before it, as in 'def (x) =>' followed by 'y = f(x)' and '[y, 1]' on separate lines in brackets, where
+        that gets an item of f(x) rather than being a statement of its own."""
+        if original.find("\x0c", loc, end_loc) == -1:
+            return
+        # (keeping everything in the same place)
+        text = self.comment_ref_regex.sub(lambda match: " " * len(match.group()), original[loc:end_loc])
+        start = self.stmt_lambdef_start_regex.match(text).end()
+        depth = 0
+        # (the indentation of the line that the current statement starts on, if it isn't the one that the lambda does, and
+        #  of the line that we're on)
+        stmt_ind = line_ind = None
+        line_start = stmt_start = start
+        for match in self.stmt_lambdef_line_regex.finditer(text, start):
+            tok = match.group()
+            if tok in ("(", "[", "{"):
+                depth += 1
+            elif tok in (")", "]", "}"):
+                depth -= 1
+            elif depth:
+                pass
+            # (the lines after another statement lambda are in that one)
+            elif tok == "def":
+                return
+            elif tok == ";":
+                stmt_start = match.end()
+                stmt_ind = line_ind
+            elif tok != "\x0c":
+                # (the arrow of another lambda is in the same statement)
+                if line_ind is None:
+                    stmt_start = match.end()
+            else:
+                ind_match = self.indent_regex.match(text, match.end())
+                line_ind, next_start = ind_match.group(), ind_match.end()
+                if not text[stmt_start:match.start()].strip():
+                    stmt_ind = line_ind
+                elif stmt_ind == line_ind and text[next_start:next_start + 1] in ("(", "["):
+                    expr_match = self.after_expr_regex.search(text, line_start, match.start())
+                    if expr_match is not None and expr_match.group(1) not in keyword_vars:
+                        self.warn_stmt_lambdef_line(original, loc + line_start, loc + expr_match.end(1), loc + next_start)
+                        return
+                line_start = next_start
+
+    def warn_stmt_lambdef_line(self, original, line_start, line_end, next_start):
+        """Warn that the line of a statement lambda that starts at next_start continues the one in original[line_start:line_end]."""
+        line = self.reformat(original[line_start:line_end], ignore_errors=True)
+        is_short = "\n" not in line and len(line) <= 40
+        self.strict_err_or_warn(
+            "found a line in a statement lambda that starts with '" + original[next_start] + "', which "
+            + ("calls" if original[next_start] == "(" else "subscripts") + " what the line before it ends with (to end the statement there, add a ';' after "
+            + ("'" + line + "'" if is_short else "it") + ")",
+            original,
+            line_start,
+            endpoint=line_end,
+            noqa_able=True,
+            suggestion=(line, line + ";") if "\n" not in line else None,
+        )
+
     def is_call_paren(self, text, paren_index):
         """Determine whether the ( at paren_index in text starts the arguments of a call."""
         callee_match = self.callee_end_regex.search(text, max(0, paren_index - max_name_lookbehind), paren_index)
@@ -19765,6 +19974,7 @@ if TYPE_CHECKING:
         matcher.outer_params = []
         matcher.left_out_var = self.get_temp_var("match_left_out", loc_in_context)
         matcher.match(matches, item_var)
+        self.check_early_uses(original, self.stmt_pattern_loc(original, loc), matcher, in_comp=True)
 
         # type checkers only infer what an unannotated function returns from the argument it's called with when
         #  the function is simple enough, which the matching code often isn't, so if Python's match statement
@@ -20101,6 +20311,7 @@ def {builder_name}({params}):
         matcher.shown_endpoint = int(pattern_end)
         matcher.could_match_text = False
         matcher.match(pattern, match_to_var)
+        self.check_early_uses(original, int(pattern_start), matcher)
         self.check_inner_pattern_names(matcher, original, pattern_start, pattern, pattern_end, inner_names, inner_kind)
         match_code = matcher.build()
         disallow_yield_and_await(self.with_f_str_exprs(match_code), loc, "a 'matches' pattern", "patterns in expressions are matched in a function of their own")
@@ -22039,9 +22250,9 @@ if not TYPE_CHECKING:
         strchar, string_parts, exprs = ref_data
         string_parts, exprs = list(string_parts), list(exprs)
 
-        # warn if there are no exprs
-        if not exprs:
-            self.strict_err_or_warn(("t" if is_t else "f") + "-string with no expressions", original, loc, noqa_able=True)
+        # warn if there are no exprs (but a t-string is still a Template without any, which a normal string can't replace)
+        if not exprs and not is_t:
+            self.strict_err_or_warn("f-string with no expressions", original, loc, noqa_able=True)
 
         # warn about iterator chains that aren't in parentheses
         for expr, rest in zip(exprs, string_parts[1:]):
@@ -26324,8 +26535,9 @@ else:
         with self.add_to_parsing_context({"typedef": {"is_type_expr": True, "start": start}}):
             yield
 
-    def is_undefined_name(self, original, loc, name, scope, expr_setnames_context, handled_early=False):
-        """Determine whether name, at loc, is undefined in the scope chain, once everything that could define it has been parsed."""
+    def is_undefined_name(self, original, loc, name, scope, expr_setnames_context, handled_early=False, not_in=None):
+        """Determine whether name, at loc, is undefined in the scope chain, once everything that could define it has been parsed. If given,
+        not_in is the (start, end) of a pattern after loc that it doesn't matter if the name is bound in."""
         # names might have been defined by modifying globals(), or by a star import after them
         if self.globals_modified or self.star_import:
             return False
@@ -26366,6 +26578,7 @@ else:
             same_line_locs = [
                 assign_loc for assign_loc in self.name_info[name]["expr_assigned"]
                 if assign_loc != outer_loc and "\n" not in outer_original[min(outer_loc, assign_loc):max(outer_loc, assign_loc)]
+                and not (not_in is not None and not_in[0] <= assign_loc < not_in[1])
             ]
             # (which might only be bound in a parse that failed, so later parses of this code with incremental parsing have to
             #  do that parse again to get the same answer)
@@ -26379,6 +26592,8 @@ else:
         # keywords that can be used as names (e.g. where) might have been speculatively
         #  parsed as names when they're actually being used as keywords (e.g. x = where:)
         if name in reserved_vars and original[loc + len(name):].lstrip(" \t").startswith(":"):
+            return False
+        if name in self.passthrough_defined_names or name in self.passthrough_names and self.is_passthrough_param(*outer_text(original, loc) + (name,)):
             return False
         # code that handles the NameError is there to find out whether the name is defined, as in 'try: unicode'
         if in_try_for_name_error(*outer_text(original, loc)):

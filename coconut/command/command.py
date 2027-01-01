@@ -187,7 +187,7 @@ mypy_location_regex = re.compile(r"^(?P<path>(?:[A-Za-z]:)?[^:\n]+\.pyi?):(?P<ln
 mypy_compiled_location_regex = re.compile(r" \(compiled: [^\n]*?:\d+\)")
 
 # matches the counts in MyPy's summary line
-mypy_error_count_regex = re.compile(r"^Found (?P<errors>\d+) errors? in (?P<files>\d+) files?(?P<rest> \((?:checked (?P<checked>[^)]+)|[^)]*)\).*)$", re.S)
+mypy_error_count_regex = re.compile(r"^Found (?P<errors>\d+) errors? in \d+ files?(?P<rest> \((?:checked (?P<checked>[^)]+)|[^)]*)\).*)$", re.S)
 
 # matches where the message starts in a MyPy error line (after the location and severity)
 mypy_message_start_regex = re.compile(r": (?:error|note|warning):\s+")
@@ -2077,7 +2077,6 @@ class Command(object):
             # (so MyPy's count of the errors has to wait until we know which of them are shown)
             error_count_match = None
             paths_with_errs = set()
-            paths_with_hidden_errs = set()
             for line, is_err in mypy_lines:
                 line = line.rstrip()
                 if code is None:  # file
@@ -2094,7 +2093,6 @@ class Command(object):
                         logger.log("[MyPy:{std}] (hidden)".format(std="err" if is_err else "out"), line)
                         if ": error: " in line:
                             num_hidden += 1
-                            paths_with_hidden_errs.add(location.group("path"))
                         continue
                     shown_msg = mypy_compiled_location_regex.sub("", line)
                     is_error = ": error: " in line
@@ -2154,7 +2152,9 @@ class Command(object):
             if error_count_match is not None:
                 num_hidden += len(unused_ignore_reports) - len(shown_unused_ignore_reports)
                 num_errors = int(error_count_match.group("errors")) - num_hidden
-                num_files = int(error_count_match.group("files")) - len(paths_with_hidden_errs.union(path for path, _, _ in unused_ignore_reports) - paths_with_errs)
+                # (MyPy's own count of the files includes ones whose errors aren't shown, and is always 1 for paths with a drive on
+                #  Windows; errors that have no line number, which aren't in paths_with_errs, stop MyPy from checking any other files)
+                num_files = max(1, len(paths_with_errs))
                 if num_errors:
                     logger.printerr("Found {errors} in {files}{rest}".format(
                         errors="1 error" if num_errors == 1 else str(num_errors) + " errors",

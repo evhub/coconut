@@ -1815,6 +1815,23 @@ def names_always_used(comp, code, is_expr=False):
     return [name for name in OrderedDict.fromkeys(names) if name not in own_names]
 
 
+def used_when_run(comp, code, name):
+    """Determine whether evaluating the given compiled expression, and then, if it's just a lambda, calling it, could use what the given
+    name is outside of it, rather than only what calls something that it makes, which might not happen until later."""
+    renamer = Renamer(comp, (name,))
+    renamer.go_through(code, Scope("root"))
+    is_lambda = code.lstrip("( ").startswith("lambda ")
+    for use in renamer.uses:
+        scope = use.scope
+        while scope.kind != "root" and not scope.is_generator and (
+            scope.kind != "function" or is_lambda and scope.parent.kind == "root"
+        ):
+            scope = scope.parent
+        if scope.kind == "root" and renamer.is_root_var(use):
+            return True
+    return False
+
+
 def names_in_target(comp, target):
     """Get all the names that the given compiled target of an assignment uses or binds."""
     renamer = Renamer(comp, None)

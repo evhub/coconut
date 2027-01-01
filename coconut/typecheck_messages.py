@@ -513,6 +513,8 @@ internal_var_regex = re.compile(r"\s*_coconut\w* = ")
 #  Coconut puts on the definitions of methods (see Compiler.annotate_union_self, Compiler.ignore_data_op_errs, and
 #  Compiler.ignore_untyped_def)
 internal_ignore_note_regex = re.compile(r'not\s+covered\s+by\s+"type:\s+ignore\[(?:misc|(?:override|no-untyped-def),\s+unused-ignore)\]"\s+comment')
+# the same for the ones that it puts on the calls of the functions of view patterns (see Matcher.match_view)
+view_ignore_note_regex = re.compile(r'not\s+covered\s+by\s+"type:\s+ignore\[arg-type,\s+call-overload,\s+unused-ignore\]"\s+comment')
 # type checkers' messages about a function that can end without returning anything, which are about its def, or, if it's tail
 #  recursive, about the return None that Coconut puts at its end (Pyright's come first)
 missing_return_regex = re.compile(r'Function with declared return type "[^\n]*" must return value on all code paths|Missing return statement(?=\s|$)')
@@ -527,8 +529,9 @@ case_fall_through_hint = " (when no case of the match on line {ln} matches, the 
 method_def_regex = re.compile(r"\s*(?:@|(?:async\s+)?def\s)")
 
 # matches MyPy's error for a variable that it can't work out all of the type of, for one of the variables that a nested call gets
-#  split up into only for type checkers (see coconut/compiler/nested_calls.py), which it doesn't say about the call itself
-stage_annotation_regex = re.compile(r'Need\s+type\s+annotation\s+for\s+"_coconut_stage_\d+"')
+#  split up into only for type checkers (see coconut/compiler/nested_calls.py) or that a statement lambda is assigned to, which it
+#  doesn't say about the call or a lambda itself
+internal_annotation_regex = re.compile(r'Need\s+type\s+annotation\s+for\s+"_coconut_(?:stage|lambda)_\d+"')
 
 # matches MyPy's error about the variance of a protocol's type variable, and a compiled class that uses a type variable that Coconut
 #  made for a type parameter, whose variance is inferred, other than by MyPy, which doesn't support TypeVar(..., infer_variance=True)
@@ -706,11 +709,11 @@ def is_internal_note(message, compiled_lines, line_ind):
     annotation is in (since it doesn't check functions with no annotations), but for one of Coconut's own variables, its note
     about one of Coconut's own type: ignore comments, or its error about one of Coconut's own variables needing an annotation or
     being declared with the wrong variance."""
-    if stage_annotation_regex.search(message):
+    if internal_annotation_regex.search(message):
         return True
     if internal_ignore_note_regex.search(message):
         line_regex = method_def_regex
-    elif unchecked_annotation_regex.search(message):
+    elif unchecked_annotation_regex.search(message) or view_ignore_note_regex.search(message):
         line_regex = internal_var_regex
     elif protocol_variance_regex.search(message):
         line_regex = type_param_class_regex
@@ -745,6 +748,15 @@ def is_type_alias_class_error(message, compiled_line, has_type_alias=False):
     ) and python_isinstance_regex.search(compiled_line) is None
 
 
+# matches what Pyright can say about an update section in a loop that updates a variable that it's narrowed, as in 'x |>= (.n = 1)'
+#  under 'if isinstance(x, A):', since it gives a lambda's parameter the type Never if it gets to it before it knows what the variable
+#  can be after the loop's first time (see update_check_lambda in the compiler)
+unknown_update_regex = re.compile(
+    r'Argument of type "(?:\(_coconut_upd_obj: Never\b[^\n]*" cannot be assigned to parameter "_coconut_check"'
+    r'|[^\n]*" cannot be assigned to parameter "_coconut_new_value" of type "Never")'
+)
+
+
 class CopiedErrors(object):
     """Finds the errors that are about the same code, or another copy of it, as the same error that it already has. Type
     checkers check the code of a case of a case def with several type(...) signatures once for each of them (see
@@ -752,7 +764,8 @@ class CopiedErrors(object):
     other than for the types that the message gives.
 
     This also finds the errors about Coconut's isinstance being given what only Python's own doesn't take (see
-    is_type_alias_class_error), for which mypy_messages has to have all of MyPy's [((path, line index), message), ...]."""
+    is_type_alias_class_error), for which mypy_messages has to have all of MyPy's [((path, line index), message), ...], and
+    Pyright's errors about updates of what it doesn't know the type of yet (see unknown_update_regex)."""
 
     def __init__(self, mypy_messages=()):
         self.type_alias_class_lines = get_type_alias_class_lines(mypy_messages)
@@ -775,6 +788,8 @@ class CopiedErrors(object):
         if not line_num:
             return False
         if is_type_alias_class_error(message, compiled_line, (path, line_ind) in self.type_alias_class_lines):
+            return True
+        if unknown_update_regex.match(message):
             return True
         message = clean_message(message)
         # (type checkers also check how many positional patterns there are in the match statements that they see the cases as, which

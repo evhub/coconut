@@ -9539,6 +9539,18 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                         if prev_indentation == line_indentation and prev_except and prev_except.group(1) != this_except.group(1):
                             return ("a 'try' can't have both 'except' and 'except*' blocks", True)
                         break
+            # (an 'elif' after a 'match <pattern> in <value>:' block)
+            if kwd == "elif":
+                line_indentation = indentation_of(full_line)
+                for _, prev_line in previous_lines(original, endpoint):
+                    prev_indentation = indentation_of(prev_line)
+                    if prev_indentation <= line_indentation:
+                        if (
+                            prev_indentation == line_indentation and block_keyword_of(prev_line) == "match"
+                            and strip_comment(strip_line(prev_line)).endswith(":")
+                        ):
+                            return ("a 'match' block can have an 'else', but not an 'elif' (put an 'if' inside of its 'else' instead)", True)
+                        break
             return ("'" + kwd + "' must come right after " + follow_block_needs[kwd] + " at the same indentation", True)
 
         # anything but 'case' blocks in a 'match' block
@@ -9575,7 +9587,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                     True,
                     (default_match.group(0), "case _ ="),
                 )
-            return ("expected 'case' (the match expression on line " + header_ln + " can only contain cases, as in 'case <pattern> = <result>')", True)
+            message = "expected 'case' (the match expression on line " + header_ln + " can only contain cases, as in 'case <pattern> = <result>'"
+            # (a docstring for an assignment function whose body is the match expression)
+            if (
+                re.match(r"\w*" + strwrapper, rest_of_line) and prev is not None and prev[0] == header[0]
+                and re.match(r"(?:\w+[ \t]+)*def\b", strip_line(header[1]))
+            ):
+                message += "; to give the function a docstring, end its 'def' line with the '=', and put the docstring and then the match expression in its block"
+            return (message + ")", True)
         if rest_of_line and not re.match(r"(?:case|else)\b", rest_of_line) and header is not None and is_match_header(header[1]):
             # (a 'default:' case, as in a 'switch' statement from other languages)
             if re.match(r"default[ \t]*:", rest_of_line):
