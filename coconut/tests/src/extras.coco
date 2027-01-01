@@ -13094,10 +13094,10 @@ def test_xarray() -> bool:
             assert False
     # and so should fmap
     da2_plus_1 = da2 |> fmap$(. + 1)
-    assert da2_plus_1.identical((da2 + 1).assign_attrs(da2.attrs))  # type: ignore
+    assert da2_plus_1.identical((da2 + 1).assign_attrs(da2.attrs))
     assert da |> fmap$(. + 1) |> .identical(da + 1)
     assert da[0, 0] |> fmap$(. + 1) |> .identical(da[0, 0] + 1)
-    assert da2 |> fmap$(x => pd.Series({"p": x, "q": -x})) |> .["q"].values.tolist() == [[-10, -11], [-12, -13]]  # type: ignore
+    assert da2 |> fmap$(x => pd.Series({"p": x, "q": -x})) |> .["q"].values.tolist() == [[-10, -11], [-12, -13]]
     assert all_equal(da) is False
     assert all_equal(ds) is False
     assert multi_enumerate(da) |> list == [((0, 0), 10), ((0, 1), 11), ((1, 0), 12), ((1, 1), 13)]
@@ -13111,12 +13111,12 @@ def test_xarray() -> bool:
     assert ds |> (.[{"x": 0}] = 5) |> .["b"].values.tolist() == [[5, 5], [22, 23]]
     assert ds |> (.["c"] = da) |> list == ["a", "b", "c"]
     #  (and neither do ones of the items of its .loc, or of items that an earlier update put there)
-    assert da2 |> (.loc["a"] = 5) |> .values |> .tolist() == [[10, 11], [5, 5]]  # type: ignore
-    assert da2 |> (.loc[{"x": "b"}][1] += 5) |> .identical((da2 |> (.[0, 1] = 16)))  # type: ignore
-    assert ds |> (.loc[{"x": [0]}] = 5) |> .["b"].values.tolist() == [[5, 5], [22, 23]]  # type: ignore
+    assert da2 |> (.loc["a"] = 5) |> .values |> .tolist() == [[10, 11], [5, 5]]
+    assert da2 |> (.loc[{"x": "b"}][1] += 5) |> .identical((da2 |> (.[0, 1] = 16)))
+    assert ds |> (.loc[{"x": [0]}] = 5) |> .["b"].values.tolist() == [[5, 5], [22, 23]]
     assert ds |> (.["a"].loc[{"x": [0]}] = 5) |> .["a"].values.tolist() == [[5, 5], [12, 13]]
-    assert ds |> (.["c"] = da) |> (.[{"x": 0}] = 5) |> (.loc[{"x": [1]}] = 6) |> .["c"].values.tolist() == [[5, 5], [6, 6]]  # type: ignore
-    assert da |> (.values = arr) |> (.[0] = 5) |> .values |> .tolist() == [[5, 5], [3, 4]]  # type: ignore
+    assert ds |> (.["c"] = da) |> (.[{"x": 0}] = 5) |> (.loc[{"x": [1]}] = 6) |> .["c"].values.tolist() == [[5, 5], [6, 6]]
+    assert da |> (.values = arr) |> (.[0] = 5) |> .values |> .tolist() == [[5, 5], [3, 4]]
     assert arr.tolist() == [[1, 2], [3, 4]]
     assert da2.values.tolist() == [[10, 11], [12, 13]]
     assert da.values.tolist() == [[10, 11], [12, 13]] == ds["a"].values.tolist()
