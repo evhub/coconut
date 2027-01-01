@@ -102,8 +102,12 @@ from coconut.constants import (
     is_data_var,
     starred_data_var,
     union_base_prefix,
+    union_type_prefix,
+    type_first_prefix,
+    union_never_prefix,
     data_fields_prefix,
     data_items_prefix,
+    data_tuple_prefix,
     data_pattern_prefix,
     data_pattern_field_prefix,
     data_defaults_var,
@@ -247,6 +251,7 @@ from coconut.compiler.matching import (
     dotted_name_regex,
     find_data_pattern,
     case_prefilters,
+    share_data_fields,
     type_checking_declarations,
     match_funcdef_setup_code,
     match_args_len_code,
@@ -1445,6 +1450,8 @@ class Compiler(Grammar, CompilerSettings):
         self.data_type_field_types = TypeTable(self, "field_types")
         self.union_variant_names = TypeTable(self, "variants")
         self.generic_unions = TypeTable(self, "generic_variants")
+        # (the last source that they were looked for in, the names of all of those in it), for get_generic_union_names
+        self.generic_union_names = (None, frozenset())
         self.type_alias_types = TypeTable(self, "alias_type")
         # {the name of a type alias without type parameters, including those that type expressions compile to: the compiled code for
         #  its type}, for isinstance_calls_proc
@@ -6963,6 +6970,9 @@ class Compiler(Grammar, CompilerSettings):
         num_func_args = len(func_args.split(",")) if func_args else 0
         if func_args == rebind_args:
             tre_recurse = "continue"
+        # (all that the mock of a pattern-matching function does is split up the arguments, which takes longer)
+        elif func_args == match_to_args_var + ", " + match_to_kwargs_var and is_plain_positional_args(rebind_args):
+            tre_recurse = tuple_str_of_str(func_args) + " = " + tuple_str_of_str(rebind_args) + ", {}\ncontinue"
         # the arguments can only be rebound directly if they're exactly the function's positional arguments; anything else
         #  (defaults, keyword or starred arguments, or the wrong number of arguments, which has to raise a TypeError) goes
         #  through the mock, which binds the arguments the way the function does
@@ -13509,6 +13519,10 @@ if not TYPE_CHECKING:
             """Mark the first line of code with the line number of item_loc."""
             return self.mark_start_with_ln(code, lineno(item_loc, original))
 
+        # (inside a class body, the union and its variants, as forward references, have to be qualified by the classes they're in)
+        cls_context = self.current_parsing_context("class")
+        name_prefix = cls_context["name_prefix"] if cls_context is not None else ""
+
         # handle type parameters (type params on >= 3.12 and type var assignments on < 3.12), which the variants of the outermost
         #  union, including the variants of the unions in it, share
         if outer is None:
@@ -13533,6 +13547,12 @@ if not TYPE_CHECKING:
                 "subscript": "[" + ", ".join(param_args) + "]" if param_args else "",
                 "any_subscript": "[" + ", ".join(any_param_args) + "]" if any_param_args else "",
             }
+            # (type checkers don't allow the type aliases that this takes in functions, and with use_mypy_types, where MyPy shouldn't
+            #  see them, Pyright only allows defining the union again without them for MyPy if that's with a type statement)
+            params["recursive"] = (
+                self.recursive_union_types(original, info, name_prefix, params["any_subscript"])
+                if param_args and not self.parsing_context["func"] and (self.native_type_params or not self.use_mypy_types) else None
+            )
             outer_shared_code = ""
         else:
             params = outer["params"]
@@ -13541,10 +13561,6 @@ if not TYPE_CHECKING:
         if params["args"]:
             self.generic_unions[name] = variant_names
             self.generic_type_params[name] = params["args"]
-
-        # (inside a class body, the union and its variants, as forward references, have to be qualified by the classes they're in)
-        cls_context = self.current_parsing_context("class")
-        name_prefix = cls_context["name_prefix"] if cls_context is not None else ""
 
         # (the class parsing contexts of the variants, including those of the unions in it, are kept in the union's own)
         union_class = cls_context if outer is None else outer["class"]["variant_classes"][name]
@@ -13627,12 +13643,20 @@ if not TYPE_CHECKING:
         # when Pyright gets to a method in the with: block of a generic union before it knows the type of the union, whose variants'
         #  fields can refer to it, it can go around in a circle through them that leaves it with types that refer to the union's
         #  type parameters but that it doesn't see as the same as the ones in the method, so we have it look at the union first
+        #  (and if its variants' fields do refer to it, so do they; see recursive_union_types)
+        look_first_def = None
         if params["args"] and shared_stmts and outer is None:
-            out += [
-                "if TYPE_CHECKING: ",
-                self.union_class_var_decl("_coconut_union_type_" + name, name_prefix + name + params["any_subscript"], False),
-                endline,
-            ]
+            look_first_def = self.union_class_var_decl(union_type_prefix + name, name_prefix + name + params["any_subscript"], False) + endline
+        if outer is None and params["recursive"] is not None:
+            type_first_def = "".join([
+                "class ", params["recursive"]["type_first_class"], "(_coconut.type_first[", self.wrap_typedef(name, for_py_typedef=True, always_wrap=True), "]): pass",
+                self.wrap_comment(" pyright: ignore[reportMissingTypeArgument]"), endline,
+            ])
+            if self.use_mypy_types:
+                type_first_def = self.show_only_mypy(look_first_def or "pass" + endline, type_first_def, endline)
+            out += ["if TYPE_CHECKING:", endline, openindent, type_first_def, closeindent]
+        elif look_first_def is not None:
+            out += ["if TYPE_CHECKING: ", look_first_def]
 
         # base class (with the with: block)
         #  (which is defined under an internal name (see below), so it has to be given its real name)
@@ -13722,7 +13746,7 @@ if not TYPE_CHECKING:
                 first_bases, last_bases = add_from_bases(variant_bases, variant_loc, variant_decorators, variant_name)
                 variant_inherit = ", ".join(first_bases + last_bases)
                 variant_paramdefs = params["paramdefs"] if self.native_type_params else ()
-                variant_of = (base, shared_code, info["kind"] + " variant", union_class["variant_classes"][variant_name], undefined_names)
+                variant_of = (base, shared_code, info["kind"] + " variant", union_class["variant_classes"][variant_name], undefined_names, params["recursive"])
                 if variant_kind == "data":
                     variant_def = self.make_datadef(original, variant_loc, [
                         variant_decorators,
@@ -13784,32 +13808,49 @@ if not TYPE_CHECKING:
             )
 
         # while the type checker sees the Union of the variants
+        def get_union_def(union_members):
+            """Get the type alias for a Union of the given types that type checkers see the union as."""
+            if params["paramdefs"] and self.native_type_params:
+                # (type checkers don't let the value of a type statement in a class body see the names in the class body,
+                #  so there the variants are qualified by the classes they're in)
+                union_def = "type " + name + params["native_params"] + " = " + " | ".join(name_prefix + member for member in union_members)
+            elif params["paramdefs"] and len(union_members) > 1:
+                union_def = name + " = _coconut.typing.Union[" + ", ".join(union_members) + "]"
+            else:
+                # (the X | Y form, rather than Union[X, Y], also lets type checkers accept isinstance(x, name);
+                #  it's fine on any target since it's only seen by type checkers, which require 3.10+ anyway)
+                union_def = name + " = " + " | ".join(union_members)
+            # (with postponed evaluation of annotations, Pyright only knows that a name that's imported from more than one module, as
+            #  star imports of modules that import each other's names do, is a type alias if it's an explicit one; but it doesn't know
+            #  what the type variables in one that's declared in a type comment are)
+            if len(self.parsing_context["class"]) == 1 and not self.parsing_context["func"] and union_def.startswith(name + " = "):
+                if self.target_info >= (3, 6):
+                    union_def = name + ": _coconut.typing.TypeAlias" + union_def[len(name):]
+                elif not params["paramdefs"]:
+                    union_def += self.wrap_type_comment("_coconut.typing.TypeAlias")
+            return union_def + endline
+
         union_members = [variant_name + params_subscript for variant_name in variant_names]
-        if params["paramdefs"] and self.native_type_params:
-            # (type checkers don't let the value of a type statement in a class body see the names in the class body,
-            #  so there the variants are qualified by the classes they're in)
-            type_checking_def = "type " + name + params["native_params"] + " = " + " | ".join(name_prefix + member for member in union_members)
-        elif params["paramdefs"] and len(union_members) > 1:
-            type_checking_def = name + " = _coconut.typing.Union[" + ", ".join(union_members) + "]"
-        else:
-            # (the X | Y form, rather than Union[X, Y], also lets type checkers accept isinstance(x, name);
-            #  it's fine on any target since it's only seen by type checkers, which require 3.10+ anyway)
-            type_checking_def = name + " = " + " | ".join(union_members)
-        # (with postponed evaluation of annotations, Pyright only knows that a name that's imported from more than one module, as
-        #  star imports of modules that import each other's names do, is a type alias if it's an explicit one; but it doesn't know
-        #  what the type variables in one that's declared in a type comment are)
-        if len(self.parsing_context["class"]) == 1 and not self.parsing_context["func"] and type_checking_def.startswith(name + " = "):
-            if self.target_info >= (3, 6):
-                type_checking_def = name + ": _coconut.typing.TypeAlias" + type_checking_def[len(name):]
-            elif not params["paramdefs"]:
-                type_checking_def += self.wrap_type_comment("_coconut.typing.TypeAlias")
+        type_checking_def = get_union_def(union_members)
+        if params["recursive"] is not None:
+            never_type, never_typedef = params["recursive"]["never_types"][name]
+            recursive_def = "".join([
+                # (older versions of Pyright can't look at what an explicit type alias is in if that's what a type statement defines)
+                "type " + never_type if self.native_type_params
+                else never_type + ": _coconut.typing.TypeAlias" if self.target_info >= (3, 6)
+                else never_type,
+                " = _coconut.Annotated[_coconut.typing.NoReturn, _coconut.type_first[", self.wrap_typedef(never_typedef, for_py_typedef=True, always_wrap=True), "]]",
+                self.wrap_comment(" pyright: ignore[reportMissingTypeArgument]"), endline,
+                get_union_def([never_type] + union_members),
+            ])
+            type_checking_def = self.show_only_mypy(type_checking_def, recursive_def, endline) if self.use_mypy_types else recursive_def
         # (and the runtime sets __union_variants__, now that the variants exist, to what their names are bound to, and __union__ to
         #  the base class, which is what the union's name is bound to, after any decorators, and which every variant inherits it
         #  from, since the base class comes first in the bases of each of its variants, which puts it before the base classes of
         #  the unions that its union is in, and before any other base classes, in the variant's MRO)
         out += [
             "if TYPE_CHECKING:", endline,
-            openindent, type_checking_def, endline, closeindent,
+            openindent, type_checking_def, closeindent,
             "else:", endline,
             openindent, base_name, ".__union_variants__ = ", tuple_str_of(variant_names), endline,
             base_name, ".__union__ = ", base_name, endline,
@@ -13874,6 +13915,97 @@ if not TYPE_CHECKING:
                 out += self.union_leaf_variant_names(variant, include_unions)
             else:
                 out.append(variant[1])
+        return out
+
+    def get_generic_union_names(self, original):
+        """Get the names of all the generic unions in original, including those that haven't been handled yet, which are judged from
+        the source."""
+        if self.generic_union_names[0] is not original:
+            self.generic_union_names = (original, frozenset(self.generic_union_def_regex.findall(original)))
+        return self.generic_union_names[1]
+
+    def recursive_union_types(self, original, info, name_prefix, any_subscript):
+        """Get what type checkers need to make sense of the generic union (that isn't in another one) that info describes, if the
+        type of a field of any of its data variants, including those of the unions in it, can refer to it, since it refers to
+        a generic union in the same file. Otherwise, returns None.
+
+        What Pyright makes of such a union depends on what it looks at first, since a class that it's still looking at the base
+        classes of doesn't have any type parameters yet: if it gets to the union from one of its variants, which is a tuple of
+        its fields, the types of the other variants' fields then refer to that variant's type parameters, which it never
+        replaces with what the union is really subscripted with, so it says e.g. that a P[int] isn't a P[int]. What does work
+        is a field that it looks at while it's still looking at the union itself (and any unions in it), since it then only
+        works out the field's type once it's needed.
+
+        So each data variant gets the tuple of its fields from a class of its own (see make_data_fields_class), but (if it's one
+        of the type_first_variants) has Pyright look at the union before that by inheriting from the type_first_class, and the union has it look at all of
+        those classes before its variants, by being a Union of them and a type alias (one of the never_types) that's really just
+        Never. If there are any unions in it, each has it look at the next one first, and the last one has it look at the first
+        one and then at those classes.
+
+        To infer the variance of the union's type parameters, Pyright also compares what the variants are tuples of, where it
+        takes any type that it hasn't worked out yet for an invariant type variable, but not a Union with one in it, so a
+        tuple of nothing but one of the union_names is one of the Union of it and the last of those Nevers (never_type)."""
+        leaf_names = self.union_leaf_variant_names(info)
+        own_unions = [info["name"]] + [union_name for union_name in self.union_leaf_variant_names(info, include_unions=True) if union_name not in leaf_names]
+        # (the unions in it don't say that they're generic)
+        union_names = self.get_generic_union_names(original).union(own_unions)
+        # (Pyright says that a class that it's still looking at depends on itself if it gets to it as an attribute, so names are only
+        #  qualified by the class that the union is in where they have to be, which is in type statements (see make_union))
+        alias_prefix = name_prefix if self.native_type_params else ""
+        tuple_classes = []
+        variant_names = []
+        recursive_variants = []
+        for variant_name, variant_args in self.union_data_variant_args(info):
+            variant_names.append(variant_name)
+            typedefs = [arg[1] for arg in variant_args if "type" in arg or "type default" in arg or "type star" in arg]
+            if typedefs:
+                tuple_classes.append(alias_prefix + data_tuple_prefix + variant_name + any_subscript)
+            # (a string in a type is behind a marker here)
+            if any(strwrapper in typedef or any(has_name(union_name, typedef) for union_name in union_names) for typedef in typedefs):
+                recursive_variants.append(variant_name)
+        if not recursive_variants:
+            return None
+        # {name of each union: (name of its Never, what that has type checkers look at)}
+        never_types = {}
+        for i, union_name in enumerate(own_unions):
+            looked_at = alias_prefix + own_unions[(i + 1) % len(own_unions)] if len(own_unions) > 1 else ""
+            if i == len(own_unions) - 1:
+                looked_at = "_coconut.typing.Tuple[" + ", ".join(([looked_at] if looked_at else []) + tuple_classes) + "]"
+            never_types[union_name] = (union_never_prefix + union_name, looked_at)
+        return {
+            "union_names": union_names,
+            "type_first_class": type_first_prefix + info["name"],
+            # (where its type statement gets to the variants as attributes, those that don't refer to it are better off without it)
+            "type_first_variants": recursive_variants if alias_prefix else variant_names,
+            "never_types": never_types,
+            "never_type": never_types[own_unions[-1]][0],
+        }
+
+    def is_just_one_of_types(self, typedefs, type_names):
+        """Whether the given types are all the same one, which is just one of those with the given names, with or without type
+        arguments."""
+        texts = set(self.get_ref("str", typedef[1:-1])[0] if self.is_str_typedef(typedef) else typedef for typedef in typedefs)
+        if len(texts) != 1:
+            return False
+        name, bracket, args = texts.pop().strip().partition("[")
+        if name.strip().rsplit(".", 1)[-1] not in type_names:
+            return False
+        depth = len(bracket)
+        for i, c in enumerate(args):
+            depth += (c == "[") - (c == "]")
+            if not depth:
+                return i == len(args) - 1
+        return not bracket
+
+    def union_data_variant_args(self, info):
+        """Get (name, fields) of each data variant that isn't a pattern-matching one of the union that info describes, including
+        those of the unions in it."""
+        out = []
+        for variant_kind, _, variant in info["variants"]:
+            if variant_kind == "data":
+                out.append((variant[1], variant[3]))
+            elif variant_kind == "union":
+                out += self.union_data_variant_args(variant)
         return out
 
     def union_data_variant_decorators(self, info):
@@ -14042,7 +14174,7 @@ if not TYPE_CHECKING:
 
         variant_of is, for a union variant (which is made in the handler for its union), (the base class of the variants, the
         code of the union's with: block, what kind of variant it is for messages, its class parsing context, the names of the
-        variants of the outermost union that don't exist yet)."""
+        variants of the outermost union that don't exist yet, the recursive_union_types of the outermost union)."""
         if len(tokens) == 5:
             decorators, name, paramdefs, original_args, stmts = tokens
             inherit = None
@@ -14316,7 +14448,7 @@ if not TYPE_CHECKING:
             #  its field types), such that e.g. Box[int]().x is an int, when there's a starred field, since the data type
             #  is then the tuple of its other fields followed by the starred field's elements, which no NamedTuple is, and
             #  when they see it as a tuple of something other than its fields
-            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg, starred_typedefs, new_return_type, data_own_bases, item_type, mypy_item_type, name_prefix=name_prefix)
+            fields_def, namedtuple_call = self.make_data_fields_base(name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg, starred_typedefs, new_return_type, data_own_bases, item_type, mypy_item_type, name_prefix=name_prefix, recursive_types=None if variant_of is None else variant_of[5])
         else:
             namedtuple_call = self.make_namedtuple_call(name, namedtuple_args, types)
             if data_own_bases:
@@ -14353,6 +14485,7 @@ if not TYPE_CHECKING:
     )
     imported_name_regex = lazy_compile_regex(r"(?:[\w.]+\s+as\s+)?(?P<name>[^\W\d]\w*)", re.U)
     union_def_regex = lazy_compile_regex(r"(?:case[ \t]+data|union)\b")
+    generic_union_def_regex = lazy_compile_regex(r"(?<![\w.\\])(?:case[ \t]+data|union)[ \t]+\\?([^\W\d]\w*)[ \t]*\[", re.U)
 
     def possible_types_in_class(self, original, cls_context):
         """Get the names of what could be a type that the body of the class with the given parsing context directly defines,
@@ -14564,7 +14697,7 @@ if not TYPE_CHECKING:
             param_args.append(param_name.lstrip("*") if param_name.startswith("**") else param_name)
         return param_args
 
-    def make_data_fields_base(self, name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_own_bases=(), item_type=None, mypy_item_type=None, name_prefix=""):
+    def make_data_fields_base(self, name, namedtuple_args, types, body_types, paramdefs, generic_args, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_own_bases=(), item_type=None, mypy_item_type=None, name_prefix="", recursive_types=None):
         """Define a class with the given fields for a data type that is generic, has a starred field, or has sequence methods of
         its own to inherit from, where body_types are their types in the body of a class (see type_in_data_body),
         starred_typedefs is as for make_data_fields_class, data_ln is the line number that the data type's generated code goes
@@ -14572,6 +14705,7 @@ if not TYPE_CHECKING:
         data_own_bases is what they should see it get its own versions of tuple's methods from first (see data_own_bases),
         item_type is what they should see it as a tuple of, if that isn't its fields (see data_item_type), and mypy_item_type
         is that for MyPy (see data_mypy_item_type). name_prefix is what goes before the data type's name in its own body.
+        recursive_types is, for a variant of a union, the recursive_union_types of the outermost one.
 
         Returns (definition, base class)."""
         base_name = data_fields_prefix + name
@@ -14621,7 +14755,15 @@ if not TYPE_CHECKING:
                 item_types = header_types[:-1] + [starred_typedefs[0] or ""] if item_type is None else [item_type]
                 if not any(has_name(arg, typedef) for arg in generic_args for typedef in item_types):
                     tuple_class_name = data_items_prefix + name
-            return self.make_data_fields_class(class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg, starred_typedefs, new_return_type, data_own_bases, item_type, tuple_class_name, for_mypy, fields_base)
+            return self.make_data_fields_class(
+                class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg, starred_typedefs, new_return_type, data_own_bases, item_type, tuple_class_name, for_mypy, fields_base,
+                tuple_class=None if for_mypy or recursive_types is None else (
+                    data_tuple_prefix + class_name[len(data_fields_prefix):],
+                    data_tuple_prefix + base[len(data_fields_prefix):],
+                    [recursive_types["type_first_class"]] if name in recursive_types["type_first_variants"] else [],
+                    recursive_types,
+                ),
+            )
         type_checking_def = get_type_checking_def(item_type)
         if self.use_mypy_types:
             def get_mypy_def(class_name, fields_base="_coconut.data_fields"):
@@ -14732,19 +14874,19 @@ if not TYPE_CHECKING:
             ]
         )
 
-    def show_only_mypy(self, mypy_def, other_def):
-        """Get the code, for inside of an if TYPE_CHECKING block, that shows MyPy the first of the given definitions of a class,
-        and other type checkers the second.
+    def show_only_mypy(self, mypy_def, other_def, endline="\n"):
+        """Get the code, for inside of an if TYPE_CHECKING block, that shows MyPy the first of the given definitions, and other type
+        checkers the second, with endline at the end of each line that this adds.
 
         MyPy takes anything named MYPY to always be true, and other type checkers see _coconut.only_for_mypy as never
         returning, so to them, only the second definition ever gets to the code after this."""
         return "".join([
-            "if _coconut.MYPY:\n",
+            "if _coconut.MYPY:", endline,
             openindent,
             self.add_comment_to_first_line(mypy_def, " pyright: ignore[reportRedeclaration]"),
-            "_coconut.only_for_mypy()\n",
+            "_coconut.only_for_mypy()", endline,
             closeindent,
-            "else:\n",
+            "else:", endline,
             openindent, other_def, closeindent,
         ])
 
@@ -14809,7 +14951,7 @@ def __hash__(self) -> _coconut.int: ...
         which, as for a NamedTuple made by calling it, shouldn't see a field that replaces one of tuple's methods as an error."""
         return " " + self.type_ignore_comment() if argname in ("count", "index") else ""
 
-    def make_data_fields_class(self, class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_own_bases=(), item_type=None, tuple_class_name=None, for_mypy=False, fields_base="_coconut.data_fields"):
+    def make_data_fields_class(self, class_name, generic, namedtuple_args, header_types, field_types, data_ln, starred_arg=None, starred_typedefs=(None, None), new_return_type=None, data_own_bases=(), item_type=None, tuple_class_name=None, for_mypy=False, fields_base="_coconut.data_fields", tuple_class=None):
         """Define the class that type checkers (or just MyPy, if for_mypy) see the fields of a data type as coming from where
         they can't be shown a NamedTuple: a tuple of the fields' types whose constructor and attributes are the fields
         (everything else that a NamedTuple has comes from _coconut.data_fields, which only exists for type checkers), which
@@ -14821,6 +14963,10 @@ def __hash__(self) -> _coconut.int: ...
 
         header_types are the types of the fields in the header of a class, and field_types what they are in its body (see
         type_in_data_body), as are the first and second of starred_typedefs for the type of the elements of the starred field.
+
+        For a variant of a generic union whose variants' fields can refer to it, tuple_class is (what to define the class that it
+        gets both the tuple and the fields_base from as, what to inherit from that as, what to inherit from before it, the
+        recursive_union_types of the outermost union).
 
         Only for code that only type checkers see, so the fields' types are always wrapped in strings (as they have
         to be in the base class to refer to anything defined later, including the data type itself)."""
@@ -14856,16 +15002,29 @@ def __hash__(self) -> _coconut.int: ...
         new_def_line = "def __new__(" + new_cls + (", " + new_args if new_args else "") + ")" + self.data_new_sig_end(new_return_type)
         if for_mypy:
             new_def_line = self.ignore_untyped_def(new_def_line, new_return_type)
+        item_wrapped = None if item_type is None else always_wrap(item_type)
+        if tuple_class is not None:
+            # (see recursive_union_types)
+            tuple_class_def, tuple_class_base, first_bases, recursive_types = tuple_class
+            or_never = ", " + always_wrap(recursive_types["never_type"]) + "]"
+            if self.is_just_one_of_types(header_types if starred_arg is None else header_types[:-1] + [starred_header_typedef], recursive_types["union_names"]):
+                tuple_types[0] = "_coconut.typing.Union[" + tuple_types[0] + or_never
+            if item_type is not None and self.is_just_one_of_types([item_type], recursive_types["union_names"]):
+                item_wrapped = "_coconut.typing.Union[" + item_wrapped + or_never
         fields_tuple = "_coconut.typing.Tuple[" + (", ".join(tuple_types) or "()") + "]"
         if item_type is None:
             tuple_base = fields_tuple
         else:
-            tuple_base, fields_base = "_coconut.typing.Tuple[" + always_wrap(item_type) + ", ...]", "_coconut.data_fields_of[" + fields_tuple + "]"
+            tuple_base, fields_base = "_coconut.typing.Tuple[" + item_wrapped + ", ...]", "_coconut.data_fields_of[" + fields_tuple + "]"
         out = []
         if tuple_class_name is not None:
             out += ["class ", tuple_class_name, "(", tuple_base, "):\n", openindent, "pass\n", closeindent]
             tuple_base = tuple_class_name
-        bases = list(data_own_bases) + [tuple_base, fields_base] + ([generic] if generic else [])
+        bases = [tuple_base, fields_base] + ([generic] if generic else [])
+        if tuple_class is not None:
+            out += ["class ", tuple_class_def, "(", ", ".join(bases), "):\n", openindent, "pass\n", closeindent]
+            bases = first_bases + [tuple_class_base] + bases[2:]
+        bases = list(data_own_bases) + bases
         out += [
             "class ", class_name, "(", ", ".join(bases), "):\n",
             openindent,
@@ -18197,6 +18356,7 @@ if TYPE_CHECKING:
             ordered(matchers),
             case_prefilters([matchers[case_ind] for case_ind in ordered(matchers)], lambda: self.get_temp_var("case_fact")),
         ))
+        shared_fields_code = share_data_fields([matchers[case_ind] for case_ind in ordered(matchers)])
         kwargs_store_code, kwargs_code = case_kwargs_code([matchers[case_ind] for case_ind in ordered(matchers)])
         kwargs_code = dict(zip(ordered(matchers), kwargs_code))
         # (the later cases set the arguments back to a copy of them that only type checkers see before matching them, for the
@@ -18368,7 +18528,7 @@ def {name}({match_func_paramdef}):
     {docstring}
     {declarations}{check_var} = False{check_var_type}
     {setup_code}
-    {iterators_code}{args_orig_code}{args_len_code}{kwargs_store_code}{all_case_code}
+    {iterators_code}{args_orig_code}{args_len_code}{kwargs_store_code}{shared_fields_code}{all_case_code}
     {error}
         """).split("{all_case_code}")
         before_cases = self.mark_lines_with_ln(
@@ -18393,6 +18553,7 @@ if TYPE_CHECKING:
                 """, add_newline=True).format(args_orig_var=args_orig_var, match_to_args_var=match_to_args_var),
                 args_len_code=match_args_len_code() + "\n" if args_len_used else "",
                 kwargs_store_code=kwargs_store_code,
+                shared_fields_code=shared_fields_code,
                 iterators_code="" if shared_iterators is None else shared_iterators.setup_code(),
             ),
             case_def_ln,
@@ -21708,10 +21869,13 @@ if not TYPE_CHECKING:
                 matching.type_checking_setup.append(reset_match_var)
             matching.type_checking_setup += narrowing_lines(narrowing.before[i]) + narrowing.bound[i]
         prefilters = case_prefilters(matchers, lambda: self.get_temp_var("case_fact"))
+        shared_fields_code = share_data_fields(matchers)
         default_names = [name for name in bound_names if any(name in matching.all_names() for matching in matchers)]
         declarations_placeholder = self.type_checking_declarations_placeholder(matchers, check_var, default_names)
         match_outs = [matching.out() for matching in matchers]
         out = ""
+        if shared_fields_code:
+            out += self.mark_lines_with_ln(shared_fields_code, lineno(int(cases[0][0]), original))
         if shared_iterators is not None:
             out += self.mark_lines_with_ln(shared_iterators.setup_code(), lineno(int(cases[0][0]), original))
             if default_code:

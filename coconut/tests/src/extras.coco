@@ -7037,6 +7037,10 @@ class C(B):
     tre_no_args_out = parse("def f():\n    return f(1)\n", "block")
     assert "_coconut_mock_0(1)" in tre_no_args_out and "= _coconut_mock_0" not in tre_no_args_out and "def _coconut_mock_0():" in tre_no_args_out, tre_no_args_out
     assert "_coconut_mock" not in parse("def f():\n    return f()\n", "block")
+    # (a pattern-matching function binds them itself)
+    tre_match_def = "case def f:\n    case(0, _) = 0\n    case(a, b) = f("
+    assert "(_coconut_match_args, _coconut_match_kwargs,) = (a - 1, b,), {}" in parse(tre_match_def + "a - 1, b)", "block")
+    assert "(_coconut_match_args, _coconut_match_kwargs,) = _coconut_mock_0(a - 1, b=b)" in parse(tre_match_def + "a - 1, b=b)", "block")
     # (type checkers only see the ordinary call, since Pyright can take forever to work out the types of variables in a loop)
     for tre_args in ("a", "a, b, c, d", "a, b=1"):
         tre_loop_out = parse("def f(" + tre_args + "):\n    return f(" + tre_args.replace("=1", "=b") + ")\n", "block")
@@ -8619,6 +8623,34 @@ match a.b:
         + "if TYPE_CHECKING: _coconut_union_type_C: 'C[_coconut.typing.Any]'\n"
         + "class _coconut_union_C("
     )
+    # (a generic union that the types of its variants' fields can refer to needs more for Pyright to get it right, as
+    #  test_recursive_unions_type_check in main_test.py checks; see Compiler.recursive_union_types)
+    recursive_union = "union Tree[A]:\n    data Leaf(x: A)\n    data Node(l: Tree[A], r: Tree[A])\n    data Forest(ts: list[Tree[A]], n: int)\n"
+    recursive_union_out = parse(recursive_union, "lenient")
+    for expected in (
+        "if TYPE_CHECKING:\n    class _coconut_type_first_Tree(_coconut.type_first['Tree']): pass  # pyright: ignore[reportMissingTypeArgument]\nclass _coconut_union_Tree(",
+        "    class _coconut_data_tuple_Node(_coconut.typing.Tuple[_coconut.typing.Union['Tree[_coconut_typevar_A_0]', '_coconut_never_type_Tree'], 'Tree[_coconut_typevar_A_0]'], _coconut.data_fields, _coconut.typing.Generic[_coconut_typevar_A_0]):\n        pass\n"
+        + "    class _coconut_data_fields_Node(_coconut_type_first_Tree, _coconut_data_tuple_Node[_coconut_typevar_A_0], _coconut.typing.Generic[_coconut_typevar_A_0]):\n",
+        "    class _coconut_data_tuple_Forest(_coconut.typing.Tuple['list[Tree[_coconut_typevar_A_0]]', 'int'], ",
+        "    _coconut_never_type_Tree: _coconut.typing.TypeAlias = _coconut.Annotated[_coconut.typing.NoReturn, _coconut.type_first['_coconut.typing.Tuple[_coconut_data_tuple_Leaf[_coconut.typing.Any], _coconut_data_tuple_Node[_coconut.typing.Any], _coconut_data_tuple_Forest[_coconut.typing.Any]]']]  # pyright: ignore[reportMissingTypeArgument]\n"
+        + "    Tree: _coconut.typing.TypeAlias = _coconut.typing.Union[_coconut_never_type_Tree, Leaf[",
+    ):
+        assert expected in recursive_union_out, (expected, recursive_union_out)
+    # (none of which is there at runtime, or if nothing refers to the union, or in a function, where type aliases can't be)
+    runtime_lines = (code) => [line for line in code.split("\n") if "_coconut_type_first_" in line or "_coconut_never_type_" in line or "_coconut_data_tuple_" in line]
+    assert all(line.startswith("    ") for line in runtime_lines(recursive_union_out))
+    assert runtime_lines(parse(recursive_union.replace("Tree[A]", "Other[A]").replace("union Other[A]", "union Tree[A]"), "lenient")) == []
+    assert runtime_lines(parse(recursive_union.replace("[A]", "").replace("(x: A)", "(x: int)"), "lenient")) == []
+    assert runtime_lines(parse("def f():\n" + "".join("    " + line + "\n" for line in recursive_union.splitlines()) + "    return Tree\n", "lenient")) == []
+    # (and MyPy doesn't see any of it, which there's only a way to do with type statements)
+    setup(line_numbers=False, target="3.8", use_mypy_types=True)
+    assert runtime_lines(parse(recursive_union, "lenient")) == []
+    setup(line_numbers=False, target="3.12", use_mypy_types=True)
+    assert (
+        "    if _coconut.MYPY:\n        type Tree[A] = Leaf[A] | Node[A] | Forest[A]  # pyright: ignore[reportRedeclaration]\n        _coconut.only_for_mypy()\n"
+        + "    else:\n        type _coconut_never_type_Tree = "
+    ) in parse(recursive_union, "lenient")
+    setup(line_numbers=False, target="3.8")
     # (but not if their bounds, constraints, or defaults use names that the class body defines, which only it can see)
     in_class_bound = parse("class A:\n    class Inner: pass\n    def m[T <: Inner](self, x: T) -> T = x\n    class B[U: (Inner, int)]: pass\n", "lenient")
     assert "    class Inner():\n        pass\n    __coconut_typevar_T_0__ = _coconut.typing.TypeVar(\"__coconut_typevar_T_0__\", bound='Inner', infer_variance=True)\n" in in_class_bound, in_class_bound
@@ -8843,6 +8875,24 @@ class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
     #  also see the matched object narrowed to the data type, whose isinstance check comes first)
     starred_match_src = "data D(a: int, *rest: str)\nmatch D(a, b, *c) in x:\n    pass\n"
     assert "if _coconut.isinstance(_coconut_match_to_0, D):\n    _coconut_match_temp_0 = _coconut_match_fields(_coconut_match_to_0, D, 'D', 2, star=True)\n    if _coconut_match_temp_0 is not None:\n        _coconut_match_set_name_a = _coconut_match_temp_0[0]\n" in parse(starred_match_src, "lenient")
+    # once a case has gotten the fields of what's being matched, later ones only do it again if it isn't just what's being matched itself
+    #  (unless they need something else from it, or its class could be different once they're checked)
+    def num_shared(cases: str) -> int:
+        """Get how many of the given cases can use the fields that the ones before them got."""
+        with collect_warnings():
+            compiled = parse("from types_mod import D\ndef f(obj, n):\n    match obj:\n" + "".join("        case " + case + ":\n            pass\n" for case in cases.split("; ")), "lenient")
+        num_calls = compiled.count(" = _coconut_match_fields(obj") + compiled.count(" = _coconut_match_fields(_coconut_case_match_to_0")
+        assert num_calls == len(cases.split("; ")), compiled
+        return compiled.count(" if TYPE_CHECKING or _coconut_match_temp_0 is not _coconut_case_match_to_0 else _coconut_case_match_to_0")
+    for fields_cases, expected_shared in (
+        ("D(a, 1); D(1, b); D(a, b)", 2),
+        ("D(a, 1); D(1, *_); D(**_); class D(a)", 2),
+        ("D(a, 1) if n; D(1, b) if a; D(a, b)", 2),
+        ("D(1, *_); D(a, b); D(a); D(b=b)", 0),
+        ("D(D, 1) if n; D(a, b)", 0),
+        ("D(a, 1) if (D := n); D(a, b)", 0),
+    ):
+        assert num_shared(fields_cases) == expected_shared, fields_cases
     # on targets that may be Python 2, the types are in type comments
     setup(line_numbers=False, target="")
     assert """        __match_args__ = ('cls',)
@@ -9322,7 +9372,9 @@ def f(v):
     setup(line_numbers=True, target="3.12")
     union_line_numbers_out = parse("union T[X]:\n    data L(v: X)\n    data N(l: T[X])\n\nz = 1\n", "lenient")
     for expected in (
-        "    class _coconut_data_fields_L[X](_coconut.typing.Tuple['X'], _coconut.data_fields):  #2 (line in Coconut source)",
+        "    class _coconut_type_first_T(_coconut.type_first['T']): pass  # pyright: ignore[reportMissingTypeArgument]  #1 (line in Coconut source)",
+        "    class _coconut_data_tuple_L[X](_coconut.typing.Tuple['X'], _coconut.data_fields):  #2 (line in Coconut source)",
+        "    class _coconut_data_fields_L[X](_coconut_type_first_T, _coconut_data_tuple_L[X]):  #2 (line in Coconut source)",
         "        def __new__(cls, v: 'X'):  #2 (line in Coconut source)",
         "        def v(self) -> 'X':  #2 (line in Coconut source)",
         "    class _coconut_data_fields_L[X](_coconut.NamedTuple):  #2 (line in Coconut source)",
@@ -9331,6 +9383,7 @@ def f(v):
         "        def l(self) -> 'T[X]':  #3 (line in Coconut source)",
         "        l: T[X]  #3 (line in Coconut source)",
         "class N[X](_coconut_union_T[X], _coconut_data_fields_N[X], _coconut.union_variant):  #3 (line in Coconut source)",
+        "    type T[X] = _coconut_never_type_T | L[X] | N[X]  #1 (line in Coconut source)",
         "z = 1  #5 (line in Coconut source)",
     ):
         assert expected in union_line_numbers_out, (expected, union_line_numbers_out)
@@ -13094,10 +13147,10 @@ def test_xarray() -> bool:
             assert False
     # and so should fmap
     da2_plus_1 = da2 |> fmap$(. + 1)
-    assert da2_plus_1.identical((da2 + 1).assign_attrs(da2.attrs))  # type: ignore
+    assert da2_plus_1.identical((da2 + 1).assign_attrs(da2.attrs))
     assert da |> fmap$(. + 1) |> .identical(da + 1)
     assert da[0, 0] |> fmap$(. + 1) |> .identical(da[0, 0] + 1)
-    assert da2 |> fmap$(x => pd.Series({"p": x, "q": -x})) |> .["q"].values.tolist() == [[-10, -11], [-12, -13]]  # type: ignore
+    assert da2 |> fmap$(x => pd.Series({"p": x, "q": -x})) |> .["q"].values.tolist() == [[-10, -11], [-12, -13]]
     assert all_equal(da) is False
     assert all_equal(ds) is False
     assert multi_enumerate(da) |> list == [((0, 0), 10), ((0, 1), 11), ((1, 0), 12), ((1, 1), 13)]
@@ -13111,12 +13164,12 @@ def test_xarray() -> bool:
     assert ds |> (.[{"x": 0}] = 5) |> .["b"].values.tolist() == [[5, 5], [22, 23]]
     assert ds |> (.["c"] = da) |> list == ["a", "b", "c"]
     #  (and neither do ones of the items of its .loc, or of items that an earlier update put there)
-    assert da2 |> (.loc["a"] = 5) |> .values |> .tolist() == [[10, 11], [5, 5]]  # type: ignore
-    assert da2 |> (.loc[{"x": "b"}][1] += 5) |> .identical((da2 |> (.[0, 1] = 16)))  # type: ignore
-    assert ds |> (.loc[{"x": [0]}] = 5) |> .["b"].values.tolist() == [[5, 5], [22, 23]]  # type: ignore
+    assert da2 |> (.loc["a"] = 5) |> .values |> .tolist() == [[10, 11], [5, 5]]
+    assert da2 |> (.loc[{"x": "b"}][1] += 5) |> .identical((da2 |> (.[0, 1] = 16)))
+    assert ds |> (.loc[{"x": [0]}] = 5) |> .["b"].values.tolist() == [[5, 5], [22, 23]]
     assert ds |> (.["a"].loc[{"x": [0]}] = 5) |> .["a"].values.tolist() == [[5, 5], [12, 13]]
-    assert ds |> (.["c"] = da) |> (.[{"x": 0}] = 5) |> (.loc[{"x": [1]}] = 6) |> .["c"].values.tolist() == [[5, 5], [6, 6]]  # type: ignore
-    assert da |> (.values = arr) |> (.[0] = 5) |> .values |> .tolist() == [[5, 5], [3, 4]]  # type: ignore
+    assert ds |> (.["c"] = da) |> (.[{"x": 0}] = 5) |> (.loc[{"x": [1]}] = 6) |> .["c"].values.tolist() == [[5, 5], [6, 6]]
+    assert da |> (.values = arr) |> (.[0] = 5) |> .values |> .tolist() == [[5, 5], [3, 4]]
     assert arr.tolist() == [[1, 2], [3, 4]]
     assert da2.values.tolist() == [[10, 11], [12, 13]]
     assert da.values.tolist() == [[10, 11], [12, 13]] == ds["a"].values.tolist()
@@ -15415,11 +15468,31 @@ changed = 5
             "[0] is 1, but cases 1 and 3 need 0 or 2",
             "[1] is empty, but case 2 (line 3) needs 1 item",
         ]),
+        # (several cases that start with the same check only do it once)
+        ("data P(x, y)\ncase def f:\n    case(P(0, _)) = 0\n    case(P(1, _)) = 1\n    case(P(_, 2)) = 2", "f(3)", ["the argument is an int, but the cases need a P"]),
+        ("data P(x, y)\ncase def f:\n    case(P(0, _)) = 0\n    case(P(1, _)) = 1", "f(P(2, 3))", ["x is 2, but the cases need 0 or 1"]),
+        ("case def f:\n    case([0]) = 0\n    case([1]) = 1\n    case([_, 2]) = 2", "f([])", ["the argument is empty, but the cases need 1 item or 2 items"]),
+        ("case def f:\n    case([0]) = 0\n    case([1]) = 1", "f('ab')", ["the argument has 2 characters, but the cases need 1"]),
+        ("case def f:\n    case([0]) = 0\n    case([1]) = 1", "f(2)", ["the argument is an int, but the cases need a sequence"]),
+        ("case def f:\n    case([0], _) = 0\n    case([1], _) = 1", "f([1])", ["the call has 1 positional argument, but the cases need 2"]),
+        ("class C:\n    x = 1\ncase def f:\n    case(C(x=0), 1 as y) = 0\n    case(C(x=1), 2 as y) = 1", "f(C(), 1)", [
+            "in argument 1, x is 1, but case 1 (line 4) needs 0",
+            "y is 1, but case 2 (line 5) needs 2",
+        ]),
+        ("data P(x, y)\ncase def f:\n    case(P(x, _) if not x) = 0\n    case(P(x, _) if x < 0) = 1\n    case(P(_, 0) as p) = 1", "f(P(1, 2))", [
+            "case 1 (line 3) matches, but its 'if' guard failed with x = 1",
+            "case 2 (line 4) matches, but its 'if' guard failed with x = 1",
+            "p.y is 2, but case 3 (line 5) needs 0",
+        ]),
+        # (including for what might be a type alias or a data type from another file)
+        ("data P(x, y)\nPs: type = P\ncase def f:\n    case(Ps(0, _)) = 0\n    case(Ps(1, _)) = 1", "f(3)", ["the argument is an int, but the cases need a Ps"]),
+        ("data P(x, y)\nPs: type = P\ncase def f:\n    case(Ps(0, _)) = 0\n    case(Ps(1, _)) = 1", "f(P(2, 3))", ["x is 2, but the cases need 0 or 1"]),
         # (names that could be something else now aren't used)
         ("changed = 5\ndef f([1, ==changed]) = 0\nchanged = 6", "f([2, 5])", ["[0] is 2, but the pattern needs 1"]),
         ("changed = 5\ndef f([1, ==changed]) = 0\nchanged = 6", "f([1, 5])", []),
         # (nor is anything said if what was matched has changed such that it would match now)
         ("def f(xs):\n    try:\n        [1, 2] = xs\n    finally:\n        xs[1] = 2", "f([1, 3])", []),
+        ("def f(xs):\n    try:\n        [1, *_, 2] = xs\n    finally:\n        xs[1] = 2", "f([1, 3])", []),
     ]
     try:
         for is_cell in (False, True):
@@ -16852,6 +16925,10 @@ def test_typecheck_messages() -> bool:
             'Base classes of B are mutually incompatible\n  Base class "A" derives from "data_fields_of[Tuple[int]]" which is incompatible with type "data_fields_of[Tuple[str]]"',
             'Base classes of B are mutually incompatible\n  Base class "A" derives from "Tuple[int]" which is incompatible with type "Tuple[str]"',
         ),
+        # (and the Never that the type of a field that's just a generic union is in a Union with)
+        ('Type "Tree | _coconut_never_type_Tree" is not assignable to return type "int"', 'Type "Tree" is not assignable to return type "int"'),
+        ('Type "Tree[A@Tree] | NoReturn | None" is not assignable to return type "Outer._coconut_never_type_Tree | Leaf[int]"', 'Type "Tree[A@Tree] | None" is not assignable to return type "Leaf[int]"'),
+        ('Type "NoReturn" is not assignable to type "int"', 'Type "NoReturn" is not assignable to type "int"'),
         (
             'Method "__lt__" overrides class "tuple" in an incompatible manner\n  Parameter 2 type mismatch: base parameter is type "tuple[int, ...]", override parameter is type "Version"',
             'Method "__lt__" overrides class "tuple" in an incompatible manner' + tuple_method + '\n  Parameter 2 type mismatch: base parameter is type "tuple[int, ...]", override parameter is type "Version"',
