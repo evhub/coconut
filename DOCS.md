@@ -794,7 +794,7 @@ This applies even to in-place pipes such as `|>=`, and to partials, operator sec
 
 Pipelines that end by using up a `map` or `filter`, as in
 ```coconut
-xs |> filter$(x => x > 0) |> map$(x => x * 2) |> list
+xs |> filter$(x => x > 0) |> map$(. * 2) |> list
 ```
 are compiled to comprehensions, here `[x * 2 for x in xs if x > 0]`, which don't have to call a function for each item. That's done for `list`, `tuple`, `set`, `frozenset`, `dict`, `sorted`, `sum`, `min`, `max`, `any`, `all`, and the `.join` of a string literal, whether they're piped into or called, when the functions are lambdas with one parameter, implicit lambdas, [implicit partials](#implicit-partial-application), or operator sections with just a name or literal in them, and there's nothing in them that would do something else in a comprehension, such as an assignment expression, `next`, or a lambda that uses the parameter. The one difference that this can make is that a `StopIteration` from a function that one of the lambdas calls is raised, as it is in any other comprehension, rather than just ending the `map` or `filter`. A generator expression that's given to `list`, `set`, or the `.join` of a string literal, as in `list(f(x) for x in xs)`, is compiled to a comprehension as well, since that's faster for those (but not enough for the others to be worth it).
 
@@ -4164,7 +4164,7 @@ class ClassA(Generic[_T_co]):
 With the new syntax, it looks like this.
 
 ```coconut
-class ClassA[T: str]:
+class ClassA[T <: str]:
     def method1(self) -> T:
         ...
 ```
@@ -6908,7 +6908,7 @@ Other than replacing deprecated and discouraged syntax and writing nested calls 
           match result:
               case {
                   "status": "done",
-                  "value": {"items": [first_item, *other_items], "count": int(count)},
+                  "value": {"items": [first_item, *other_items], "count": int(num_items)},
                   **other_fields,
               }:
                   return first_item

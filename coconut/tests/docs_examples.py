@@ -185,7 +185,7 @@ contexts = {
     # Pipes
     "obj |> .attribute |> .method(args) |> func$(args) |> .[index]": (pipe_before, ""),
     "func(args, obj.attribute.method(args))[index]": (pipe_before, ""),
-    "xs |> filter$(x => x > 0) |> map$(x => x * 2) |> list": ("xs = [-1, 1, 2]", ""),
+    "xs |> filter$(x => x > 0) |> map$(. * 2) |> list": ("xs = [-1, 1, 2]", ""),
     "async def do_stuff(some_data) = (": (
         "import asyncio\nasync def async_func(x) = x + 1\ndef post_proc(x) = x * 2",
         "print(asyncio.run(do_stuff(1)))",
@@ -560,6 +560,8 @@ expected_warnings = {
     # what the text around them says that Coconut warns about
     'case [first, *rest]:  # also matches "abc" and {"a": 1} until Coconut v4': "the case on line 2 takes strings that this one matches",
     "print_type()  # appears to work": "Possible misuse of addpattern with non-pattern-matching function",
+    # an exponent in an implicit coefficient, which is what it's there to show, and which there's no other way to write
+    "quad = 5 x**2 + 3 x + 1": "found syntax with new behavior in Coconut v3",
     # deprecated syntax, next to what replaces it
     'cases {"a": 1, "b": 2}:': "deprecated cases keyword",
     'case 0: "zero"': "is deprecated and will be removed in Coconut v4",
@@ -567,14 +569,6 @@ expected_warnings = {
     # they show different ways to import things that aren't used
     "from math import final pi": "found unused import",
     "lazy import module_name": "found unused import|assignment shadows imported",
-}
-
-# examples that give warnings (or errors with --strict) although they aren't about that (don't add any)
-unidiomatic = {
-    "xs |> filter$(x => x > 0) |> map$(x => x * 2) |> list": "needless lambda",
-    "quad = 5 x**2 + 3 x + 1": "found syntax with new behavior in Coconut v3",
-    '"value": {"items": [first_item, *other_items], "count": int(count)},': "assignment shadows builtin 'count'",
-    "class ClassA[T: str]:": "found use of ':' as a type parameter bound declaration operator",
 }
 
 # lines whose comments say that they don't work without saying what error they raise, and that error
@@ -615,7 +609,7 @@ known_differences = {
 
 # all of the above
 exceptions_names = (
-    "not_compiled", "not_run", "needs_python", "contexts", "separate_lines", "expected_warnings", "unidiomatic",
+    "not_compiled", "not_run", "needs_python", "contexts", "separate_lines", "expected_warnings",
     "line_errors", "commented_out_errors", "prose_comments", "known_differences",
 )
 
@@ -858,11 +852,10 @@ class Checker(object):
     def warn(self, example, problem):
         """Add a failure for a warning, unless it's supposed to be there."""
         message = "{}: {}".format(type(problem).__name__, problem)
-        for exceptions in (expected_warnings, unidiomatic):
-            expected = example.get(exceptions)
-            if expected and re.search(expected, message):
-                example.warned = True
-                return
+        expected = example.get(expected_warnings)
+        if expected and re.search(expected, message):
+            example.warned = True
+            return
         self.fail(example, message, getattr(problem, "line", None) or 1)
 
     def execute(self, code, module, filename, exact=False):
@@ -992,9 +985,8 @@ class Checker(object):
                 if isinstance(warning.message, CoconutWarning):
                     self.warn(example, warning.message)
         if compiles and not example.warned:
-            for exceptions in (expected_warnings, unidiomatic):
-                if example.get(exceptions):
-                    self.fail(example, "doesn't warn about " + example.get(exceptions))
+            if example.get(expected_warnings):
+                self.fail(example, "doesn't warn about " + example.get(expected_warnings))
         if not run:
             return None
         self.counts["run"] += 1
