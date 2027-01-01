@@ -2625,7 +2625,7 @@ data Arr(shape, arr):
 def outer_func_normal():
     funcs = []
     for x in range(5):
-        def inner_func() = x
+        def inner_func() = x  # NOQA
         funcs.append(inner_func)
     return funcs
 

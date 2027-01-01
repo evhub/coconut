@@ -281,6 +281,15 @@ def py36_test() -> bool:
         return funcs
     async def await_all(xs) = [await x for x in xs]
     async def aplus1(x) = x + 1
+    async def async_state():
+        """nonlocal in a copyclosure async generator keeps its state between calls."""
+        n = 0
+        async copyclosure def count_agen(k):
+            nonlocal n
+            for _ in range(k):
+                n += 1
+                yield n
+        return [x async for x in count_agen(2)] + [x async for x in count_agen(2)] + [n]
     async def closing_fmap():
         """Closing what fmap gives for an async generator closes the async generator."""
         closed = []
@@ -335,6 +344,7 @@ def py36_test() -> bool:
             |> map$(.*10)
             |> list
         ) == range(5) |> list
+        assert await async_state() == [1, 2, 3, 4, 0]
         assert (
             {"a": 0, "b": 1}
             |> .items()

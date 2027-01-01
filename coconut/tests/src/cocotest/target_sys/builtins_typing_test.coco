@@ -2720,6 +2720,20 @@ def syntax_typing_test() -> bool:
         assert_type(ms + m{1}, multiset[int])
         assert_type(ms.count(1), int)
         assert_type(ms.total(), int)
+        assert_type(ms & {1, 3}, multiset[int])
+        assert_type(ms | {"a"}, multiset[Union[int, str]])
+        assert_type(ms - {"a"}, multiset[int])
+        assert_type(ms ^ fs{"a"}, multiset[Union[int, str]])
+        assert_type(ms & {1: "a"}.keys(), multiset[int])
+        assert_type({"a"} & ms, multiset[str])
+        assert_type({"a"} | ms, multiset[Union[int, str]])
+        assert_type({"a"} - ms, multiset[str])
+        assert_type({"a"} ^ ms, multiset[Union[int, str]])
+        assert_type(ms <= {1} or {1} <= ms, bool)
+        assert_type(m{"a"}.pop(), str)
+        assert_type(m{"a"}.pop("a"), int)
+        assert_type(m{"a"}.pop("b", None), Union[int, None])
+        assert_type(ms.isdisjoint(["a"]), bool)
     assert rows$[0] == [1, 2] and rows$[1:]$[0]$[0] == 3
     assert xs$[1] == 2
     assert xs$[1:] |> list == [2, 3]
@@ -2736,6 +2750,11 @@ def syntax_typing_test() -> bool:
     ms.add(3)
     ms.remove(4, allow_missing=True)
     assert (ms ^ m{1}) == m{1, 2, 3}
+    ms &= {1, 3}
+    ms |= {2}
+    ms ^= fs{4}
+    ms -= {1: "a"}.keys()
+    assert ms == m{2, 3, 4} and ms.pop() in {2, 3, 4} and len(ms) == 2
 
     # operator functions
     if TYPE_CHECKING:

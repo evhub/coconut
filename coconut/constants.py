@@ -1087,6 +1087,42 @@ gen_expr_consuming_builtins = (
     "tuple",
 )
 
+# the built-ins that return an iterator that keeps the functions and iterators that it's given without calling or iterating over
+#  any of them until it's iterated over itself, and those of them that never end
+infinite_iter_builtins = (
+    "cycle",
+    "iterate",
+    "unfold",
+)
+lazy_iter_builtins = infinite_iter_builtins + (
+    "cartesian_product",
+    "dropwhile",
+    "enumerate",
+    "filter",
+    "flatten",
+    "groupsof",
+    "map",
+    "multi_enumerate",
+    "reiterable",
+    "reversed",
+    "scan",
+    "starmap",
+    "takewhile",
+    "thread_map",
+    "windowsof",
+    "zip",
+    "zip_longest",
+)
+
+# the built-ins that return a function that keeps the functions that it's given without calling any of them until it's called itself
+func_making_builtins = (
+    "and_then",
+    "const",
+    "flip",
+    "lift",
+    "lift_apart",
+)
+
 # tail calls to these built-ins aren't tail call optimized, since they never return a tail call themselves, so it would
 #  only slow them down (calls of what they return, as in 'return getattr(self, name)(node)', still are, and so are calls
 #  of anything that might not be the built-in, such as the user's own 'any'; see Compiler.known_import_targets)

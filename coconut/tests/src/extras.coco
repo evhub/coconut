@@ -3764,6 +3764,366 @@ def test_misspelled_names() -> bool:
     return True
 
 
+def test_misspelled_constants() -> bool:
+    """Test the warning for a misspelled None, True, or False in a pattern, where it's a name that matches anything."""
+    def pattern_warnings(code) =
+        """Get [(message, the code it points to, suggestion, whether that's a guess), ...] for each warning about a name in a pattern in code."""
+        with collect_warnings() as collected:
+            parse(code + "\n", "file")
+        [
+            (warning.bare_message, code.split("\n")[line][col:end_col], warning.suggestion, warning.is_guess)
+            for warning in collected
+            for line, col, _, end_col in (warning.location,)
+            if "matches anything" in warning.bare_message or "have to start with '_'" in warning.bare_message or "has to start with '_'" in warning.bare_message
+        ]
+    in_match = "def f(x):\n    match x:\n        case {}:\n            return 1\n    return 2".format
+    setup(target="sys")
+    for code, name, meant in (
+        (in_match("Noen"), "Noen", "None"),
+        (in_match("[Ture, _]"), "Ture", "True"),
+        (in_match("[Flase] | [1]"), "Flase", "False"),
+        (in_match("{'a': none}"), "none", "None"),
+        (in_match("(true, 1)"), "true", "True"),
+        (in_match("[null]"), "null", "None"),
+        (in_match("[NONE]"), "NONE", "None"),
+        (in_match("[Nonee]"), "Nonee", "None"),
+        (in_match("[Fase]"), "Fase", "False"),
+        (in_match("int(Trur)"), "Trur", "True"),
+        ("data Some(x)\ndef f(Some(ture)) = 1", "ture", "True"),
+        ("case def f:\n    case(0) = 1\n    case(Noen) = 2", "Noen", "None"),
+        ("def f(x) =\n    match x:\n        case 1 = 2\n        case Noen = 3", "Noen", "None"),
+        ("match [1, Noen] in [1, 2]:\n    print(1)", "Noen", "None"),
+        ("f = def ((x, Noen)) => x", "Noen", "None"),
+    ):
+        assert pattern_warnings(code) == [(
+            f"the name '{name}' in a pattern matches anything and gets assigned to it, and nothing uses it (did you mean '{meant}'?) (add '# NOQA' to suppress)",
+            name,
+            (name, meant),
+            True,
+        )], (code, pattern_warnings(code))
+    # (each time that it's there)
+    assert len(pattern_warnings(in_match("[Ture, 1] | [1, Ture]"))) == 2
+    # what already gets a warning for matching anything says so there
+    [(message, found, suggestion, is_guess)] = pattern_warnings("def f(x):\n    match x:\n        case Noen:\n            return 1\n        case _:\n            return 2")
+    assert "irrefutable pattern makes the remaining cases unreachable" in message and "(did you mean 'None'?)" in message, message
+    assert (found, suggestion, is_guess) == ("Noen", ("Noen", "None"), True)
+    for code, hint in (
+        ("def f(x) = x matches Noen", "'matches Noen' is always True, since a bare name in a pattern matches anything"),
+        ("def f(x) = x matches Noen", "(or did you mean 'matches None'?)"),
+        ("match not Ture in 1: pass", "(or did you mean 'not True'?)"),
+        ("def f(x) = x matches [Noen, 1]", "(did you mean '[None, 1]'?)"),
+        ("def f(x) = x matches [none, a]", "(did you mean '[None, _]'?)"),
+    ):
+        [(message, _, _, _)] = pattern_warnings(code)
+        assert hint in message, (code, message)
+    # there's nothing wrong with names that get used, or that could be used somewhere else, or that could easily be something else
+    for code in (
+        "def f([x, none]) = none",
+        in_match("[Noen] if Noen"),
+        "def f([x, Ture]) = f'{Ture}'",
+        "def f([x, none]) = 1\nnone = 1",
+        "from m import none\ndef f([x, none]) = 1",
+        "class A:\n    match [none] = [1]\nprint(A.none)",
+        "match def f(x, 1, true) = 1\nf(x=1, true=1)",
+        "match [none, 1] = [1, 1]\n__all__ = ['none']",
+        "def f():\n    global none\n    match [none, 1] = [1, 1]",
+        in_match("[*none]"),
+        in_match("[1 as none]"),
+        in_match("[Noen]").replace("[Noen]:", "[Noen]:  # NOQA"),
+        "def f(xs):\n    x, none = xs\n    for y, null in xs: print(x, y)",
+        "none = None\ntrue = 1",
+        # (or in ways that can't be seen, including by other files)
+        *(f"def f([none, 1]) = {any_use}" for any_use in ("locals()", "vars()", "dir()", "eval('none')", "exec('none')", "'{none}'.format(**locals())", "f'{locals()}'", "(=> locals())()", "sys._getframe()")),
+        "def f([Noen, 1]) = locals()",
+        "def f([Noen, 1]) = \\(Noen)",
+        "match [none, 1] = [1, 1]",
+        "class A:\n    match [null, 1] = [1, 1]",
+        "match def f(true, 1) = 1",
+        "def f(int(x), null, 1) = 1",
+        *(in_match(f"[{name}, 1]") for name in ("Tue", "Nine", "one", "Non", "Nonce", "node", "tree", "Trie", "Trues", "Falls", "neon", "None_", "_none", "nones", "Tru", "x")),
+    ):
+        assert pattern_warnings(code) == [], (code, pattern_warnings(code))
+    # what's wrong with a pattern for some other reason still is if the name gets used, but isn't said to be a misspelling
+    for code, message in (
+        ("def f(x):\n    match x:\n        case Noen:\n            return {}\n        case _:\n            return 2", "irrefutable pattern makes the remaining cases unreachable (Python makes this a syntax error) (add '# NOQA' to suppress)"),
+        ("def f(x) =\n    match x:\n        case none = {}\n        case _ = 2", "irrefutable pattern makes the remaining cases unreachable (Python makes this a syntax error) (add '# NOQA' to suppress)"),
+        ("def f(x):\n    y = x matches [Noen, 1]\n    return {}", "'Noen' has to start with '_', since names bound in a 'matches' pattern can't be used outside of it (use '[_, 1]') (add '# NOQA' to suppress)"),
+        ("def f(x):\n    y = x matches Noen\n    return {}", "'matches Noen' is always True, since a bare name in a pattern matches anything (and assigns to it); to check for equality with Noen, use 'matches ==Noen', or to check that the value is an instance of Noen, use 'matches Noen()' (add '# NOQA' to suppress)"),
+        ("def f(x):\n    y = x matches not Noen\n    return {}", "'matches not Noen' is always False, since a bare name in a pattern matches anything (and assigns to it); to check for equality with Noen, use 'matches not ==Noen', or to check that the value is an instance of Noen, use 'matches not Noen()' (add '# NOQA' to suppress)"),
+    ):
+        for use in ("none" if "none" in code else "Noen", "f'{none}{Noen}'", "locals()", "g(none=1, Noen=2)"):
+            with collect_warnings() as collected:
+                parse(code.format(use) + "\n", "file")
+            assert not any("did you mean 'None'" in warning.bare_message or warning.is_guess and warning.suggestion[1] == "None" for warning in collected if "undefined" not in warning.bare_message), (code, use, collected)
+            # (or what uses it gets the warning instead)
+            assert message in [warning.bare_message for warning in collected] or any("stay inside of it" in warning.bare_message for warning in collected), (code, use, collected)
+    # (which is an error with --strict)
+    setup(target="sys", strict=True)
+    assert_raises(=> parse(in_match("[Noen]") + "\n", "file"), CoconutStyleError, err_has="(did you mean 'None'?)")
+    assert parse(in_match("[Tue]") + "\n", "file")
+    setup(line_numbers=False)
+    return True
+
+
+def test_kept_functions() -> bool:
+    """Tests the warnings for functions that a loop keeps that use a variable that it reassigns."""
+    def kept_warnings(code) =
+        with collect_warnings() as collected:
+            parse("fs = []\nd = {}\nxs = ys = range(3)\ndef g(x) = x\n" + code + "\n", "file")
+        [(warning.bare_message, warning.suggestion) for warning in collected if "that this loop keeps" in warning.bare_message]
+    kept_message = (
+        "every {} that this loop keeps will use the latest value of 'i' when it's called, not the one that it was made with (use '{}', which captures"
+        + " its value{}) (add '# NOQA' to suppress)"
+    ).format
+    setup(target="sys")
+    for code, args, suggestion in (
+        ("for i in xs: fs.append(def (x) => x * i)", ("function", "copyclosure def (...) => ...", ""), None),
+        ("for i in xs: fs.append(map((x => x * i), ys))", ("function", "copyclosure def (...) => ...", ", or '|> list', which calls it right away"), None),
+        ("for i in xs:\n    def h(x) = x * i\n    fs.append(h)", ("'h'", "copyclosure def h", ""), ("def", "copyclosure def")),
+    ):
+        assert kept_warnings(code) == [(kept_message(*args), suggestion)], (code, kept_warnings(code))
+    assert "the latest values of 'a' and 'b' when it's called, not the ones" in kept_warnings("for (a, b) in zip(xs, xs):\n    fs.append(=> (a, b))")[0][0]
+    # (as it says, and as copyclosure fixes)
+    kept_vars: dict = {}
+    exec(parse("""
+def kept(xs):
+    fs = []
+    for i in xs:
+        def h(x) = x * i  # NOQA
+        fs.append(h)
+        fs.append(copyclosure def (x) => x * i)
+    return [f(1) for f in fs]
+""", "exec"), kept_vars)
+    assert kept_vars["kept"]([1, 2]) == [2, 1, 2, 2]
+    for target in ("sys", "2.7", "3.8"):
+        setup(target=target)
+        for code in (
+            "for i in xs: fs.append(def (x) => x * i)",
+            "for i in xs: fs.append(x => x * i)",
+            "for i in xs: fs.append(lambda: i)",
+            "for i in xs: d[i] = => i",
+            "n = 0\nfor i in xs:\n    d[n] = => i\n    n += 1",
+            "for i in xs: fs += [=> i]",
+            "for i in xs: fs.append(map((x => x * i), ys))",
+            "for i in xs: fs.append(ys |> map$(x => x * i))",
+            "for i in xs: fs.append((x => x * i) ..> str)",
+            "for i in xs: fs.append(g$(x => x * i))",
+            "for i in xs: (=> i) |> fs.append",
+            "for i in xs: fs.insert(0, => i)",
+            'for i in xs: d.setdefault("a", => i)',
+            'for i in xs: d["a"].append(=> f"{i}")',
+            "for i in xs: g.fs.append(=> g.h(i))",
+            "for i in xs: g.fs[i] = => i",
+            'for i in xs: fs.append((i, {"a": => i}))',
+            "for i in xs:\n    def h() = i\n    fs.append(h)",
+            "for i in xs:\n    def h():\n        def k() = i\n        return k\n    d[i] = h",
+            "for i in xs:\n    match def h(int() as x) = x + i\n    fs.append(h)",
+            "for i in xs:\n    async def h() = i\n    fs.append(h)",
+            "for i in xs:\n    h = x => x * i\n    fs.append(h)",
+            "for i in xs:\n    j = i + 1\n    fs.append(=> j)",
+            "for i in xs:\n    [j, k] = g(i)\n    fs.append(=> (j, k))",
+            'for i in xs:\n    name = f"a{i}"\n    fs.append(=> name)',
+            "for i in xs:\n    if i:\n        j = i\n    else:\n        j = -i\n    fs.append(=> j)",
+            "for i in xs:\n    try:\n        j = 1/i\n    except ZeroDivisionError:\n        continue\n    fs.append(=> j)",
+            "for i in xs:\n    with open(i) as f:\n        fs.append(=> f)",
+            "for i in xs:\n    if g(i):\n        fs.append(=> i)",
+            "for i in xs:\n    for j in ys:\n        fs.append(=> i)",
+            "for i in xs:\n    for j in ys:\n        fs.append(=> j)",
+            "for (a, b) in zip(xs, xs):\n    fs.append(=> (a, b))",
+            "for [a, 1] in xs:\n    fs.append(=> a)",
+            'match for {"a": a} in xs:\n    fs.append(=> a)',
+            "while (x := next(xs)):\n    fs.append(=> x)",
+            "while True:\n    x = xs.pop()\n    fs.append(=> x)",
+            "while True:\n    x = next(xs)\n    if x: break\n    fs.append(=> x)",
+            "for i in xs:\n    acc = []\n    fs.append(=> acc)\n    acc.append(i)",
+            "for i in xs:\n    match i:\n        case (a, b):\n            fs.append(=> a)",
+            "for i in xs:\n    fs.append(=> i)\n    g(i)",
+            "for i in xs:\n    fs.append(=> i)\n    continue",
+            "def f(xs):\n    fs = []\n    for x in xs:\n        fs.append(=> x)\n    return fs",
+            "class A:\n    def f(self, xs):\n        for x in xs:\n            self.fs.append(=> self.g(x))",
+            "async def f(xs):\n    async for x in xs:\n        fs.append(=> x)",
+            "for i in xs:\n    fs.append(=> i)\nelse:\n    print(fs)",
+            "for i in xs:\n    fs.append(=> (def y => y + i))",
+        ):
+            # (not every target has the syntax)
+            if target != "3.8" and (":=" in code or "async" in code):
+                continue
+            assert len(kept_warnings(code)) == 1, (target, code, kept_warnings(code))
+        for code in (
+            "for i in xs:\n    for j in ys:\n        fs.append(=> j)\n        break\n    else:\n        pass",
+            "for i in xs: fs.append(copyclosure def (x) => x * i)",
+            "for i in xs: fs.append((x, i=i) => x * i)",
+            "for i in xs: fs.append(def (x, i=i) => x * i)",
+            "for i in xs: fs.append(i => i)",
+            "for i in xs: fs.append(g$(i))",
+            "for i in xs: fs.append((. + i))",
+            "for i in xs: fs.append(=> 1)",
+            "for i in xs: fs.append(=> [i for i in ys])",
+            "for i in xs: fs.append(ys |> map$(x => x * i) |> list)",
+            "for i in xs: fs.append(sorted(ys, key=x => x * i))",
+            "for i in xs: fs.append(g(=> i))",
+            "for i in xs: g(=> i)",
+            "for i in xs: fs.append((=> i)())",
+            "for i in xs: fs.append(=> z)",
+            "for i in xs:\n    fs.append(=> i)\n    break",
+            "for i in xs: d['a'] = => i",
+            "done = False\nwhile not done:\n    x = next(xs)\n    fs.append(=> x)\n    done = True",
+            "for i in xs:\n    if g(i):\n        fs.append(=> i)\n        break",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        return fs",
+            "def f(xs):\n    for x in xs:\n        for y in xs:\n            fs.append(=> x)\n        return fs",
+            "for i in xs:\n    if i:\n        fs.append(=> i)\n    else:\n        continue\n    break",
+            "for i in xs:\n    fs.append(=> i)\n    fs[0]()",
+            "for i in xs:\n    fs.append(=> i)\n    g(fs)",
+            "for i in xs:\n    fs.append(=> i)\n    fs.clear()",
+            "for i in xs:\n    fs = []\n    fs.append(=> i)",
+            'for i in xs:\n    fs.append(=> i)\n    print(f"{fs}")',
+            "for i in xs:\n    fs.append(=> i)\n    (=> fs)()",
+            "for i in xs:\n    def run() = fs[0]()\n    fs.append(=> i)\n    run()",
+            "def run() = fs[0]()\nfor i in xs:\n    fs.append(=> i)\n    run()",
+            "while fs:\n    x = fs.pop()\n    fs.append(=> x)",
+            "for f in fs:\n    fs.append(=> f)",
+            "class A:\n    def f(self, xs):\n        for x in xs:\n            self.fs.append(=> x)\n            self.run()",
+            "class A:\n    def f(self, xs):\n        for x in xs:\n            self.fs.append(=> x)\n            g(self)",
+            "class A:\n    def f(self, xs):\n        for x in xs:\n            self.fs.append(=> x)\n            print(self.fs)",
+            "count = 0\nfor i in xs:\n    count += 1\n    fs.append(=> count)",
+            "count = 0\nfor i in xs:\n    count = count + i\n    fs.append(=> count)",
+            "best = None\nfor i in xs:\n    if i: best = i\n    fs.append(=> best)",
+            "cache = {}\nfor i in xs:\n    cache[i] = 1\n    fs.append(=> cache)",
+            "for i in xs:\n    x = 5\n    fs.append(=> x)",
+            'for i in xs:\n    log = getlog("a")\n    fs.append(=> log)',
+            "def f(xs):\n    x = 0\n    def h():\n        nonlocal x\n        x = 1\n    for x in xs:\n        fs.append(=> x)",
+            "def f(xs):\n    for x in xs:\n        def h():\n            nonlocal x\n            x += 1\n        fs.append(h)",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        yield 1",
+            "async def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        await g(1)",
+            "for i in xs:\n    copyclosure def h() = i\n    fs.append(h)",
+            "for i in xs:\n    def h(i=i) = i\n    fs.append(h)",
+            "for i in xs:\n    @g\n    def h() = i\n    fs.append(h)",
+            "for i in xs:\n    def h() = i\n    h = 1\n    fs.append(h)",
+            "for i in xs:\n    def h() = i\n    h()",
+            "class A:\n    for i in xs:\n        fs.append(=> i)",
+            "for w in xs:\n    w.fs.append(=> w)",
+            "def map(f, xs) = [f(x) for x in xs]\nfor i in xs: fs.append(map((x => x * i), ys))",
+            "for i in xs: fs.append(=> i)  # NOQA",
+            "for i in xs: pass\nfs.append(=> i)",
+            "for i in xs: fs[=> i] = 1",
+            "for i in xs: fs.append(x*i for x in ys)",
+            "for i in xs:\n    import os\n    fs.append(=> os)",
+            "for i in xs: fs.append([(=> i)() for _ in ys])",
+            "for i in xs: pass\nelse:\n    fs.append(=> i)",
+        ):
+            if target != "3.8" and ("nonlocal" in code or "async" in code):
+                continue
+            assert kept_warnings(code) == [], (target, code, kept_warnings(code))
+    # (which is an error with --strict)
+    setup(target="sys", strict=True)
+    assert_raises(=> parse("def f(xs):\n    fs = []\n    for x in xs:\n        fs.append(=> x)\n    return fs\n", "file"), CoconutStyleError, err_has="will use the latest value of 'x' when it's called")
+    setup(target="sys")
+    return True
+
+
+def test_slips() -> bool:
+    """Test the warnings for small slips that give valid code that does something else."""
+    def slip_warnings(code) =
+        """Get [(message, the code it points to, suggestion), ...] for each warning about a slip in code."""
+        with collect_warnings() as collected:
+            parse(code + "\n", "file")
+        code_locs = [0] + [i + 1 for i, c in enumerate(code) if c == "\n"]
+        [
+            (warning.bare_message, code[code_locs[line] + col:code_locs[end_line] + end_col], warning.suggestion)
+            for warning in collected if "did you mean" in warning.bare_message
+            for line, col, end_line, end_col in (warning.location,)
+        ]
+    in_method = "class A:\n    def f(self, x, i):\n        {}\n        return i".format
+    in_func = "def f(x, y, i):\n    <stmt>\n    return i".replace$("<stmt>")
+    setup(target="sys")
+    for code, message, found, suggestion in (
+        (in_method("self,x = x"), "found 'self,x = ...', which assigns to self itself (did you mean 'self.x' instead of 'self,x'?)", "self,x", ("self,x", "self.x")),
+        (in_method("self,y = int(x)"), "found 'self,y = ...', which assigns to self itself (did you mean 'self.y' instead of 'self,y'?)", "self,y", ("self,y", "self.y")),
+        (in_method("i =- 1"), "found 'i =- 1', which is 'i = -1' (did you mean '-=' instead of '=-'?)", "=-", ("=-", "-=")),
+        (in_method("self.x = 1\n        self.x =+ len(x)"), "found 'self.x =+ ...', which is 'self.x = +...' (did you mean '+=' instead of '=+'?)", "=+", ("=+", "+=")),
+        ("def f(i):\n    i = 5\n    if i:\n        i =- 1\n    return i", "found 'i =- 1', which is 'i = -1' (did you mean '-=' instead of '=-'?)", "=-", ("=-", "-=")),
+        (in_func("++i"), "found '++i', which just applies unary '+' twice and doesn't change i (did you mean 'i += 1'?)", "++i", ("++i", "i += 1")),
+        (in_func("--x.y  # c"), "found '--x.y', which just applies unary '-' twice and doesn't change x.y (did you mean 'x.y -= 1'?)", "--x.y", ("--x.y", "x.y -= 1")),
+        # (without another warning about it doing nothing at the end of the function)
+        ("def f(i):\n    ++i", "found '++i', which just applies unary '+' twice and doesn't change i (did you mean 'i += 1'?)", "++i", ("++i", "i += 1")),
+        (in_func("if x in ('split'): pass"), "found 'in ('split')', which checks for a substring, since ('split') is just a string (did you mean '('split',)'?)", "('split')", ("('split')", "('split',)")),
+        (in_func('if x == 1 and y not in ("int64") or i: pass'), "found 'in (\"int64\")', which checks for a substring, since (\"int64\") is just a string (did you mean '(\"int64\",)'?)", '("int64")', ('("int64")', '("int64",)')),
+        (in_func('y = [z for z in x if z in ("split")]'), "found 'in (\"split\")', which checks for a substring, since (\"split\") is just a string (did you mean '(\"split\",)'?)", '("split")', ('("split")', '("split",)')),
+        (in_func('print("a {x} b")'), "this string has '{x}' in it, but isn't an f-string (did you mean to put an 'f' before it?)", '"a {x} b"', ('"a {x} b"', 'f"a {x} b"')),
+        (in_func('print("{x.y[0]!r:>5}{{}}", end="")'), "this string has '{x.y[0]!r:>5}' in it, but isn't an f-string (did you mean to put an 'f' before it?)", '"{x.y[0]!r:>5}{{}}"', ('"{x.y[0]!r:>5}{{}}"', 'f"{x.y[0]!r:>5}{{}}"')),
+        (in_func('"{x}" |> print'), "this string has '{x}' in it, but isn't an f-string (did you mean to put an 'f' before it?)", '"{x}"', ('"{x}"', 'f"{x}"')),
+        (in_func('raise ValueError("bad {x}") from y'), "this string has '{x}' in it, but isn't an f-string (did you mean to put an 'f' before it?)", '"bad {x}"', ('"bad {x}"', 'f"bad {x}"')),
+        (in_func('raise ValueError("bad %s", x)'), "found a ',' between a string with '%s' in it and what it formats (did you mean '%' instead of ','?)", ",", (",", " %")),
+        (in_func('raise KeyError("%r at %.2f%%", x + 1, y)'), "found a ',' between a string with '%r' in it and what it formats (did you mean '%' instead of ',', with parentheses around what comes after it?)", ",", None),
+        (in_func('print("x: %s", x)'), "found a ',' between a string with '%s' in it and what it formats (did you mean '%' instead of ','?)", ",", (",", " %")),
+        ('x = ["a", "b" "c", "d"]', "there's no ',' between these two strings, which makes them one string, 'bc' (did you mean to put a ',' between them?)", '"b" "c"', ('"b" "c"', '"b", "c"')),
+        ('x = 1\nif x in ("a", "b" "c", "d"): pass', "there's no ',' between these two strings, which makes them one string, 'bc' (did you mean to put a ',' between them?)", '"b" "c"', ('"b" "c"', '"b", "c"')),
+        ('x = {\n    "a",\n    "b"  # b\n    "c",\n    "d",\n}', "there's no ',' between these two strings, which makes them one string, 'bc' (did you mean to put a ',' between them?)", '"b"  # b\n    "c"', None),
+    ):
+        assert slip_warnings(code) == [(message + " (add '# NOQA' to suppress)", found, suggestion)], (code, slip_warnings(code))
+    # there's nothing wrong with code that only looks like these
+    for code in (
+        *map(in_method, (
+            "self, x = x", "self,x = x,self", "self,x = x, 1", "self,x = g(self)", "x,self = x", "x,i = x", "self,x == x",
+            "i = -1", "i =-1", "i=-1", "i -= 1", "i = - 1", "f(i =- 1)", "self,x = x  # NOQA", "i =- 1  # NOQA",
+        )),
+        "def f(self, x):\n    self,x = x",
+        # (anything that could really have been meant)
+        "class A:\n    def f(self, x):\n        self,y = x\n        return self.g(y)",
+        "class A:\n    def f(self, x):\n        self,y = x\n        return f'{y}'",
+        "def f():\n    x =- 1\n    return x",
+        "def f():\n    x.y =- 1\n    return x",
+        "def f(x) = x\ndef g():\n    x =- 1\n    return x",
+        "def f(x):\n    try:\n        ++x\n    except TypeError:\n        return 1",
+        "def f(x):\n    with raises(TypeError):\n        --x",
+        "def f(x) = x\ndef g(y):\n    print('{x}')",
+        "def g(y):\n    print('{x}', end=y)\n    x = 1\n    return x",
+        "def g(y):\n    z = [x for x in y]\n    print('{x}')",
+        "try:\n    f(1)\nexcept ValueError as e:\n    print(e.args[0] % e.args[1:])\ndef f(x):\n    raise ValueError('bad %s', x)",
+        "class A:\n    @staticmethod\n    def f(self, x):\n        self,x = x",
+        "x: int =- 1",
+        *map(in_func, (
+            "y = --i", "y = -(-i)", "-i", "++i  # NOQA",
+            "if x in ('split',): pass", "if x in 'split': pass", "if x in ('aeiou'): pass", "if x in ('a'): pass", "if x in ('a b'): pass", "if x in ('+-'): pass",
+            "if x in ('split').upper(): pass", "if x in ('split') + y: pass", "if x in (y): pass", "for z in ('split'): g(z)", "y = [z for z in ('split')]", "if x in f('split'): pass",
+            "if 'spl' in ('split'): pass", "if letter not in ('split'): pass", "ys = [ch for ch in y if ch in ('split')]",
+            "if x in ('split'): pass  # NOQA",
+            "print('{z}')", "print('{{x}}')", "print('{x} {')", "print('{\"a\": {x}}')", "print('{x: 1}')", "print('{}')", "print('${x}')", "print(r'\\frac{x}{y}')", "print('\\\\frac{x}{y}')",
+            "print('{x}', x)", "print(f'{x}')", "print('''\n{x}\n''')", "g('{x}')", "y = '{x}'", "print('{x}')  # NOQA", "raise g('{x}')", "x.print('{x}')",
+            "print('100%', x)", "print('100% sure', x)", "print('%store', x)", "print('%s', 1, x)", "print('%s %s', x)", "print('%s', *x)", "print('%s', end=x)", "print('%s' % x, y)", "print('%s')",
+            "print('%s', x)  # NOQA", "raise g('%s', x)", "g('%s', x)", "y = ValueError('%s', x)",
+        )),
+        "def g(\\print, x):\n    print('{x}')",
+        "x = 1\n\\print = str\nprint('{x}')",
+        'x = ["a", "b" "c"]',
+        'x = ["a b", "b" "c", "d"]',
+        'x = ["a" "b", "c" "d", "e"]',
+        'x = ["a", "b" "c" "d", "e"]',
+        'x = ["a", 1, "b" "c"]',
+        'x = {"a": 1, "b" "c": 2, "d": 3}',
+        'print("a", "b" "c", "d")',
+        'x = ["a", "b" + "c", "d"]',
+        'x = ["a", "b" "c", "d"]  # NOQA',
+        'x = ["a", "' + "b" * 30 + '" "' + "c" * 30 + '", "d"]',
+    ):
+        assert slip_warnings(code) == [], (code, slip_warnings(code))
+    # (which are errors with --strict, with just the one for a missing comma)
+    setup(target="sys", strict=True)
+    for code, err_has in (
+        (in_method("self,x = x"), "'self.x'"),
+        (in_method("i =- 1"), "'-='"),
+        (in_func("++i"), "'i += 1'"),
+        (in_func("if x in ('split'): pass"), "'('split',)'"),
+        (in_func("print('{x}')"), "isn't an f-string"),
+        (in_func("if x: raise ValueError('%s', x)"), "'%' instead of ','"),
+        ('x = ["a", "b" "c", "d"]', "which makes them one string"),
+        ('x = ["a", "b" "c"]', "implicit string concatenation"),
+    ):
+        assert_raises(=> parse(code + "\n", "file"), CoconutStyleError, err_has=err_has)
+    setup(line_numbers=False)
+    return True
+
+
 def test_deferred_mistake_errors() -> bool:
     """Test the errors for mistakes that aren't what parsing stops at, and that those for mistakes don't affect valid code or
     hide or add other errors."""
@@ -6036,6 +6396,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         pass
     """)
     parse("from __future__ import print_function  # NOQA")
+    parse("from __future__ import annotations")
+    parse("from __future__ import annotations, print_function  # NOQA")
     # pure mode NOQA
     setup(line_numbers=False, strict=True, pure=True, target="sys")
     parse(d"""
@@ -8720,6 +9082,16 @@ x = _coconut_where_a_0, _coconut_where_b_0, _coconut_where_c_0""" in where_submo
     # (it's Python that finds this error, which it can only do for a target that it can run the compiled code of)
     if PY38:
         assert_raises(=> parse("x = 1 where:\n    def g():\n        nonlocal z\n        z = 1", "sys"), CoconutSyntaxError, err_has="no binding for nonlocal 'z' found")
+        # (including in every kind of copyclosure function, whose own code is run by an exec, where a global doesn't count)
+        for copied_code, err_line in (
+            ("copyclosure def f():\n        nonlocal z\n        z = 1\n    return f\n", 4),
+            ("copyclosure match def f(int(x)):\n        nonlocal z\n        z = 1\n    return f\n", 4),
+            ("copyclosure case def f:\n        case(int(x)):\n            nonlocal z\n            z = 1\n    return f\n", 5),
+            ("copyclosure def f():\n        copyclosure def h():\n            nonlocal z\n            z = 1\n        return h\n    return f\n", 5),
+            ("class A:\n        z = 2\n        copyclosure def f(self):\n            nonlocal z\n            z = 1\n    return A\n", 6),
+        ):
+            assert_raises(=> parse("z = 0\ndef g():\n    " + copied_code, "sys"), CoconutSyntaxError, err_has=f"no binding for nonlocal 'z' found (line {err_line})")
+        assert_raises(=> parse("z = 0\ndef g():\n    return copyclosure def => nonlocal z; z = 1\n", "sys"), CoconutSyntaxError, err_has="no binding for nonlocal 'z' found")
     # the names of a case def's cases are only changed when one case's variable is something else in another case, which anything
     #  that isn't a use of the name, like a keyword argument or a string, doesn't count as
     case_scopes_compiled = parse("""case def f:
@@ -9473,6 +9845,9 @@ def f[T](x):
             parse(deprecated_code)
         assert [warn.suggestion for warn in collected] == [suggestion], (deprecated_code, collected)
     assert error_of("# coconut: --strict\ndef f[T: int](x: T) = x\n").suggestion == ("T:", "T <:")
+    future_err = error_of("# coconut: --strict\nfrom __future__ import (division, annotations, print_function)\n")
+    assert future_err.suggestion == ("from __future__ import (division, annotations, print_function)", "from __future__ import annotations"), future_err.suggestion
+    assert "from __future__ import of 'division' and 'print_function' is unnecessary" in future_err.bare_message, future_err
     assert error_of("# coconut: --strict\ndef f(x) = match x:\n    case 1: 2\n    case _ = 3\n").suggestion == (":", " =")
     assert error_of("# coconut: --strict\ndef f(x) = match x:\n    case 1 = 2\n    else: 3\n").suggestion == ("else:", "case _ =")
     # (and --strict makes the deprecated '=x' pattern an error, rather than dropping the warning about it)
@@ -9925,13 +10300,29 @@ def f[T](x):
     assert len(collected) == 1 and "found undefined name '_' (for a function of its argument, use an implicit lambda, as in '=> _ * 2')" in collected[0].bare_message, collected
     assert collected[0].suggestion == ("_ * 2", "=> _ * 2"), collected
     with collect_warnings() as collected:
-        parse("xs = [3, 1]\nxs |> list |> .sort()\nys = xs |> list |> .sort()\n[x for x in xs] |> .sort(key=abs) |> print\nzs = sorted(xs) |> .reverse()\n")
+        parse("xs = [3, 1]\nxs |> .sort()\nys = xs |> list |> .sort()\n[x for x in xs] |> .sort(key=abs) |> print\nzs = sorted(xs) |> .reverse()\n")
     assert len(collected) == 3, collected
     assert "'.sort()' sorts a list in place and returns None, so the pipeline's value is None (use 'sorted' to get a sorted copy instead)" in collected[0].bare_message, collected
     assert "so the rest of the pipeline is None" in collected[1].bare_message, collected
     assert "'.reverse()' reverses a list in place and returns None, so the pipeline's value is None (use 'reversed' to get a reversed copy instead)" in collected[2].bare_message, collected
+    # (nor when nothing can use the list afterwards)
+    for parse_mode, sorting_code in (
+        ("file", "[2, 1] |> .sort()\n"),
+        ("block", "xs = [2, 1]\nxs |> list |> .sort(key=abs)\n"),
+        ("single", "[2, 1] |> .sort()\n"),
+        ("file", "def f(xs):\n    if xs: sorted(xs) |> .sort(); f([])\n"),
+    ):
+        with collect_warnings() as collected:
+            parse(sorting_code, parse_mode)
+        assert len(collected) == 1, (sorting_code, collected)
+        assert "so the new list that it sorts is thrown away" in collected[0].bare_message, collected
+    with collect_warnings() as collected:
+        parse("[x for x in (1, 2)] |> .reverse()\n")
+    assert len(collected) == 1 and "'.reverse()' reverses a list in place and returns None, so the new list that it reverses is thrown away (use 'reversed' to get a reversed copy instead)" in collected[0].bare_message, collected
+    assert_raises(=> parse("# coconut: --strict\n[2, 1] |> .sort()\n"), CoconutStyleError, err_has="is thrown away")
     # (not on anything that might not be a list, such as a polars Series, whose methods with these names return a copy)
     with collect_warnings() as collected:
+        parse("xs = [2, 1]\nxs |> .sort()\nxs |> .sort(key=abs)\n[x for x in [xs]][0] |> .sort()\n[2, 1] |> .sort()  # NOQA\n[2, 1] |> .copy()\n")
         parse("def f(xs, g) = xs |> .sort() |> g\ndef h(xs, g) = xs |> g |> .reverse() |> g\ndef i(xs) = xs |> .sort('col')\n")
         parse("def list(xs) = xs  # noqa\nxs = list([1]) |> .sort() |> print\n")
     assert all("in place" not in warn.bare_message for warn in collected), collected
@@ -10590,12 +10981,51 @@ def f[T](x):
             ("[io(=> x) for x in xs]\nmatch data io(int() as x)", ["'x'"]),
             ("def f(xs):\n    @z\n    data io(x)\n    return [io(=> x) for x in xs]", ["'x'"]),
             ("union action:\n    data io(f)\n    class pure\n([io(=> x) for x in xs], [pure(=> x) for x in xs])", ["'x'", "'x'"]),
+            # (or they're in what keeps them without calling them: a composition, a partial, or a lazy built-in)
+            ("[(y => x + y) ..> z for x in xs]", ["'x'"]),
+            ("[z <.. (y => x + y) for x in xs]", ["'x'"]),
+            ("[(y => x + y) ..> z ..> (.+1) for x in xs]", ["'x'"]),
+            ("[((a, b) => x) ..*> z for x in xs]", ["'x'"]),
+            ("[(y => x + y) ..?> z for x in xs]", ["'x'"]),
+            ("[((**y) => x) <**.. z for x in xs]", ["'x'"]),
+            ("[z$(y => x + y) for x in xs]", ["'x'"]),
+            ("[z$(?, key=(y => x + y)) for x in xs]", ["'x'"]),
+            ("[(y => x + y)$(1) for x in xs]", ["'x'"]),
+            ("[IO$(=> x) for x in xs]", ["'x'"]),
+            ("{x: map$(y => x + y) for x in xs}", ["'x'"]),
+            ("import functools\n[functools.partial((y => x + y), 1) for x in xs]", ["'x'"]),
+            ("from functools import partial\n[partial((y => x + y), 1) for x in xs]", ["'x'"]),
+            ("[flip((y, z) => x) for x in xs]", ["'x'"]),
+            ("[iterate((y => x + y), 0) for x in xs]", ["'x'"]),
+            ("[map((y => x + y), xs) for x in xs]", ["'x'|"]),
+            ("[xs |> map$(y => x + y) for x in xs]", ["'x'|"]),
+            ("[xs |> filter$(y => x == y) |> enumerate for x in xs]", ["'x'|"]),
+            ("[xs |> scan$((y, z) => x) for x in xs]", ["'x'|"]),
+            ("[(z, zip(xs, takewhile((y => x + y), xs))) for x in xs]", ["'x'|"]),
+            ("[starmap(((y, z) => x), ys) for (x, ys) in xs]", ["'x'|"]),
+            ("list(map((y => x + y), xs) for x in xs)", ["'x'|"]),
+            # (but not if it calls them right away, if what makes the items one at a time could be used that way, or if it could be
+            #  something else by that name)
+            ("[sorted(xs, key=y => x + y) for x in xs]", []),
+            ("[xs |> map$(y => x + y) |> sum for x in xs]", []),
+            ("[xs |> map$(y => x + y) |> z for x in xs]", []),
+            ("[xs |> reduce$((y, z) => x) for x in xs]", []),
+            ("[xs |> fmap$(y => x + y) for x in xs]", []),
+            ("[(*map((y => x + y), xs), 1) for x in xs]", []),
+            ("(map((y => x + y), xs) for x in xs)", []),
+            ("(| z$(y => x + y) for x in xs |)", []),
+            ("sum(sum(m) for m in (map((y => x + y), xs) for x in xs))", []),
+            ("def map(f, xs) = list(xs)\n[map((y => x + y), xs) for x in xs]", []),
+            ("def partial(f, y) = f(y)\n[partial((y => x + y), 1) for x in xs]", []),
+            ("[map((def y => x + y), xs) for x in xs]", []),
+            ("[(def y => x + y) ..> z for x in xs]", []),
+            ("[map((. + x), xs) for x in xs]", []),
+            ("[map((y => y), (x + y for y in xs)) for x in xs]", []),
             # (but not when it could be a function, or when what it returns isn't what's stored)
             ("[io(=> x) for x in xs]", []),
             ("[z.io(=> x) for x in xs]", []),
             ("[IO.pure(=> x) for x in xs]", []),
             ("[MAKE_IO(=> x) for x in xs]", []),
-            ("[map(y => x + y, xs) for x in xs]", []),
             ("def IO(f) = f()\n[IO(=> x) for x in xs]", []),
             ("[IO(=> x) for x in xs]\ncase def IO:\n    case(f) = f()", []),
             ("def f(IO, xs) = [IO(=> x) for x in xs]", []),
@@ -10615,7 +11045,6 @@ def f[T](x):
             ("[(| IO(=> x), 1 |) for x in xs]", []),
             ("[[IO(=> x) for IO in xs] for x in xs]", []),
             ("next((x, IO(=> x)) for x in xs)", []),
-            ("[IO$(=> x) for x in xs]", []),
             ("next(IO(=> x) for x in xs)", []),
             ("[IO(=> x) for x in xs]  # NOQA", []),
             ("[IO(=> z) for x in xs]", []),
@@ -10672,7 +11101,9 @@ def f[T](x):
             stored_lambda_msgs = stored_lambda_warnings(stored_lambda_code)
             assert len(stored_lambda_msgs) == len(late_names), (stored_lambda_code, lambda_target, stored_lambda_msgs)
             for msg, names in zip(stored_lambda_msgs, late_names):
-                assert f" of {names} when it's called" in msg, (stored_lambda_code, lambda_target, stored_lambda_msgs)
+                assert f" of {names.rstrip('|')} when it's called" in msg, (stored_lambda_code, lambda_target, stored_lambda_msgs)
+                # ('|' is for the ones that can also be fixed by using an iterator up right away)
+                assert (", or '|> list', which calls it right away)" in msg) == names.endswith("|"), (stored_lambda_code, lambda_target, stored_lambda_msgs)
     setup(line_numbers=False, target="sys")
 
     # variables that only some of the alternatives of an or pattern bind, in functions, statements, etc. that always use them
@@ -15051,6 +15482,44 @@ def test_eager_lazy_lists() -> bool:
         "[x for x in f(xs :: ys)]",
     ):
         assert "_coconut_chain(_coconut_lazy_list(" in compiled(line) and "from_iterable" not in compiled(line), (line, compiled(line))
+    # (an operand that's just a name is looked up when the chain is made in a class body too, where lambdas can't see its variables)
+    for target in ("sys", "universal"):
+        setup(target=target, line_numbers=False)
+        class_chain_vars: dict[str, Any] = {}
+        exec(parse("""
+class_var, other_var = [9], [8]
+def in_func(arg):
+    class InFunc:
+        arg2 = arg
+        chain = arg2 :: arg
+        for arg3, arg2 in [([5], [6])]:
+            in_loop = arg3 :: arg2 :: other_var
+        in_f_str = f"{list(arg3 :: arg2)}"
+    return InFunc
+class A:
+    class_var = [1, 2]
+    __private = [3]
+    chain = class_var :: __private :: other_var
+    class_var = [0] :: class_var
+    for __item in [[4], [5]]:
+        in_loop = __item :: class_var
+    first_iterable = [x for x in __private :: [7]]
+    lazy = [1] :: defined_later
+    default = ((x=__private :: [1]) => list(x))()
+    def method(self) = class_var :: [1]
+defined_later = [2]
+class B:
+    match [[1], 2]:
+        case [xs, _]:
+            in_match = xs :: other_var
+results = [list(xs) for xs in (
+    A.chain, A.class_var, A.in_loop, A.first_iterable, A.lazy, A.default, A().method(), B.in_match, in_func([1]).chain, in_func([1]).in_loop,
+)] + [in_func([1]).in_f_str]
+""", "exec"), class_chain_vars)
+        assert class_chain_vars["results"] == [
+            [1, 2, 3, 8], [0, 1, 2], [5, 0, 1, 2], [3, 7], [1, 2], [3, 1], [9, 1], [1, 8], [1, 1], [5, 6, 8], "[5, 6]",
+        ], (target, class_chain_vars["results"])
+    setup(target="3.13", line_numbers=False)
     for before, loop in (("for x in ", ": pass"), ("for x, *y in (", "): pass")):
         assert parse(before + "xs :: ys" + loop, "block").startswith(before + from_iterable("_coconut_eager_thunk(lambda: xs), _coconut_eager_thunk(lambda: ys)")), before
     assert "from_iterable" not in parse("async def f(xs):\n    async for x in xs :: xs:\n        pass", "block")
@@ -17705,6 +18174,7 @@ def test_formatter() -> bool:
         ('"""Doc."""\n\nfrom __future__ import division\nfrom __future__ import (\n  print_function,\n)\n\nimport os\n', '"""Doc."""\n\nimport os\n'),
         ("#!/usr/bin/env python\nfrom __future__ import division\nimport os\n", "#!/usr/bin/env python\nimport os\n"),
         ("# a\nfrom __future__ import division\nfrom __future__ import print_function  # b\nfrom __future__ import annotations\n", "# a\nfrom __future__ import division\nfrom __future__ import print_function  # b\nfrom __future__ import annotations\n"),
+        ("from __future__ import annotations, division\nfrom __future__ import (\n    division,\n    annotations,\n)\nfrom __future__ import division, annotations  # a\n", "from __future__ import annotations\nfrom __future__ import annotations\nfrom __future__ import division, annotations  # a\n"),
         ("class A(object):\n    x = u'a' + U\"b\";\nx = 1 ;  # c\ny\n", "class A:\n    x = 'a' + \"b\"\n\n\nx = 1  # c\ny\n"),
         ("from __future__ import division;\nx = a + \\\n  b ?? 1 == 2;\ny = 1\n", "x = (\n    (a +\n      b ?? 1) == 2\n)\ny = 1\n"),
         ("x = 1; y = a + \\\n  b ?? 1 == 2\n", "x = 1; y = (a +\n  b ?? 1) == 2\n"),
@@ -18332,6 +18802,9 @@ def test_extras() -> bool:
         assert test_one_token_errors() is True
         assert test_f_string_errors() is True
         assert test_misspelled_names() is True
+        assert test_misspelled_constants() is True
+        assert test_slips() is True
+        assert test_kept_functions() is True
         assert test_deferred_mistake_errors() is True
         assert test_data_pattern_fields() is True
         assert test_same_named_data_types() is True

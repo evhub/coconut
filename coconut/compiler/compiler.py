@@ -169,6 +169,8 @@ from coconut.constants import (
     import_existing,
     external_packages,
     generic_builtins,
+    lazy_iter_builtins,
+    infinite_iter_builtins,
     frame_inspecting_funcs,
     frame_inspecting_imports,
     use_adaptive_any_of,
@@ -234,7 +236,7 @@ from coconut.terminal import (
 from coconut.compiler.match_iterators import (
     share_iterators,
 )
-from coconut.compiler.error_recovery import SourceRepairer, Fix, FixFinder, get_fix_finders, closest_names, closest_keywords
+from coconut.compiler.error_recovery import SourceRepairer, Fix, FixFinder, get_fix_finders, closest_names, closest_keywords, meant_constant
 from coconut.compiler.nested_calls import (
     Loop,
     split_nested_calls,
@@ -329,6 +331,9 @@ from coconut.compiler.parse_errors import (
     previous_lines,
     why_no_colon_in_op,
     line_bounds,
+    nth_line_start,
+    block_starts,
+    def_header_name_re,
     operand_keywords,
     indent_chars,
     enclosing_header,
@@ -494,7 +499,7 @@ from coconut.compiler.util import (
     comp_target_end,
     find_first_comp_iterable,
     free_names_in_expr,
-    stored_exprs,
+    kept_exprs,
     lambdas_in_name_call,
     is_constant_code,
     inert_expr_kind,
@@ -547,6 +552,7 @@ from coconut.compiler.scoping import (
     LazyListCapturer,
     SuperFinder,
     HandlerDeclarationMover,
+    NonlocalToGlobal,
     type_comment_regex,
     where_target_prefix,
     case_names_start,
@@ -554,6 +560,10 @@ from coconut.compiler.scoping import (
     names_always_used,
     names_in_target,
     separate_case_names,
+)
+from coconut.compiler.loop_functions import (
+    LoopFunctionFinder,
+    adding_methods,
 )
 from coconut.compiler.eager_calls import (
     before_call_regex,
@@ -1387,8 +1397,9 @@ class Compiler(Grammar, CompilerSettings):
         #  'from a import b as b' that mark b as explicitly re-exported (PEP 484), and of imports in class bodies, which make
         #  class attributes), and "imported_relatively" the locs of imports like 'from .a import b', which re-export b in an
         #  __init__ file)
-        #  (with (the location of the f-string, the location in its expression) in f_str_expr_assigned)
-        self.name_info = defaultdict(lambda: {"imported": set(), "imported_not_as_module": set(), "set_to_module": set(), "reexported": set(), "imported_relatively": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "f_str_expr_assigned": set(), "handled": set()})
+        #  (with (the location of the f-string, the location in its expression) in f_str_expr_assigned), and "pattern_assigned" the
+        #  locs of the ones in patterns
+        self.name_info = defaultdict(lambda: {"imported": set(), "imported_not_as_module": set(), "set_to_module": set(), "reexported": set(), "imported_relatively": set(), "referenced": set(), "assigned": set(), "expr_assigned": set(), "stmt_assigned": set(), "module_assigned": set(), "pattern_assigned": set(), "f_str_expr_assigned": set(), "handled": set()})
         # {each name that a not pattern or the pattern of a matches test binds: (the text that the pattern is in (see inner_text_key),
         #  where in it the pattern starts, where it ends, which of the two it is) for each such pattern}
         self.matches_pattern_spans = defaultdict(set)
@@ -1397,6 +1408,8 @@ class Compiler(Grammar, CompilerSettings):
         self.explained_names = []
         self.missing_defs = defaultdict(list)
         self.explained_mistakes = set()
+        # where the functions that loops keep that already got a warning are (see check_kept_functions)
+        self.kept_function_locs = set()
         self.undefined_name_locs = set()
         # the names that undefined ones look like misspellings of, which are then used, so it doesn't matter if nothing else does
         self.meant_names_found = set()
@@ -2007,6 +2020,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.param_default <<= attach(param_default, cls.method("param_default_handle"))
         cls.lambda_param_default <<= attach(lambda_param_default, cls.method("param_default_handle"))
         cls.basic_stmt <<= attach(cls.basic_stmt_ref, cls.method("basic_stmt_handle"))
+        cls.while_stmt <<= attach(cls.while_stmt_ref, cls.method("while_stmt_handle"))
         cls.for_stmt <<= attach(cls.for_stmt_ref, cls.method("for_stmt_handle"))
         cls.base_comp_for <<= attach(cls.base_comp_for_ref, cls.method("base_comp_for_handle"))
 
@@ -2699,8 +2713,11 @@ class Compiler(Grammar, CompilerSettings):
         return wrapped
 
     def wrap_exec_str(self, code):
-        """Wrap a string of the given compiled statements (which have already been through deferred_code_proc)."""
-        wrapped = self.wrap_str_of(self.reformat_post_deferred_code_proc(code))
+        """Wrap a string of the given compiled statements (which have already been through deferred_code_proc), which are those of
+        a copyclosure function. (Its nonlocal statements are only changed in the string, since a where
+        statement that the function is in might still rename the variables around it.)"""
+        run_code = NonlocalToGlobal(self).change_declarations(code) if "nonlocal" in code else code
+        wrapped = self.wrap_str_of(self.reformat_post_deferred_code_proc(self.handler_declarations_proc(run_code)))
         self.exec_str_code[wrapped[len(strwrapper):-len(unwrapper)]] = code
         return wrapped
 
@@ -4336,6 +4353,312 @@ class Compiler(Grammar, CompilerSettings):
                     self.warn_pipe_into_call(original, call_loc, name, call_source, composed, endpoint=call_endpoint)
         self.pipe_into_calls = []
         self.check_data_pattern_fields(original)
+        self.check_slips(original)
+        self.check_misspelled_constants(original)
+
+    # what can use names in ways that can't be seen from here
+    any_name_users = ("locals", "globals", "vars", "dir", "eval", "exec", "coconut_eval", "coconut_exec")
+    uses_any_name_regex = lazy_compile_regex(
+        any_name_pattern(*any_name_users) + r"|\b(?:(?:builtins|__builtin__|_coconut)\.(?:" + r"|".join(any_name_users) + r")|currentframe|_getframe|f_locals)\b",
+    )
+
+    def misspelled_constant(self, original, name):
+        """Get which constant the given name that a pattern binds was probably meant to be, once everything has been parsed, or None if
+        it's likely to be just a name, which it is if anything at all could use it."""
+        meant = meant_constant(name)
+        # (later input can use what this input binds)
+        if meant is None or self.class_names is None or self.interpreter_names is not None:
+            return None
+        info = self.name_info[name]
+        if (
+            info["referenced"]
+            or name in self.passthrough_names
+            or name in self.get_all_names(original)
+            or self.uses_any_name_regex.search(original)
+            or any(user in self.name_info and self.name_info[user]["referenced"] for user in self.any_name_users)
+        ):
+            return None
+        # (if it's anywhere else, such as in 'global none', 'f(none=1)', or 'self.none', then it could be meant to be a name)
+        name_locs = [name_match.start() for name_match in compile_regex(r"\b" + name + r"\b", re.U).finditer(original)]
+        if meant_constant(name, original) is None or not name_locs or any(loc not in info["pattern_assigned"] for loc in name_locs):
+            return None
+        # (one that isn't misspelled, as in 'case [null, 1]:', is more likely to be meant to be a name, so it can't be one that other
+        #  files could use either: a variable of a module or class, or a parameter)
+        if name in other_language_constants or name.lower() == meant.lower():
+            for loc in name_locs:
+                func_starts = [start for start, line in block_starts(original, loc) if def_header_name_re.match(strip_line(line))]
+                if not func_starts or func_starts[0] == line_bounds(original, loc)[0] and self.before_def_params_regex.search(original[func_starts[0]:unclosed_bracket(original, loc) or loc]):
+                    return None
+        return meant
+
+    # what comes before the parameters of a function that can be called with keyword arguments, unlike a case of a 'case def'
+    before_def_params_regex = lazy_compile_regex(r"\bdef[ \t]+[\w.]+[ \t]*(?:\[[^\n]*\][ \t]*)?\Z", re.U)
+
+    def when_constants_known(self, original, names, warn):
+        """Call warn with {name: the constant it was probably meant to be} for those of the given names that a pattern in original binds
+        that were probably meant to be constants. If any could be, that's only once everything has been parsed."""
+        names = [name for name in names if meant_constant(name) is not None]
+        if not names:
+            warn({})
+            return
+
+        def warn_once_known():
+            """Call warn."""
+            all_meant = {}
+            for name in names:
+                meant = self.misspelled_constant(outer_text(original, 0)[0], name)
+                if meant is not None:
+                    all_meant[name] = meant
+                    # (see check_misspelled_constants)
+                    self.explained_mistakes.add(name)
+            warn(all_meant)
+        self.root_scope(self.current_parsing_context("scope"))["callbacks"].append(warn_once_known)
+
+    def check_misspelled_constants(self, original):
+        """Warn about names that patterns bind that are never used and that were probably meant to be a constant, as in 'case Noen:',
+        which matches anything, once everything has been parsed."""
+        for name, info in self.name_info.items():
+            meant = self.misspelled_constant(original, name) if info["pattern_assigned"] and name not in self.explained_mistakes else None
+            if meant is None:
+                continue
+            for loc in sorted(info["pattern_assigned"]):
+                self.strict_err_or_warn(
+                    "the name '{name}' in a pattern matches anything and gets assigned to it, and nothing uses it (did you mean '{meant}'?)".format(name=name, meant=meant),
+                    original,
+                    loc,
+                    noqa_able=True,
+                    endpoint=loc + len(name),
+                    suggestion=(name, meant),
+                    is_guess=True,
+                )
+
+    # where a statement or a value starts, and the start and end of a reference to a string that has no prefix
+    slip_stmt_start = r"(?:\A|[\n;:" + openindent + closeindent + r"])[ \t" + openindent + closeindent + r"]*"
+    slip_str = r"(?<!\w)" + strwrapper + r"(\d+)" + unwrapper
+    self_comma_regex = lazy_compile_regex(slip_stmt_start + r"([^\W\d]\w*),([^\W\d]\w*)[ \t]*=(?!=)([^\n;]*)", re.U)
+    #  (not after a ':', which could be that of a type annotation)
+    spaced_sign_regex = lazy_compile_regex(slip_stmt_start.replace(";:", ";") + r"([^\W\d][\w.]*)[ \t]+(=([+-]))[ \t]+(?=[\w.(])([\w.]*[ \t]*[(\[]?)", re.U)
+    double_sign_regex = lazy_compile_regex(slip_stmt_start + r"((\+\+|--)[ \t]*([^\W\d][\w.]*))[ \t]*(?=[;\n#]|\Z)", re.U)
+    in_str_regex = lazy_compile_regex(
+        r"(?<![\w.])in[ \t]*(\([ \t]*" + slip_str + r"[ \t]*\))(?=[ \t]*(?:[\n\f:;,=#)\]}]|(?:and|or|if|else|for)\b|\Z))",
+        re.U,
+    )
+    for_target_regex = lazy_compile_regex(r"\bfor\b(?:(?!\bin\b)[^\n;:])*\Z")
+    # a call of print or a raise of a built-in exception with a string as its first argument
+    message_str_regex = lazy_compile_regex(
+        r"(?<![\w.$])(?:print|raise[ \t]+(" + r"|".join(exc for exc in python_exceptions if exc != "NotImplemented") + r"))[ \t]*\([ \t]*" + slip_str + r"[ \t]*(?=[,)])",
+    )
+    piped_message_regex = lazy_compile_regex(slip_stmt_start + slip_str + r"[ \t]*\|>[ \t]*print[ \t]*(?=[\n;#]|\Z)")
+    # (this isn't meant to find every field, just the ones that couldn't be anything else)
+    f_str_field_regex = lazy_compile_regex(
+        r"(?<![\\$^])\{([^\W\d]\w*)(?:\.[^\W\d]\w*|\[[^\[\]{}]*\])*(?:![rsa])?(?::[^\s{}]+)?\}",
+        re.U,
+    )
+    percent_field_regex = lazy_compile_regex(r"%[-#0+]*\d*(?:\.\d+)?[sdrf](?![^\W\d_])", re.U)
+    simple_value_regex = lazy_compile_regex(r"[^\W\d][\w.]*\Z", re.U)
+
+    # where the value that's before an 'in' probably is, or could be, just part of a string: a literal, or a name for a character or
+    #  part of a string
+    part_of_str_regex = lazy_compile_regex(
+        r"(?:" + unwrapper + r"|(?<!\w)(?:c|ch|chr|char|character|letter|digit|sub|substr|substring|part|prefix|suffix|needle|text|s))[ \t)]*(?:\bnot[ \t]+)?\Z",
+        re.U,
+    )
+
+    def is_bound_before(self, original, name, loc):
+        """Whether a statement before loc that's in the same function, or in something that it's in, gives the given name a value (or
+        the interpreter's earlier input does)."""
+        info = self.name_info.get(name)
+        return (
+            info is not None and any(
+                bind_loc < loc and not self.in_separate_blocks(original, bind_loc, loc)
+                # (see is_shadowed_builtin)
+                for bind_loc in info["assigned"] - info["expr_assigned"] - info["referenced"]
+            )
+            or self.interpreter_names is not None and name in self.interpreter_names
+        )
+
+    def is_used_after(self, original, name, loc):
+        """Whether anything after loc in the function that it's in uses the given name."""
+        return any(
+            use_loc > loc and not self.in_separate_blocks(original, loc, use_loc)
+            for use_loc in self.name_info[name]["referenced"]
+        )
+
+    def check_slips(self, original):
+        """Warn about small slips that give valid code that does something else, and that are practically never right: 'self,x = x' for
+        'self.x = x', 'x =- 1' for 'x -= 1', '++x', 'x in ("a")' for 'x in ("a",)', and a call of print or a raise of a built-in
+        exception with a message that has a missing 'f' or a ',' for a '%'. Each of these was tried on the standard library and many
+        other packages, which is where what's left out comes from."""
+        # (xonsh runs some of these as commands)
+        if self.parsing_xonsh:
+            return
+        for match in self.self_comma_regex.finditer(original) if "," in original else ():
+            name, attr, value = match.groups()
+            # (methods that do rebind self, as in 'self, other = other, self', give it something made from it or a tuple)
+            if (
+                enclosing_method_self(original, match.start(1)) == name
+                and find_top_level_assign(value) == -1
+                and len(split_top_level(value, ",")) == 1
+                and not re.search(r"\b" + name + r"\b", value, re.U)
+                # (nor, if it was meant to unpack something, would nothing use what it got from it)
+                and (value.strip() == attr or not self.is_used_after(original, attr, match.end()))
+            ):
+                self.strict_err_or_warn(
+                    "found '{name},{attr} = ...', which assigns to {name} itself (did you mean '{name}.{attr}' instead of '{name},{attr}'?)".format(name=name, attr=attr),
+                    original,
+                    match.start(1),
+                    noqa_able=True,
+                    endpoint=match.end(2),
+                    suggestion=(name + "," + attr, name + "." + attr),
+                    is_guess=True,
+                )
+        for match in self.spaced_sign_regex.finditer(original) if "=-" in original or "=+" in original else ():
+            name, found, op, value = match.groups()
+            # (which could only be meant as '-=' if there's something to subtract from)
+            if (
+                len(re.findall(r"(?<![\w.])" + re.escape(name) + r"\b", original, re.U)) < 2 if "." in name
+                else not self.is_bound_before(original, name, match.start(1))
+            ):
+                continue
+            value = "..." if value.endswith(("(", "[")) else value.rstrip()
+            self.strict_err_or_warn(
+                "found '{name} {found} {value}', which is '{name} = {op}{value}' (did you mean '{op}=' instead of '{found}'?)".format(name=name, found=found, op=op, value=value),
+                original,
+                match.start(2),
+                noqa_able=True,
+                endpoint=match.end(2),
+                suggestion=(found, op + "="),
+                is_guess=True,
+            )
+        for match in self.double_sign_regex.finditer(original) if "++" in original or "--" in original else ():
+            source, op, name = match.groups()
+            # (as with check_expr_stmt)
+            if self.expr_stmt_is_wanted(original, match.start(1), "expression"):
+                continue
+            fixed = name + " " + op[0] + "= 1"
+            self.strict_err_or_warn(
+                "found '{source}', which just applies unary '{sign}' twice and doesn't change {name} (did you mean '{fixed}'?)".format(source=source, sign=op[0], name=name, fixed=fixed),
+                original,
+                match.start(1),
+                noqa_able=True,
+                endpoint=match.end(1),
+                suggestion=(source, fixed),
+                is_guess=True,
+            )
+        for match in self.in_str_regex.finditer(original) if strwrapper in original else ():
+            reftype, data = self.get_ref(None, match.group(2))
+            text = data[0] if reftype == "str" else ""
+            # (a string whose characters are in order, as in 'c in ("aeiou")', is probably meant to be the characters)
+            if (
+                len(text) > 1
+                and re.match(r"[\w.-]+\Z", text, re.U)
+                and list(text) != sorted(text)
+                and not self.part_of_str_regex.search(original[line_bounds(original, match.start())[0]:match.start()])
+                and not self.for_target_regex.search(original, line_bounds(original, match.start())[0], match.start())
+            ):
+                source = self.reformat(match.group(1), ignore_errors=True)
+                fixed = source[:-1].rstrip() + ",)"
+                self.strict_err_or_warn(
+                    "found 'in {source}', which checks for a substring, since {source} is just a string (did you mean '{fixed}'?)".format(source=source, fixed=fixed),
+                    original,
+                    match.start(1),
+                    noqa_able=True,
+                    endpoint=match.end(1),
+                    suggestion=(source, fixed),
+                    is_guess=True,
+                )
+        for match in self.message_str_regex.finditer(original) if strwrapper in original else ():
+            if not self.is_shadowed_builtin(match.group(1) or "print"):
+                close = closing_bracket(original, match.end(), len(original))
+                args = split_top_level(original[match.end():close], ",")[1:]
+                self.check_message_str(original, match.start(2) - 1, match.group(2), args)
+        for match in self.piped_message_regex.finditer(original) if "|>" in original else ():
+            if not self.is_shadowed_builtin("print"):
+                self.check_message_str(original, match.start(1) - 1, match.group(1), [])
+
+    def check_message_str(self, original, loc, ref, args):
+        """Check for a missing 'f' or a ',' for a '%' in the string at loc with the given reference, which is a message that's shown
+        as it is, along with the given arguments after it."""
+        reftype, data = self.get_ref(None, ref)
+        if reftype != "str" or "\n" in data[0]:
+            return
+        text = data[0]
+        str_end = original.index(unwrapper, loc) + 1
+        args = [self.comment_ref_regex.sub("", arg).strip() for arg in args]
+        args = [arg for arg in args if arg]
+        num_values = len([arg for arg in args if find_top_level_assign(arg) == -1])
+        if num_values == 0:
+            text = text.replace("{{", "").replace("}}", "")
+            fields = self.f_str_field_regex.findall(text)
+            # (what has any other braces in it, such as JSON, or a backslash that isn't an escape, such as LaTeX, isn't meant to be
+            #  an f-string)
+            if (
+                fields
+                and "\\\\" not in text
+                and not re.search(r"[{}]", self.f_str_field_regex.sub("", text))
+                and all(self.is_bound_before(original, field, loc) for field in fields)
+            ):
+                source = self.reformat(original[loc:str_end], ignore_errors=True)
+                self.strict_err_or_warn(
+                    "this string has '{field}' in it, but isn't an f-string (did you mean to put an 'f' before it?)".format(field=self.f_str_field_regex.search(text).group(0)),
+                    original,
+                    loc,
+                    noqa_able=True,
+                    endpoint=str_end,
+                    suggestion=(source, "f" + source),
+                    is_guess=True,
+                )
+        # (something that uses the arguments of an exception could format them itself)
+        elif num_values == len(args) and "*" not in [arg[0] for arg in args] and not re.search(r"\.[ \t]*args\b", original):
+            text = text.replace("%%", "")
+            if len(self.percent_field_regex.findall(text)) == len(args) == text.count("%"):
+                comma_loc = original.index(",", str_end)
+                self.strict_err_or_warn(
+                    "found a ',' between a string with '{field}' in it and what it formats (did you mean '%' instead of ','{parens}?)".format(
+                        field=self.percent_field_regex.search(text).group(0),
+                        parens=", with parentheses around what comes after it" if len(args) > 1 else "",
+                    ),
+                    original,
+                    comma_loc,
+                    noqa_able=True,
+                    endpoint=comma_loc + 1,
+                    suggestion=(",", " %") if len(args) == 1 and self.simple_value_regex.match(args[0]) else None,
+                    is_guess=True,
+                )
+
+    list_word_regex = lazy_compile_regex(r"[\w.\-/*]+\Z", re.U)
+
+    def missing_comma_between(self, original, loc, end):
+        """Get the texts of the two strings at loc, up to end, if they're probably missing a ',' between them, since they're words in a list,
+        tuple, or set of nothing but words, as in '["a", "b" "c", "d"]', or else None."""
+        open_loc = unclosed_bracket(original, loc)
+        close_loc = closing_bracket(original, end, len(original)) if open_loc is not None else None
+        if close_loc is None:
+            return None
+        # (not the arguments of a call or what's in a subscript)
+        before = re.search(r"([\w)\]}$" + unwrapper + r"]*)[ \t]*\Z", original[line_bounds(original, open_loc)[0]:open_loc], re.U).group(1)
+        if before and before not in keyword_vars:
+            return None
+        found = None
+        elements = split_top_level(self.comment_ref_regex.sub("", original[open_loc + 1:close_loc]), ",")
+        elements = [element.strip() for element in elements if element.strip()]
+        if len(elements) < 3:
+            return None
+        num_strs = 0
+        for element in elements:
+            if self.str_ref_regex.sub("", element).strip():
+                return None
+            for ref in self.str_ref_regex.findall(element):
+                reftype, data = self.get_ref(None, ref)
+                if reftype != "str" or not self.list_word_regex.match(data[0]):
+                    return None
+                num_strs += 1
+                if ref in original[loc:end] and len(self.str_ref_regex.findall(element)) == 2:
+                    found = [self.get_ref("str", part)[0] for part in self.str_ref_regex.findall(element)]
+        # (only one of them, since a list with more is probably made of strings that are split up on purpose, as is a long one)
+        if found is None or num_strs != len(elements) + 1 or len("".join(found)) > 50:
+            return None
+        return found
 
     def check_other_language_operators(self, original):
         """Warn on operators from other languages that are valid Coconut with a different meaning: a '.' with spaces
@@ -10498,15 +10821,15 @@ if TYPE_CHECKING:
             and not (match.group(1) and self.is_shadowed_builtin(match.group(1)))
         )
 
-    def warn_in_place_method_pipe(self, original, loc, method, what_gets_none):
+    def warn_in_place_method_pipe(self, original, loc, method, result, **kwargs):
         """Warn about piping into a method that changes its object in place and returns None, like '.sort()', where
-        what_gets_none (e.g. 'the rest of the pipeline') gets that None."""
+        result says what comes of that (e.g. 'the rest of the pipeline is None')."""
         method_match = re.compile(r"\.[ \t]*" + method + r"[ \t]*\(").search(original, loc)
-        self.strict_err_or_warn(
-            "'.{method}()' {what} in place and returns None, so {what_gets_none} is None (use '{alternative}' to get a {adjective} copy instead)".format(
+        return self.strict_err_or_warn(
+            "'.{method}()' {what} in place and returns None, so {result} (use '{alternative}' to get a {adjective} copy instead)".format(
                 method=method,
                 what="sorts a list" if method == "sort" else "reverses a list",
-                what_gets_none=what_gets_none,
+                result=result,
                 alternative=in_place_method_alternatives[method],
                 adjective="sorted" if method == "sort" else "reversed",
             ),
@@ -10514,6 +10837,29 @@ if TYPE_CHECKING:
             method_match.start() if method_match else loc,
             noqa_able=True,
             endpoint=method_match.end() - 1 if method_match else None,
+            **kwargs  # no comma for py2
+        )
+
+    in_place_method_pipe_regex = lazy_compile_regex(r"[^\n]*\|\??>[ \t]*\.[ \t]*(" + "|".join(sorted(in_place_method_alternatives)) + r")[ \t]*\(")
+    in_place_method_call_regex = lazy_compile_regex(r"\)\.(" + "|".join(sorted(in_place_method_alternatives)) + r")\(")
+
+    def check_in_place_method_pipe_stmt(self, original, loc, stmt):
+        """Check for a statement at loc, with the given compiled code, that's just a pipeline from a new list into .sort() or
+        .reverse(), as in '[2, 1] |> .sort()', after which nothing can use the list. Returns an error to return if there is
+        one, otherwise None."""
+        if not (stmt.startswith("(") and self.in_place_method_pipe_regex.match(original, loc)):
+            return None
+        list_end = closing_bracket(stmt, 1, len(stmt))
+        call_match = None if list_end is None else self.in_place_method_call_regex.match(stmt, list_end)
+        if call_match is None or closing_bracket(stmt, call_match.end(), len(stmt)) != len(stmt) - 1 or not self.is_clearly_list(stmt[1:list_end]):
+            return None
+        method = call_match.group(1)
+        return self.warn_in_place_method_pipe(
+            original,
+            loc,
+            method,
+            "the new list that it " + ("sorts" if method == "sort" else "reverses") + " is thrown away",
+            raise_err_func=self.deferred_error,
         )
 
     def warn_pipe_into_chain(self, original, loc):
@@ -10848,9 +11194,9 @@ if TYPE_CHECKING:
                     and self.is_clearly_list(subexpr)
                 ):
                     if not outer:
-                        self.warn_in_place_method_pipe(original, loc, split_item[0][1], "the rest of the pipeline")
+                        self.warn_in_place_method_pipe(original, loc, split_item[0][1], "the rest of the pipeline is None")
                     elif value_used or value_used is None and re.search(r"(?:(?<![=!<>:+\-*/%@&|^~])=|(?<![\w.])return|[(\[{,])[ \t]*\Z", original[:loc]):
-                        self.warn_in_place_method_pipe(original, loc, split_item[0][1], "the pipeline's value")
+                        self.warn_in_place_method_pipe(original, loc, split_item[0][1], "the pipeline's value is None")
 
                 if name == "expr":
                     func, = split_item
@@ -11385,6 +11731,9 @@ if TYPE_CHECKING:
             first_match.group(1) in self.name_info and self.name_info[first_match.group(1)]["assigned"]
         ):
             return None
+        # (and check_slips says what's wrong with '++x')
+        if source.startswith(("++", "--")):
+            return None
         names = computed_value_names(self.str_ref_regex.sub("''", source).replace("\n", " ").replace("\f", " "))
         if names is None:
             return None
@@ -11455,11 +11804,14 @@ if TYPE_CHECKING:
 
     def basic_stmt_handle(self, original, loc, tokens):
         """Process basic statements, checking for ones that are just an expression that does nothing, for those that don't await
-        what was likely meant to be awaited, and for in-place mutating method calls in --pure mode."""
+        what was likely meant to be awaited, for those that sort or reverse a new list in place, and for in-place mutating
+        method calls in --pure mode."""
         stmt = self.assign_stmt(original, loc, tokens[:-1:2], tokens[-1])
         err = self.check_expr_stmt(original, loc, stmt)
         if err is None:
             err = self.check_await_infix(original, loc)
+        if err is None and len(tokens) == 1:
+            err = self.check_in_place_method_pipe_stmt(original, loc, stmt)
         if err is not None:
             return err
         if self.pure:
@@ -12498,6 +12850,8 @@ def __new__({new_cls}, {match_func_paramdef}):
             matching=matching,
             arg_tuple=tuple_str_of(matcher.name_list),
         ))
+        if self.match_func_params_annotated():
+            new_def += "if not TYPE_CHECKING: _coconut.unannotate_match(__new__)\n"
         replace_def = self.match_data_replace_def(loc, matches, matcher.name_list)
         field_types = self.match_data_field_types(loc, matches, matcher.name_list)
         namedtuple_call = self.make_namedtuple_call(name, matcher.name_list, types=field_types)
@@ -15204,10 +15558,12 @@ def __hash__(self) -> _coconut.int: ...
         if defines("__eq__") and not defines("__hash__") and is_own("__eq__"):
             warn_loc, warn_endpoint = self.find_block_def(original, body_loc, "__eq__", loc)
             self.strict_err_or_warn(
-                "{kind} '{name}' defines __eq__ but not __hash__, so its hash still comes from the tuple of its fields, which breaks sets and dicts"
+                "{kind} '{name}' defines __eq__ but not __hash__, so {its} hash still comes from the tuple of its fields, which breaks sets and dicts"
                 " whenever instances that are equal have different fields; define __hash__ to match, or set __hash__ = None to make it unhashable".format(
                     kind=kind,
                     name=name,
+                    # (class variants follow Python's rule)
+                    its="each data variant's" if is_union else "its",
                 ),
                 original,
                 warn_loc,
@@ -15439,6 +15795,11 @@ __slots__ = (){slots_type}
         # (pickling and copying use the fields rather than __new__, which may not take them, unless the body customizes them)
         if not any(self.data_body_overrides(body_code, shared_code, method_name) for method_name in ("__reduce__", "__reduce_ex__", "__getnewargs__", "__getnewargs_ex__")):
             own_methods.append("__reduce__ = _coconut_data_reduce")
+        # (tuple doesn't have these, so any that the data type's other base classes define would otherwise be used, where object's
+        #  __reduce_ex__ goes through __reduce__)
+        for method_name, method_val in (("__reduce_ex__", "_coconut.object.__reduce_ex__"), ("__reversed__", "_coconut.data_reversed")) if has_bases else ():
+            if not self.data_body_overrides(body_code, shared_code, method_name):
+                own_methods.append(method_name + " = " + method_val)
         # (type checkers already see the methods that these replace as having the types that they have)
         if own_methods:
             all_extra_stmts += "if not TYPE_CHECKING:\n" + openindent + "\n".join(own_methods) + "\n" + closeindent
@@ -15879,6 +16240,9 @@ else:
             header = enclosing_header(original, header_start)
         return True
 
+    # a from __future__ import that's all on one line
+    future_import_regex = lazy_compile_regex(r"(from[ \t]+__future__[ \t]+import[ \t]+)(?:\([\w \t,]*\)|\w[\w \t,]*\w)")
+
     def import_handle(self, original, loc, tokens):
         """Universalizes imports."""
         if len(tokens) == 2:
@@ -15904,10 +16268,22 @@ else:
                 raise self.make_err(CoconutSyntaxError, "cannot lazy import from __future__", original, loc)
             # from __future__ import annotations turns annotations into strings (rather than lazily evaluating them),
             #  which the header only does itself when it's backporting lazy annotations (on 3.7 through 3.13)
-            if "annotations" in get_imported_names(imports)[0]:
+            future_names = get_imported_names(imports)[0]
+            if "annotations" in future_names:
                 self.explicit_future_annotations = True
                 if (self.no_wrap or self.target_info >= (3, 14)) and self.target_info >= (3, 7):
                     self.future_annotations = True
+                unnecessary = [name for name in future_names if name != "annotations"]
+                if unnecessary:
+                    match = self.future_import_regex.match(original, loc)
+                    self.strict_err_or_warn(
+                        "from __future__ import of " + " and ".join("'" + name + "'" for name in unnecessary) + " is unnecessary (Coconut does all of these automatically other than 'annotations')",
+                        original,
+                        loc,
+                        noqa_able=True,
+                        suggestion=(match.group(), match.group(1) + "annotations") if match else None,
+                        endpoint=match.end() if match else None,
+                    )
             else:
                 self.strict_err_or_warn("unnecessary from __future__ import (Coconut does these automatically)", original, loc, noqa_able=True)
             return ""
@@ -16128,9 +16504,97 @@ if TYPE_CHECKING:
             iterable = "(_coconut_unpack(" + item_var + ", " + unpack_args + ") for " + item_var + " in (" + iterable + "))"
         return target, iterable
 
+    # the names that a := in the condition of a while loop assigns to
+    walrus_target_regex = lazy_compile_regex(r"\b([^\W\d]\w*)\s*:=", re.U)
+
+    def while_stmt_handle(self, original, loc, tokens):
+        """Process while loops."""
+        while_kwd, cond, body = tokens
+        self.check_kept_functions(original, loc, self.walrus_target_regex.findall(cond), cond, body)
+        return while_kwd + " " + cond + body
+
+    # what the body of a loop has to have in it to keep a function: a function, and an assignment or a method that could keep it
+    function_regex = lazy_compile_regex(r"lambda\b|" + funcwrapper + r"|\b" + reserved_prefix + "_lambda_")
+    keeping_stmt_regex = lazy_compile_regex(r"\]\s*=(?!=)|\+=|\.(?:" + "|".join(sorted(adding_methods)) + r")\b")
+
+    def check_kept_functions(self, original, loc, new_names, header, body):
+        """Check for functions that the loop at loc with the given (compiled) header and body, which gives the given names a new value
+        on every iteration, certainly keeps (see LoopFunctionFinder), and that use a variable that it gives new values."""
+        if self.keeping_stmt_regex.search(body) is None or self.function_regex.search(body) is None:
+            return
+        # (functions can't see the variables of the class body that they're in)
+        if [kind for kind in self.parsing_context["expr_scope"] if kind in ("class", "function")][-1:] == ["class"]:
+            return
+        finder = LoopFunctionFinder(self, header, body, set(new_names))
+        found = finder.find_kept()
+        if found:
+            self.root_scope(self.current_parsing_context("scope"))["callbacks"].append(
+                partial(self.warn_kept_functions, original, loc, found, finder.called_names, self.outer_ln),
+            )
+
+    def warn_kept_functions(self, original, loc, found, called_names, outer_ln):
+        """Run a deferred check from check_kept_functions for the given functions that the loop at loc keeps, where called_names are
+        those of the functions that it calls."""
+        for collection_name, function in found:
+            names = [name for name in function.names if not self.is_shared_var(original, name)]
+            if (
+                not names
+                or not self.are_real_keepers(original, function.keepers)
+                # (what it calls could call the functions that it's keeping)
+                or called_names and self.is_used_in_other_func(original, collection_name, loc)
+            ):
+                continue
+            if function.def_info is None:
+                func_name = endpoint = suggestion = None
+                func_original = original
+                func_loc = move_loc_to_non_whitespace(original, nth_line_start(original, function.ln))
+            else:
+                func_name, func_original, func_loc = function.def_info
+                endpoint = suggestion = None
+                if func_original.startswith("def ", func_loc):
+                    endpoint = func_loc + len("def")
+                    suggestion = ("def", "copyclosure def")
+            if (func_original, func_loc) in self.kept_function_locs:
+                continue
+            self.kept_function_locs.add((func_original, func_loc))
+            plural = len(names) > 1
+            self.strict_err_or_warn(
+                "{func} that this loop keeps will use the latest {values} of {names} when it's called, not the {ones} that it was made with"
+                " (use {fix}, which captures {them}{use_list})".format(
+                    func="every function" if func_name is None else "every '" + func_name + "'",
+                    values="values" if plural else "value",
+                    names=join_words(["'" + name + "'" for name in names], "and"),
+                    ones="ones" if plural else "one",
+                    fix="'copyclosure def (...) => ...'" if func_name is None else "'copyclosure def " + func_name + "'",
+                    them="their values" if plural else "its value",
+                    use_list=self.use_list_hint(function.keepers),
+                ),
+                func_original,
+                func_loc,
+                noqa_able=True,
+                ln=outer_ln,
+                endpoint=endpoint,
+                suggestion=suggestion,
+            )
+
+    def is_shared_var(self, original, name):
+        """Whether any function declares the given name as global or nonlocal, so that it's meant to be shared between functions."""
+        return re.search(r"\b(?:global|nonlocal)\b[^\n;]*\b" + name + r"\b", outer_text(original, 0)[0], re.U) is not None
+
+    def is_used_in_other_func(self, original, name, loc):
+        """Whether a function that what's at loc isn't in uses the given name."""
+        def enclosing_defs(at_loc):
+            return set(start for start, line in block_starts(original, at_loc) if def_header_name_re.match(strip_line(line)))
+        loop_defs = enclosing_defs(loc)
+        return any(
+            not enclosing_defs(match.start()) <= loop_defs
+            for match in re.finditer(r"(?<![\w.])" + name + r"\b", original, re.U)
+        )
+
     def for_stmt_handle(self, original, loc, tokens):
         """Process for loops."""
         for_kwd, target, in_kwd, iterable, body = tokens
+        self.check_kept_functions(original, loc, self.word_regex.findall(target), iterable, body)
         target, iterable = self.unstar_for(original, loc, target, iterable)
         return " ".join((for_kwd, target, in_kwd, iterable + body))
 
@@ -16335,9 +16799,15 @@ if TYPE_CHECKING:
         """Check for lambdas that the comprehension at loc, with the given (compiled) elements and clauses, stores which use a
         variable that it binds, since they all only look it up once they're called. That includes lambdas that the comprehension
         only stores what a class returns for (as in '[Thread(target=(=> f(x))) for x in xs]'), which probably keeps them, unlike a
-        function, but whether what's called is a class has to wait until every name is known.
+        function, and those in what a list, set, or dict comprehension stores that keeps them without calling them, such as a
+        composition, a partial, or a map (see kept_exprs), but whether what's called is a class or the built-in has to wait until
+        every name is known.
         Returns an error to return if there is one, otherwise None."""
-        # {the name of what's called with the lambdas, or None for the ones that are stored themselves: the names that they use}
+        # (what makes the items of a generator expression or lazy list one at a time could use each one before the next is made)
+        before_comp = original[:loc].rstrip()
+        stores_items = before_comp.endswith(("[", "{")) or self.storing_call_before_regex.search(before_comp) is not None
+        # {(the name of what's called with the lambdas, or None for the ones that are kept themselves, the names of what keeps
+        #  them): the names that they use}
         late_names = defaultdict(set)
         for elem in elems:
             if "lambda" not in elem:
@@ -16347,10 +16817,12 @@ if TYPE_CHECKING:
             if any(kind != "f-string" for _, _, kind in hidden):
                 full_elem = elem
             full_elem = self.show_names_used_in_code_added_before(full_elem, set(comp_target_names(comp)))
-            for stored_code, inner_bound_names in stored_exprs(full_elem):
+            for stored_code, inner_bound_names, keepers in kept_exprs(full_elem):
+                if keepers and not stores_items:
+                    continue
                 called_name, found_lambdas = (None, [stored_code]) if is_lambda_expr(stored_code) else lambdas_in_name_call(stored_code)
                 for lambda_code in found_lambdas:
-                    late_names[called_name] |= (
+                    late_names[called_name, keepers] |= (
                         free_names_in_expr(lambda_code, only_when_called=True)
                         - inner_bound_names
                         - set(assignment_expr_target_regex.findall(lambda_code))
@@ -16359,37 +16831,68 @@ if TYPE_CHECKING:
         new_names = self.current_parsing_context("expr_setnames")["new_names"]
         used_names = defaultdict(list)
         for name in comp_target_names(comp) if late_names else ():
-            for called_name, names in late_names.items():
-                if name in names and name in new_names and name not in used_names[called_name]:
-                    used_names[called_name].append(name)
+            for call, names in late_names.items():
+                if name in names and name in new_names and name not in used_names[call]:
+                    used_names[call].append(name)
         if not used_names or self.next_call_before_regex.search(original[:loc]):
             return None
-        if None in used_names:
-            return self.stored_lambdas_err_or_warn(original, loc, used_names[None], raise_err_func=self.deferred_error)
+        if (None, ()) in used_names:
+            return self.stored_lambdas_err_or_warn(original, loc, used_names[None, ()], raise_err_func=self.deferred_error)
         self.root_scope(self.current_parsing_context("scope"))["callbacks"].append(
-            partial(self.check_lambdas_in_class_calls, original, loc, used_names, self.outer_ln),
+            partial(self.check_lambdas_in_calls, original, loc, used_names, self.outer_ln),
         )
         return None
 
-    def check_lambdas_in_class_calls(self, original, loc, used_names, outer_ln):
-        """Run a deferred check for the comprehension at loc storing the results of calls of classes with lambdas, where used_names
-        is {the name of what's called: the variables of the comprehension that the lambdas in the call use}."""
-        for called_name in sorted(used_names):
-            if self.is_probably_class(original, loc, called_name):
-                self.stored_lambdas_err_or_warn(original, loc, used_names[called_name], ln=outer_ln)
+    # calls that store all the items of a generator expression in parentheses of its own or theirs
+    storing_call_before_regex = lazy_compile_regex(r"(?<![\w.])(?:list|tuple|dict)\s*\(\Z")
+
+    from_functools_import_regex = lazy_compile_regex(r"\bfrom[ \t]+functools[ \t]+import\b[^\n]*\bpartial\b(?![ \t]+as\b)")
+
+    def are_real_keepers(self, original, keepers):
+        """Whether, once everything has been parsed, all the given names of what keeps functions without calling them (see
+        kept_exprs) are really those of the built-ins or of functools.partial."""
+        original, _ = outer_text(original, 0)
+
+        def is_real_keeper(name):
+            """Whether the given name is what it says it is."""
+            if name == "partial":
+                info = self.name_info[name]
+                return (
+                    self.from_functools_import_regex.search(original) is not None
+                    and not info["assigned"] - info["referenced"] - self.get_import_name_locs(original, name)
+                )
+            return name.startswith(reserved_prefix) or name == "functools.partial" or self.is_never_rebound_builtin(name)
+        return all(is_real_keeper(name) for name in keepers)
+
+    def check_lambdas_in_calls(self, original, loc, used_names, outer_ln):
+        """Run a deferred check for the comprehension at loc storing the results of calls of what's probably a class, or of what keeps
+        the functions that it's given (see kept_exprs), with lambdas, where used_names is {(the name of the class or None, the names
+        of what keeps the lambdas): the variables of the comprehension that the lambdas use}."""
+        for called_name, keepers in sorted(used_names, key=lambda call: (call[0] or "", call[1])):
+            if self.are_real_keepers(original, keepers) and (called_name is None or self.is_probably_class(original, loc, called_name)):
+                self.stored_lambdas_err_or_warn(original, loc, used_names[called_name, keepers], keepers, ln=outer_ln)
                 break
 
-    def stored_lambdas_err_or_warn(self, original, loc, used_names, **kwargs):
-        """Warn that the lambdas that the comprehension at loc stores all look up the given variables of it once they're called."""
+    def use_list_hint(self, keepers):
+        """What to say about how to call the functions kept by what the given names are those of (see kept_exprs) right away, which
+        can be done if it's just an iterator."""
+        return ", or '|> list', which calls it right away" if keepers and all(
+            name in lazy_iter_builtins and name not in infinite_iter_builtins for name in keepers
+        ) else ""
+
+    def stored_lambdas_err_or_warn(self, original, loc, used_names, keepers=(), **kwargs):
+        """Warn that the lambdas that the comprehension at loc stores, in what the given names are those of (see kept_exprs), all look up
+        the given variables of it once they're called."""
         plural = len(used_names) > 1
         return self.strict_err_or_warn(
             "every lambda that this comprehension makes will use the latest {values} of {names} when it's called, not the {ones} that it was made with"
-            " (use a statement lambda, as in 'def (...) => ...', which captures {them}, or partial application, as in 'f$({args})')".format(
+            " (use a statement lambda, as in 'def (...) => ...', which captures {them}, or partial application, as in 'f$({args})'{use_list})".format(
                 values="values" if plural else "value",
                 names=join_words(["'" + name + "'" for name in used_names], "and"),
                 ones="ones" if plural else "one",
                 them="their values" if plural else "its value",
                 args=", ".join(used_names),
+                use_list=self.use_list_hint(keepers),
             ),
             original,
             loc,
@@ -18399,12 +18902,27 @@ if TYPE_CHECKING:
         comp, = tokens
         return make_lazy_comp(loc, comp, self.with_f_str_exprs)
 
-    def chain_handle(self, loc, tokens):
+    def chain_handle(self, original, loc, tokens):
         """Process chain calls."""
         if len(tokens) == 1:
             return tokens[0]
         else:
-            return "_coconut_chain(" + make_lazy_list(loc, tokens, self.with_f_str_exprs, eager_names=True) + ")"
+            return "_coconut_chain(" + make_lazy_list(loc, tokens, self.with_f_str_exprs, eager_names=True, class_vars=self.class_vars_before(original, loc)) + ")"
+
+    def class_vars_before(self, original, loc):
+        """Get the names that the class body that the expression at loc is evaluated directly in is known to bind before the statement
+        that it's in, or None if it isn't in one. (What the headers of the blocks that it's in bind isn't known yet, nor is anything
+        for what's in an f-string.)"""
+        blocks = [kind for kind in self.parsing_context["expr_scope"] if kind in ("class", "function")]
+        if blocks[-1:] != ["class"] or self.inner_expr_scopes():
+            return None
+        scope = self.current_parsing_context("scope")
+        original, loc = outer_text(original, loc)
+        stmt_start = max(original.rfind("\n", 0, loc), original.rfind(";", 0, loc)) + 1
+        return [
+            name for name, bind_locs in scope["bindings"].items()
+            if any(bind_loc < stmt_start for bind_loc in bind_locs)
+        ]
 
     starts_with_namedexpr_regex = lazy_compile_regex(r"\w+\s*:=")
 
@@ -19163,39 +19681,46 @@ def {builder_name}({params}):
         start, end = int(start), int(end)
         uses = matcher.get_pattern_name_uses([pattern])
         source = original[start:end].strip()
-        fixed = source
         source_names = re.findall(r"[^\W\d]\w*", source, re.U)
         bad_names.sort(key=lambda name: source_names.index(name) if name in source_names else len(source_names))
-        is_fixable = non_syntactic_newline not in source
-        for name in bad_names:
-            num_uses = uses.get(name, 0)
-            new_name = "_" + name if num_uses > 1 else wildcard
-            fixed, num_replaced = self.underscore_pattern_name(fixed, name, new_name)
-            # (other uses could be in f-strings)
-            is_fixable = is_fixable and num_replaced >= max(num_uses, 1) and (new_name == wildcard or new_name not in source_names)
-            # (and a class or a dotted name is what it was before the pattern bound anything)
-            if num_replaced > num_uses and re.search(r"(?<![\w.])" + name + r"\s*[.(]", source, re.U):
-                is_fixable = False
         shown_names = ["'" + name + "'" for name in bad_names]
-        msg = "{names} {have} to start with '_', since names bound in a '{kind}' pattern can't be used outside of it{fix}".format(
+        msg = "{names} {have} to start with '_', since names bound in a '{kind}' pattern can't be used outside of it".format(
             names=shown_names[0] if len(shown_names) == 1 else ", ".join(shown_names[:-1]) + " and " + shown_names[-1],
             have="has" if len(shown_names) == 1 else "have",
             kind=kind,
-            fix=" (use '" + self.reformat(fixed, ignore_errors=True, for_display=True) + "')" if is_fixable else "",
         )
         callbacks = self.root_scope(self.current_parsing_context("scope"))["callbacks"]
-        callbacks.append(partial(
-            self.warn_inner_pattern_names,
-            callbacks,
-            (inner_text_key(original), start, end, kind),
-            msg,
-            original,
-            start,
-            ln=self.outer_ln,
-            noqa_able=True,
-            endpoint=start + len(source),
-            suggestion=tuple(self.reformat(text, ignore_errors=True) for text in (source, fixed)) if is_fixable else None,
-        ))
+        ln = self.outer_ln
+
+        def warn(all_meant):
+            """Add the warning to callbacks, where all_meant has which of the names are probably misspelled constants, as in
+            'x matches [Noen]' (see when_constants_known)."""
+            fixed = source
+            is_fixable = non_syntactic_newline not in source
+            for name in bad_names:
+                num_uses = uses.get(name, 0)
+                new_name = all_meant.get(name) or ("_" + name if num_uses > 1 else wildcard)
+                fixed, num_replaced = self.underscore_pattern_name(fixed, name, new_name)
+                # (other uses could be in f-strings)
+                is_fixable = is_fixable and num_replaced >= max(num_uses, 1) and (name in all_meant or new_name == wildcard or new_name not in source_names)
+                # (and a class or a dotted name is what it was before the pattern bound anything)
+                if num_replaced > num_uses and re.search(r"(?<![\w.])" + name + r"\s*[.(]", source, re.U):
+                    is_fixable = False
+            fix = (" (did you mean '{fixed}'?)" if all_meant else " (use '{fixed}')").format(fixed=self.reformat(fixed, ignore_errors=True, for_display=True)) if is_fixable else ""
+            callbacks.append(partial(
+                self.warn_inner_pattern_names,
+                callbacks,
+                (inner_text_key(original), start, end, kind),
+                msg + fix,
+                original,
+                start,
+                ln=ln,
+                noqa_able=True,
+                endpoint=start + len(source),
+                suggestion=tuple(self.reformat(text, ignore_errors=True) for text in (source, fixed)) if is_fixable else None,
+                is_guess=bool(all_meant) and is_fixable,
+            ))
+        self.when_constants_known(original, [name for name in bad_names if uses.get(name, 0) <= 1], warn)
 
     def warn_inner_pattern_names(self, callbacks, span, msg, *args, **kwargs):
         """Give the warning from check_inner_pattern_names for the pattern with the given span (see matches_pattern_spans) after everything
@@ -19254,11 +19779,22 @@ def {builder_name}({params}):
                     "'not {name}' never matches, since a bare name in a pattern matches anything;"
                     " to check that the value isn't equal to {name}, use 'not =={name}', or to check that it isn't an instance of {name}, use 'not {name}()'"
                 ).format(name=inner[0])
+                self.warn_bare_name_pattern(msg, original, int(start), inner[0], "not", endpoint=int(end))
             else:
-                msg = "the pattern after this 'not' always matches, so the 'not' pattern never does"
-            self.strict_err_or_warn(msg, original, int(start), noqa_able=True, endpoint=int(end))
+                self.strict_err_or_warn("the pattern after this 'not' always matches, so the 'not' pattern never does", original, int(start), noqa_able=True, endpoint=int(end))
             return
         self.check_inner_pattern_names(matcher, original, start, pattern, end, names, "not")
+
+    def warn_bare_name_pattern(self, msg, original, loc, name, before, **kwargs):
+        """Give the given warning about a pattern after before that's just the given name, saying so if that's probably a misspelled
+        constant."""
+        ln = self.outer_ln
+
+        def warn(all_meant):
+            """Give the warning."""
+            hint = " (or did you mean '" + before + " " + all_meant[name] + "'?)" if name in all_meant else ""
+            self.strict_err_or_warn(msg + hint, original, loc, ln=ln, noqa_able=True, **kwargs)
+        self.when_constants_known(original, [name], warn)
 
     def matches_test_handle(self, original, loc, tokens):
         """Process <item> [not] matches <pattern> boolean pattern tests (#253).
@@ -19305,9 +19841,14 @@ def {builder_name}({params}):
                     "'{matches_kwd} {name}' is always {result}, since a bare name in a pattern matches anything (and assigns to it);"
                     " to check for equality with {name}, use '{matches_kwd} =={name}', or to check that the value is an instance of {name}, use '{matches_kwd} {name}()'"
                 ).format(matches_kwd=matches_kwd, name=pattern[0], result=result)
+                self.warn_bare_name_pattern(msg, original, loc, pattern[0], matches_kwd)
             else:
-                msg = "'{matches_kwd}' pattern always matches, so the test is always {result}".format(matches_kwd=matches_kwd, result=result)
-            self.strict_err_or_warn(msg, original, loc, noqa_able=True)
+                self.strict_err_or_warn(
+                    "'{matches_kwd}' pattern always matches, so the test is always {result}".format(matches_kwd=matches_kwd, result=result),
+                    original,
+                    loc,
+                    noqa_able=True,
+                )
             inner_names = []
 
         # (what the function compiles to depends on the lambdas and comprehensions it's in; see loc_in_context)
@@ -20271,21 +20812,29 @@ if not TYPE_CHECKING:
                 # (that one gets a warning about the name, as in 'case int:')
                 if misread_type_message(original, pattern_loc, original[pattern_loc:pattern_endpoint].strip(), self.outer_data_type_fields) is not None:
                     break
-                self.strict_err_or_warn(
-                    "irrefutable pattern makes the remaining {what} unreachable (Python makes this a syntax error)".format(
-                        what="else" if is_last else "cases",
-                    ),
+                name = matches[0] if "var" in matches else wildcard
+                self.when_constants_known(original, [name] if original.startswith(name, pattern_loc) else [], partial(
+                    self.warn_irrefutable_case,
                     original,
                     pattern_loc,
-                    noqa_able=True,
-                    endpoint=pattern_endpoint,
-                )
+                    pattern_endpoint,
+                    "irrefutable pattern makes the remaining {what} unreachable (Python makes this a syntax error)".format(what="else" if is_last else "cases"),
+                    self.outer_ln,
+                ))
                 break
         self.check_covered_cases(
             original,
             [(case[0], [(case[1], ())], case[2] if len(case) == 4 else None) for case in cases[:num_reachable]],
             pattern_endpoints,
         )
+
+    def warn_irrefutable_case(self, original, loc, endpoint, msg, ln, all_meant):
+        """Give the given warning about the irrefutable pattern from loc to endpoint, where all_meant has what it was probably meant to
+        be if it's a misspelled constant (see when_constants_known)."""
+        suggestion = None
+        for suggestion in all_meant.items():
+            msg += "; the name '{}' matches anything and gets assigned to it (did you mean '{}'?)".format(*suggestion)
+        self.strict_err_or_warn(msg, original, loc, ln=ln, noqa_able=True, endpoint=endpoint, suggestion=suggestion, is_guess=suggestion is not None)
 
     def check_covered_cases(self, original, cases, pattern_endpoints=None, **kwargs):
         """Warn about cases that can never run since an earlier case matches everything that they do, where each case is (the
@@ -21873,6 +22422,7 @@ if not TYPE_CHECKING:
         matcher.left_out_var = self.get_temp_var("match_left_out", loc)
         matcher.match(matches, match_to_var)
         self.check_unsure_stmt_names(original, self.stmt_pattern_loc(original, loc), matcher, None, body, loop=self.loop_header_loc(original, loc))
+        self.check_kept_functions(original, loc, get_all_match_names(matches), item, body)
 
         match_code = matcher.build()
         match_error = self.matcher_error(original, loc, match_to_var, matcher)
@@ -22178,9 +22728,22 @@ async with {iter_item} as {temp_var}:
         if len(tokens) == 1:
             return tokens[0]
         else:
-            if self.strict and not allow_silent_concat and not self.has_noqa_comment(original, loc):
-                # (pointing at just the strings)
-                strings_match = self.implicit_concat_regex.match(original, loc)
+            # (pointing at just the strings)
+            strings_match = self.implicit_concat_regex.match(original, loc)
+            missing_comma = self.missing_comma_between(original, loc, strings_match.end()) if strings_match and len(tokens) == 2 else None
+            if missing_comma is not None:
+                source = original[loc:strings_match.end()]
+                first, between, second = re.match(r"([^" + unwrapper + r"]*" + unwrapper + r")(.*)(" + strwrapper + r".*)\Z", source, re.S).groups()
+                self.strict_err_or_warn(
+                    "there's no ',' between these two strings, which makes them one string, '{joined}' (did you mean to put a ',' between them?)".format(joined="".join(missing_comma)),
+                    original,
+                    loc,
+                    noqa_able=True,
+                    endpoint=strings_match.end(),
+                    suggestion=tuple(self.reformat(text, ignore_errors=True) for text in (source, first + ", " + second)) if not between.strip(" \t") else None,
+                    is_guess=True,
+                )
+            elif self.strict and not allow_silent_concat and not self.has_noqa_comment(original, loc):
                 self.strict_err(
                     "found implicit string concatenation (use explicit '+' instead) (add '# NOQA' to suppress)",
                     original,
@@ -22449,10 +23012,11 @@ async with {iter_item} as {temp_var}:
                     defs += info["get_defs"](later_scope_kind, qualified_names)
 
             code_bases = order_base + replace_names(bases, qualified_names)
-            protocol_def = "class " + protocol_var + type_param_defs + "(" + code_bases + ", _coconut.typing.Protocol" + protocol_subscript + "): pass"
+            # (type checkers see the decorator as typing.runtime_checkable)
+            protocol_def = "@_coconut.runtime_checkable\nclass " + protocol_var + type_param_defs + "(" + code_bases + ", _coconut.typing.Protocol" + protocol_subscript + "): pass"
             later_def = None
             if later_scope_kind is not None:
-                protocol_call = "_coconut.types.new_class({name!r}, ({bases}, _coconut.typing.Protocol{params}))".format(
+                protocol_call = "_coconut.runtime_checkable(_coconut.types.new_class({name!r}, ({bases}, _coconut.typing.Protocol{params})))".format(
                     name=protocol_var,
                     # (an alias can't be the base class of anything, only what it's an alias for can)
                     bases=replace_names(code_bases, [(name, name + ".__value__") for name, info in zip(needed_code, needed_infos) if info is not None]),
@@ -24231,6 +24795,8 @@ else:
             name_info["expr_assigned" if is_expr_assigned else "stmt_assigned"].add(outer_loc)
             if is_expr_assigned and outer_original is not original:
                 name_info["f_str_expr_assigned"].add((outer_loc, loc))
+            if not expr_setname and not outer_setname and current_pattern_start() is not None:
+                name_info["pattern_assigned"].add(outer_loc)
             # (assignments in the module's own scope, rather than to, say, the parameters of a function or lambda defined
             #  in it or the variables of a comprehension in it)
             assigned_scope = scope["parent"] if outer_setname else self.scope_assigned_to(scope)
