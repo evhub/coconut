@@ -710,14 +710,14 @@ def _coconut_func_eq(self, other):{COMMENT.the_eq_of_the_functions_that_Coconut_
             if _coconut.len(parts) != _coconut.len(other_parts):
                 return False
             for part, other_part in _coconut.zip(parts, other_parts):
-                if part is other_part:
-                    continue
                 cls = _coconut_type(part)
                 if cls is not _coconut_type(other_part):
                     return False
                 if cls in _coconut_plain_types:
-                    if part != other_part or (not part or cls is _coconut.complex) and _coconut.repr(part) != _coconut.repr(other_part):{COMMENT.zeros_can_have_different_signs}
+                    if not (part is other_part or part == other_part) or (not part or cls is _coconut.complex) and _coconut.repr(part) != _coconut.repr(other_part):{COMMENT.zeros_can_have_different_signs__which_GraalPy_says_are_the_same_object}
                         return False
+                    continue
+                if part is other_part:
                     continue
                 get_parts = _coconut_same_parts.get(cls)
                 if get_parts is None:

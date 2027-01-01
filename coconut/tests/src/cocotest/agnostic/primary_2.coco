@@ -5283,6 +5283,11 @@ def strict_func_eq_test() -> bool:
         nested_tup_1, nested_tup_2 = (nested_tup_1,), (nested_tup_2,)
     assert nested_1 == nested_2 != nested_3 and hash(nested_1) == hash(nested_2)
     assert const(nested_tup_1) == const(nested_tup_2) != const((nested_tup_1,)) and hash(const(nested_tup_1)) == hash(const(nested_tup_2))
+    # (take them apart one level at a time, since Pyodide's Python runs out of stack and crashes when it frees something nested this deeply at once)
+    while nested_1.args[0] != 1:
+        nested_1, nested_2, nested_3 = nested_1.args[0], nested_2.args[0], nested_3.args[0]
+    while nested_tup_1:
+        nested_tup_1, nested_tup_2 = nested_tup_1[0], nested_tup_2[0]
     assert const((1,) * 5000 + (1,)) == const((1,) * 5001) != const((1,) * 5000 + (True,)) and hash(const((1,) * 5001)) == hash(const((1,) * 5000 + (1,)))
     contains_itself = args_of$(k=1)
     contains_itself.keywords["k"] = contains_itself
