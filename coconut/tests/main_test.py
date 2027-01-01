@@ -9425,6 +9425,10 @@ from .missing import *
                     source_file.write(code)
             retcode, stdout, stderr = run(["coconut", "a.coco", "--display", "--no-write", "--no-cache"])
             assert retcode == 0 and "\\u2192 \xe9'" in stdout, (retcode, stdout[-1000:], stderr)
+            # (and --display shows the compiled code whether or not it has changed)
+            for _ in range(2):
+                retcode, stdout, stderr = run(["coconut", "a.coco", "--display", "--quiet", "--no-cache"])
+                assert retcode == 0 and "\\u2192 \xe9'" in stdout and not stderr, (retcode, stdout[-1000:], stderr)
             retcode, stdout, stderr = run(["coconut", "--ai-docs"])
             assert retcode == 0 and stdout and not stderr, (retcode, stderr)
             retcode, stdout, stderr = run(["coconut", "bad.coco", "--no-write", "--no-cache"])

@@ -1246,12 +1246,12 @@ class Command(object):
             if package is True and package_level == 0:
                 self.create_package(destdir)
 
-        foundhash = None if force else self.has_hash_of(destpath, code, package_level)
-        if foundhash:
+        unchanged_compiled = None if force else self.has_hash_of(destpath, code, package_level)
+        if unchanged_compiled:
             if show_unchanged:
                 logger.show_tabulated("Left unchanged", showpath(destpath), "(pass --force to overwrite).")
             if self.display:
-                logger.print(foundhash)
+                logger.print(unchanged_compiled)
             if run:
                 self.execute_file(destpath)
             if callback is not None:
@@ -1573,7 +1573,7 @@ class Command(object):
             sys.exit(self.exit_code)
 
     def has_hash_of(self, destpath, code, package_level):
-        """Determine if a file has the hash of the code."""
+        """Get the compiled code in a file if it has the hash of the code (or else False)."""
         if destpath is not None and os.path.isfile(destpath):
             with univ_open(destpath, "r") as opened:
                 compiled = opened.read()
@@ -1581,7 +1581,7 @@ class Command(object):
             if hashash is not None:
                 newhash = self.settings.genhash(code, package_level)
                 if hashash == newhash:
-                    return True
+                    return compiled
                 logger.log("old __coconut_hash__", hashash, "!= new __coconut_hash__", newhash)
         return False
 
