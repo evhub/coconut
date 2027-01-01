@@ -4475,7 +4475,7 @@ def primary_test_2_part_4() -> bool:
     assert by_class_pattern("two", 1, TwoMatchArgs) == ("no match", "no match")
     del two_match_args.y
     assert by_class_pattern("two", two_match_args, TwoMatchArgs) == ("no match", "no match")
-    assert_raises(=> by_class_pattern("one", NoMatchArgs(), NoMatchArgs), TypeError, err_has="too many positional args in class match (pattern requires 1; 'cls' only supports 0)")
+    assert_raises(=> by_class_pattern("one", NoMatchArgs(), NoMatchArgs), TypeError, err_has="too many positional args in class match (pattern requires 1; 'cls' only supports 0); match its attributes by name, as in 'cls(<attribute>=<pattern>)', or all of it, as in 'cls() as <name>'")
     assert by_class_pattern("none", NoMatchArgs(), NoMatchArgs) is True
     assert by_class_pattern("one", IntSubclass(5), IntSubclass) == 5
     assert by_class_pattern("star", IntSubclass(5), IntSubclass) == (5, ())

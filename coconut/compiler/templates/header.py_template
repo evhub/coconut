@@ -6491,7 +6491,7 @@ def _coconut_match_fields(item, cls, cls_name, num_pos, names=(), star=False, du
     if _coconut_type(match_args) is not _coconut.tuple:
         raise _coconut.TypeError("%s.__match_args__ must be a tuple" % (cls_name,))
     if _coconut.len(match_args) < num_pos:
-        raise _coconut.TypeError("too many positional args in class match (pattern requires %s; '%s' only supports %s)" % (num_pos, cls_name, _coconut.len(match_args)))
+        raise _coconut.TypeError("too many positional args in class match (pattern requires %s; '%s' only supports %s)" % (num_pos, cls_name, _coconut.len(match_args)) + ("" if match_args else "; match its attributes by name, as in '%s(<attribute>=<pattern>)', or all of it, as in '%s() as <name>'" % (cls_name, cls_name)))
     fields = []
     for attr in match_args if star or dubstar else match_args[:num_pos]:
         field = _coconut.getattr(item, attr, _coconut_sentinel)
