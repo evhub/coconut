@@ -64,6 +64,7 @@ from coconut.util import (
     update_old_kernel_file,
     get_ai_docs,
     ver_str_to_tuple,
+    retry_if_in_use,
 )
 from coconut._pyparsing import USE_COMPUTATION_GRAPH
 from coconut.terminal import (
@@ -8046,7 +8047,8 @@ print('{"generalDiagnostics": ["no threads"]}')
 
                         watch.stop(retcode=1)
             finally:
-                shutil.rmtree(watch_dir)
+                # (on Windows, what --watch had started can still be using it for a moment after it's killed)
+                retry_if_in_use(lambda: shutil.rmtree(watch_dir))
 
         def test_mypy_long_paths(self):
             # when the path is long (as those of temporary files on macOS always are), MyPy puts the message on the line after it
@@ -10288,7 +10290,8 @@ if __name__ == "__main__":
             call_python([main_py], assert_output="THIRD", convert_to_import=False)
             call_python([new_py], assert_output="NEW", convert_to_import=False)
         finally:
-            shutil.rmtree(watch_dir)
+            # (on Windows, what --watch had started can still be using it for a moment after it's killed)
+            retry_if_in_use(lambda: shutil.rmtree(watch_dir))
 
     if PY37:
         def test_kill_watch(self):
