@@ -17004,7 +17004,7 @@ def test_isinstance() -> bool:
             compiled = parse(f"{before}\nmatch {cls}() in x: pass", "lenient")
             assert f"_coconut.isinstance(_coconut_match_to_0, {cls})" in compiled, compiled
         compiled = parse("from m import A\nmatch A(y) in x: pass", "lenient")
-        assert "_coconut.isinstance(_coconut_match_to_0, A if _coconut_type(A) is _coconut_type else _coconut_checkable(A))" in compiled, compiled
+        assert "_coconut.isinstance(_coconut_match_to_0, A if TYPE_CHECKING or _coconut_type(A) is _coconut_type else _coconut_checkable(A))" in compiled, compiled
         compiled = parse("match m.A(y) in x: pass", "lenient")
         assert "_coconut_isinstance(_coconut_match_to_0, m.A)" in compiled, compiled
         # patterns don't use an isinstance that shadows the built-in one

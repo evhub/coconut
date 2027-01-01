@@ -9796,7 +9796,8 @@ if TYPE_CHECKING:
                 elif shown is not None:
                     new_cls = "_coconut_checkable(" + cls + ") if _coconut.at_runtime and not TYPE_CHECKING else " + shown
                 elif self.class_name_regex.match(cls):
-                    new_cls = cls + " if _coconut_type(" + cls + ") is _coconut_type else _coconut_checkable(" + cls + ")"
+                    # (without the TYPE_CHECKING, Pyright would narrow the class itself, or _coconut_type, which goes wrong in loops)
+                    new_cls = cls + " if TYPE_CHECKING or _coconut_type(" + cls + ") is _coconut_type else _coconut_checkable(" + cls + ")"
                 elif data_match is not None:
                     new_cls = "_coconut_checkable(" + cls + ")"
                 else:
