@@ -8721,6 +8721,9 @@ match a.b:
     constrained_data = parse("data P[T: (int, str)](x: T, y: str)\n", "lenient")
     assert constrained_data.count("(_coconut.typing.Tuple['_coconut.typing.Union[T, str]', ...], _coconut.data_fields_of[_coconut.typing.Tuple['T', 'str']]):") == 1 == constrained_data.count("(_coconut.typing.Tuple['T', 'str'], _coconut.data_fields):"), constrained_data
     assert "data_fields_of" not in parse("data P[T <: int](x: T, y: str)\n", "lenient")
+    # **_ in a data pattern doesn't put the rest of the fields in a dict that nothing uses
+    for rest, makes_dict in (("rest", True), ("_", False)):
+        assert ("_coconut.dict(" in parse("data P(x, y)\nmatch P(x=1, **" + rest + ") in P(1, 2): pass", "lenient")) is makes_dict, rest
     #  (a comment that's already there gets merged into that one, since type checkers only read the first one on a line)
     for own_ignore, merged_ignore in (
         ("type: ignore", "type: ignore"),
