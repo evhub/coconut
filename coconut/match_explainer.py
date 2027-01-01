@@ -781,6 +781,9 @@ class Explainer(object):
         if not self.once and not (surely_ran and self.frame_ended) or not isinstance(stmt, ast.Assign) or not isinstance(stmt.targets[0], ast.Name):
             return None
         name = stmt.targets[0].id
+        if name == match_to_kwargs_var:
+            # (it has a value either way)
+            return None
         assignments = self.assignments.get(name, ())
         if not all(assignment is stmt or any(assignment is other for other in self.didnt_run) for assignment in assignments):
             return None
@@ -1157,6 +1160,23 @@ class Explainer(object):
 
     def describe(self, node):
         """Get a Failure for the given check, which is known to have failed, or None if there isn't anything to say about it."""
+        # (what several cases check is '<check or length> if <what has to be true for that to make sense> else <something that fails>'; see
+        #  case_prefilters)
+        if isinstance(node, ast.Compare):
+            operands = [node.left] + node.comparators
+            for i, operand in enumerate(operands):
+                look = self.env.get(operand.id) if isinstance(operand, ast.Name) else None
+                while look is not None and isinstance(look.code, ast.IfExp) and is_constant(look.code.orelse):
+                    passes, _ = self.truth(look.code.test)
+                    if passes is None and look.value == constant_value(look.code.orelse):
+                        raise Unsure
+                    elif passes is False:
+                        return self.describe(look.code.test)
+                    operands[i] = look.code.body
+                    look = Look(look.value, code=look.code.body)
+            node = ast.Compare(operands[0], node.ops, operands[1:])
+        elif isinstance(node, ast.IfExp) and is_constant(node.orelse):
+            return self.describe(node.body if self.truth(node.test)[0] else node.test)
         names = names_in(node)
         if match_to_args_len_var in names or match_to_kwargs_var in names:
             return self.describe_args(node)
@@ -1274,6 +1294,11 @@ class Explainer(object):
     def describe_isinstance(self, item, cls):
         """Describe something that isn't an instance of what it has to be."""
         look = self.look(item)
+        # (what might not be a class could be a type alias)
+        if isinstance(cls, ast.IfExp):
+            cls = cls.body
+        if called_name(cls) == "checkable":
+            cls = cls.args[0]
         cls_name = code_of(cls)
         if is_coconut_attr(cls) and cls_name in needed_types:
             needs = needed_types[cls_name]
