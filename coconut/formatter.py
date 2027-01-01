@@ -137,13 +137,19 @@ unary_signs = ("-", "+", "~", "\u207b")
 
 _pipes = ("|>", "|*>", "|**>", "<|", "<*|", "<**|", "|?>", "|?*>", "|?**>", "<?|", "<*?|", "<**?|")
 _compositions = ("..", "..>", "<..", "..*>", "<*..", "..**>", "<**..", "..?>", "<?..", "..?*>", "<*?..", "..?**>", "<**?..")
-_augmentable = _pipes + _compositions + ("**", "//", "<<", ">>", "??", "::", "+", "-", "*", "/", "%", "@", "&", "|", "^")
 _unicode_ops = (
     "\u21d2", "\u2192", "\xd7", "\u2191", "\xf7/", "\xf7", "\u207b", "\u2260", "\xac=", "\u2264", "\u2286", "\u2265",
     "\u2287", "\u228a", "\u228b", "\u2229", "\u222a", "\xab", "\xbb", "\u2026", "\u21a6", "\u21a4", "*\u21a6",
     "\u21a4*", "**\u21a6", "\u21a4**", "?\u21a6", "\u21a4?", "?*\u21a6", "\u21a4*?", "?**\u21a6", "\u21a4**?",
     "\u2218", "\u2218>", "<\u2218", "\u2218*>", "<*\u2218", "\u2218**>", "<**\u2218", "\u2218?>", "<?\u2218",
     "\u2218?*>", "<*?\u2218", "\u2218?**>", "<**?\u2218",
+)
+# the operators that can have an = after them, as in x |>= f
+_augmentable = (
+    _pipes + _compositions + ("**", "//", "<<", ">>", "??", "::", "+", "-", "*", "/", "%", "@", "&", "|", "^")
+    + tuple(op for op in _unicode_ops if op not in (
+        "\u21d2", "\u2192", "\u207b", "\u2260", "\xac=", "\u2264", "\u2286", "\u2265", "\u2287", "\u228a", "\u228b", "\u2026",
+    ))
 )
 builtin_ops = frozenset(
     _pipes + _compositions + _unicode_ops
@@ -162,7 +168,8 @@ number_regex = re.compile(
     r"0[xX](?:_?[0-9a-fA-F])+[lL]?"
     r"|0[oO](?:_?[0-7])+[lL]?"
     r"|0[bB](?:_?[01])+[lL]?"
-    r"|(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE\u23e8][+-]?\d(?:_?\d)*)?[jJ]?",
+    # (the . of 1..> is part of the ..>)
+    r"|(?:\d(?:_?\d)*(?:\.(?!\.\??\*{0,2}>)(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE\u23e8][+-]?\d(?:_?\d)*)?[jJ]?",
     re.U,
 )
 whitespace_regex = re.compile(r"[ \t\x0c]+")
@@ -567,6 +574,22 @@ def scan_name(code, i):
     return i
 
 
+def in_def_header(tokens):
+    """Whether what comes after tokens is still the header of a definition at the end of them, as in 'def f(x: int)'."""
+    depth = 0
+    for tok in reversed(tokens):
+        if tok.kind == CLOSE:
+            depth += 1
+        elif tok.kind == OPEN:
+            depth -= 1
+        elif depth == 0:
+            if tok.kind in (COLON, SEMI, NEWLINE) or tok.text == "=":
+                return False
+            if tok.text == "def":
+                return True
+    return False
+
+
 def tokenize(code):
     """Split Coconut code (with only \\n newlines) into tokens."""
     custom_ops = find_custom_operators(code)
@@ -596,6 +619,10 @@ def tokenize(code):
 
         if limit == i:
             i, kind = custom_ops[i]
+            # (in a definition of a postfix operator, the = isn't part of it, as in def x <op>= x + 1)
+            if kind == CUSTOM_AUGASSIGN and not open_brackets and in_def_header(tokens):
+                i -= 1
+                kind = CUSTOM_OP
 
         elif c == "\n":
             kind = NEWLINE
@@ -648,7 +675,7 @@ def tokenize(code):
             i = number_match.end() if number_match is not None else i + 1
             kind = NUMBER
 
-        elif c == "(" and code[i + 1:i + 2] == "|" and not code.startswith(("(|)", "(|>", "(|*>", "(|*?", "(|**", "(|?", "(|="), i):
+        elif c == "(" and code[i + 1:i + 2] == "|" and not code.startswith(("(|)", "(|>", "(|*>", "(|*?", "(|**", "(|?"), i):
             i += 2
             kind = OPEN
 
@@ -698,7 +725,9 @@ def tokenize(code):
             else:
                 kind = OP
                 for length in range(max_builtin_op_len, 0, -1):
-                    if code[i:i + length] in builtin_ops:
+                    op = code[i:i + length]
+                    # (x|==y is an equality pattern after a |, rather than |= and then =, and x|>=>y is a lambda after a |>)
+                    if op in builtin_ops and not (op[:-1] in _augmentable and code.startswith(("==", "=>"), i + length - 1)):
                         i += length
                         break
                 else:
@@ -1498,11 +1527,22 @@ class Formatter(object):
     def keep_custom_operators(self):
         """Leave the spacing of each line as it was if its new spacing would change what's a custom operator in it
         (or make it declare one), since that depends on what's around it: after 'operator ++', the +s in 'a -++ b'
-        are unary operators, but those in 'a - ++b' would be the custom operator."""
-        def custom_ops(tokens):
-            return [(tok.kind, tok.text) for tok in tokens if tok.kind in custom_op_kinds]
+        are unary operators, but those in 'a - ++b' would be the custom operator. If all that it takes is spaces in
+        operator sections, as in '(. > 1)' after 'operator .>', they get those instead."""
         if not any(tok.kind in custom_op_kinds or tok.kind == NAME and tok.text == "operator" for tok in self.tokens):
             return
+        for line in self.lines_with_other_custom_ops():
+            for k, tok in enumerate(line.tokens):
+                if k > 0 and "section" in (tok.role, line.tokens[k - 1].role):
+                    tok.sep = " "
+        for line in self.lines_with_other_custom_ops():
+            for tok in line.tokens:
+                tok.sep = tok.ws
+
+    def lines_with_other_custom_ops(self):
+        """Get the lines that would have different custom operators in them with their new spacing."""
+        def custom_ops(tokens):
+            return [(tok.kind, tok.text) for tok in tokens if tok.kind in custom_op_kinds]
         respaced = "\n".join(
             "".join((tok.ws if k == 0 or line.verbatim else tok.sep) + tok.text for k, tok in enumerate(line.tokens))
             for line in self.lines
@@ -1510,17 +1550,14 @@ class Formatter(object):
         try:
             new_tokens = tokenize(respaced)
         except CoconutFormatError:
-            return
+            return []
         new_lines = [[]]
         for tok in new_tokens:
             if tok.kind == NEWLINE:
                 new_lines.append([])
             else:
                 new_lines[-1].append(tok)
-        for line, new_line in zip(self.lines, new_lines):
-            if custom_ops(line.tokens) != custom_ops(new_line):
-                for tok in line.tokens:
-                    tok.sep = tok.ws
+        return [line for line, new_line in zip(self.lines, new_lines) if custom_ops(line.tokens) != custom_ops(new_line)]
 
     # -------------------------------------------------------------------------------------------------------------------
     # BLANK LINES:

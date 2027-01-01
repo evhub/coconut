@@ -18487,6 +18487,17 @@ def test_formatter() -> bool:
         ("x=lambda x: x  # fmt: skip\ny=lambda x: x\n", "x=lambda x: x  # fmt: skip\ny = x => x\n"),
         # (whitespace at the end of a line doesn't keep what's after it from being fixed)
         ("x = 1  \n   \ny = lambda x: x\nz = (  \n  lambda x: x)\n", "x = 1\n\ny = x => x\nz = (\n    x => x)\n"),
+        # (every operator can be used in place, including Unicode ones)
+        ("x∪={1}\nx ×=2\nx÷/= 3\nx ↦=f\nx ∘>= g\n", "x ∪= {1}\nx ×= 2\nx ÷/= 3\nx ↦= f\nx ∘>= g\n"),
+        #  (but what's before an equality pattern isn't)
+        ("match x:\n    case 1|==y: pass\n    case (|==y|): pass\nx = (|=> y|)\n", "match x:\n    case 1 | ==y: pass\n    case (| ==y |): pass\nx = (| => y |)\n"),
+        #  (nor is what's before an implicit lambda)
+        ("f = xs |>=> g(_)\nh = f ..>=> g(_)\n", "f = xs |> => g(_)\nh = f ..> => g(_)\n"),
+        #  (nor is a custom operator in the definition of its postfix form)
+        ("operator <+>\n\n\ndef x <+>=x\ndef f(x): x <+>=x\n", "operator <+>\n\n\ndef x <+> = x\ndef f(x): x <+>= x\n"),
+        ("f = 1..>g ..> 1..real\n", "f = 1 ..> g ..> 1..real\n"),
+        # (a custom operator only keeps the spacing of the operators that would become it)
+        ("operator .>\nx=f((. > 1),a**2)\n", "operator .>\nx = f((. > 1), a**2)\n"),
         # (strings that splitting a line puts on lines of their own have a + between them, as they do if they already were)
         (
             "x = \"" + "a" * 40 + " \" \"" + "b" * 40 + " \" \"c\"\n",
