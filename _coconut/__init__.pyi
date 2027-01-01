@@ -321,6 +321,10 @@ class union_base:
     """Base class of the base classes of all unions."""
 class union_variant:
     """Base class of all union variants."""
+# (what makes type checkers look at a type before something else, which only code that only type checkers see uses, so this doesn't
+#  exist at runtime; see Compiler.recursive_union_types)
+_T_type_first = _t.TypeVar("_T_type_first")
+class type_first(_t.Generic[_T_type_first]): ...
 def union_variant_bases(from_bases: _t.Tuple[_t.Any, ...], *own_bases: _t.Any) -> _t.Tuple[_t.Any, ...]:
     """Get the base classes other than its union that a class variant with the given base classes has."""
 _T_named = _t.TypeVar("_T_named", bound=_t.Callable[..., _t.Any])
