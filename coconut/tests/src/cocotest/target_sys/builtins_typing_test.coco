@@ -2446,6 +2446,13 @@ def syntax_typing_test() -> bool:
     maybe_units = [Unit(Vec2(1, 2), 1, "a", None), Unit(Vec2(1, 2), 1, "b", 2)]
     if TYPE_CHECKING:
         assert_type(maybe_units |> filter$(.shield ..> (. matches int())) |> list, List[Unit])
+        # nor does one that type checkers see as returning Any, which could otherwise be a type guard
+        assert_type(maybe_units |> filter$(.hp ..> (. > 1)) |> list, List[Unit])
+        assert_type(maybe_units |> takewhile$(.name ..> (. == "a")) |> list, List[Unit])
+        assert_type(maybe_units |> (filter$(.hp ..> (. > 1)) ..> list), List[Unit])
+        assert_type(["a"] |> (filter$(len ..> (. > 1)) ..> list), List[str])
+        def untyped_pred(x) = x
+        assert_type(maybe_units |> filter$(untyped_pred) |> list, List[Unit])
         assert_type(maybe_units |> filter$((. matches int()) <.. .shield) |> list, List[Unit])
         has_shield: bool = (.shield ..> (. matches int()))(maybe_units[0])
     assert maybe_units |> filter$(.shield ..> (. matches int())) |> map$(.name) |> list == ["b"]
