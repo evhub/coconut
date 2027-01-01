@@ -4956,11 +4956,11 @@ def _coconut_data_reduce(self):
         reduced = (_coconut_base_makedata, (cls, _coconut.tuple(_coconut.tuple.__iter__(self)))){COMMENT.the_fields_even_if_the_data_type_iterates_over_something_else}
     return reduced + (state,) if state else reduced
 def _coconut_user_defines(cls, name):
-    """Whether the data type cls gets the method name from somewhere other than tuple and object, rather than from them or from derive_data_methods."""
+    """Whether the data type cls gets the method name from somewhere other than tuple and object, rather than from them or from derive_data_methods (or not having one, which is what None means for __iter_getitem__)."""
     for base in cls.__mro__:
         base_dict = _coconut.vars(base)
         if name in base_dict:
-            return base is not _coconut.tuple and base is not _coconut.object and not _coconut.getattr(base_dict[name], "_coconut_is_derived", False)
+            return base is not _coconut.tuple and base is not _coconut.object and not _coconut.getattr(base_dict[name], "_coconut_is_derived", False) and not (name == "__iter_getitem__" and base_dict[name] is None)
     return False
 def derive_data_methods(cls):
     """Class decorator for data types that derives the comparison and sequence methods that a data type doesn't define from the ones that it does, so that they're consistent with each other, rather than coming from the tuple of its fields.

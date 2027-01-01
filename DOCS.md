@@ -2848,8 +2848,8 @@ A very common thing to do in functional programming is to make use of function v
 (or)        => # boolean or
 (is)        => (operator.is_)
 (is not)    => (operator.is_not)
-(in)        => (operator.contains)
-(not in)    => # negative containment
+(in)        => (x, xs) => x in xs
+(not in)    => (x, xs) => x not in xs
 (assert)    => def (cond, msg=None) => assert cond, msg  # (but a better msg if msg is None)
 (raise)     => def (exc=None, from_exc=None) => raise exc from from_exc  # or just raise if exc is None
 # operator functions for multidimensional array concatenation use brackets:
@@ -5989,6 +5989,8 @@ This function is roughly equivalent to the following code, except that the actua
 def cartesian_product(*args, repeat=1):
     # cartesian_product('ABCD', 'xy') --> Ax Ay Bx By Cx Cy Dx Dy
     # cartesian_product(range(2), repeat=3) --> 000 001 010 011 100 101 110 111
+    if repeat < 0:
+        raise ValueError("repeat cannot be negative")
     pools = [tuple(pool) for pool in args] * repeat
     result = [[]]
     for pool in pools:
@@ -6146,7 +6148,10 @@ def tee(iterable, n=2):
     def gen(mydeque):
         while True:
             if not mydeque:             # when the local deque is empty
-                newval = next(it)       # fetch a new value and
+                try:
+                    newval = next(it)   # fetch a new value and
+                except StopIteration:
+                    return
                 for d in deques:        # load it to all the deques
                     d.append(newval)
             yield mydeque.popleft()

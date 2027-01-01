@@ -463,13 +463,8 @@ from coconut.builtins import lift_apart as real_lift_apart
 def f(*args, **kwargs) = (args, kwargs)
 for func in (lift_apart, real_lift_apart):
     assert func(f)((.+1), a=(.*2))(3, a=4) == f(4, a=8)
-    for args, kwargs in [((3, 4), {"a": 1}), ((3,), {}), ((3,), {"a": 1, "b": 2})]:
-        try:
-            func(f)((.+1), a=(.*2))(*args, **kwargs)
-        except (ValueError, KeyError, TypeError):
-            pass
-        else:
-            assert False, (func, args, kwargs)
+    for args, kwargs, error in [((3, 4), {"a": 1}, ValueError), ((3,), {}, KeyError), ((3,), {"a": 1, "b": 2}, KeyError)]:
+        assert safe_call(=> func(f)((.+1), a=(.*2))(*args, **kwargs)).error `isinstance` error, (func, args, kwargs)
 """),
     "xs_and_xsp1 = ident `lift(zip)` map$(=>_+1)": ("", "print(list(xs_and_xsp1([1, 2])), min_and_max([2, 1]), plus_and_times(3, 4))"),
     "first_false_and_last_true = (": ("", "print(first_false_and_last_true([1, 0, 2, 0]))"),
@@ -501,13 +496,18 @@ from coconut.builtins import cartesian_product as real_cartesian_product
 for func in (cartesian_product, real_cartesian_product):
     assert list(func("ABCD", "xy")) == [tuple(xs) for xs in "Ax Ay Bx By Cx Cy Dx Dy".split()]
     assert list(func(range(2), repeat=3)) == [tuple(map(int, xs)) for xs in "000 001 010 011 100 101 110 111".split()]
+    assert list(func([1], repeat=0)) == [()] and safe_call(=> list(func([1], repeat=-1))).error `isinstance` ValueError
 """),
     "def chain(*iterables):": ("", "assert list(chain('ABC', 'DEF')) == list('ABCDEF')"),
     # multi_enumerate, all_equal, tee, consume
     "enumerated_array = []": ("", "assert enumerated_array == [((0, 0), 1), ((0, 1), 2), ((1, 0), 3), ((1, 1), 4)]"),
     "original, temp = tee(original)": ("original = iter(range(8))", ""),
-    # (not until the end, where this one raises a RuntimeError on Python 3.7+)
-    "def tee(iterable, n=2):": ("import collections", "xs, ys = tee(iter([1, 2]))\nassert next(xs) == 1 == next(ys)"),
+    "def tee(iterable, n=2):": ("import collections", """
+from coconut.builtins import tee as real_tee
+for func in (tee, real_tee):
+    xs, ys, zs = func(iter([1, 2]), 3)
+    assert next(xs) == 1 == next(ys) and list(xs) == [2] == list(ys) and list(zs) == [1, 2] and list(xs) == []
+"""),
     "def consume(iterable, keep_last=0):": ("import collections", "assert consume(range(5), keep_last=2) |> list == [3, 4]"),
     # process_map and thread_map, collectby and mapreduce
     "thread_map(get_data_for_user, get_all_users()) |> list |> print": ("def get_data_for_user(user) = user * 2\ndef get_all_users() = [1, 2]", ""),

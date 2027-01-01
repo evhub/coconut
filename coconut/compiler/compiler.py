@@ -15796,8 +15796,12 @@ __slots__ = (){slots_type}
         if not any(self.data_body_overrides(body_code, shared_code, method_name) for method_name in ("__reduce__", "__reduce_ex__", "__getnewargs__", "__getnewargs_ex__")):
             own_methods.append("__reduce__ = _coconut_data_reduce")
         # (tuple doesn't have these, so any that the data type's other base classes define would otherwise be used, where object's
-        #  __reduce_ex__ goes through __reduce__)
-        for method_name, method_val in (("__reduce_ex__", "_coconut.object.__reduce_ex__"), ("__reversed__", "_coconut.data_reversed")) if has_bases else ():
+        #  __reduce_ex__ goes through __reduce__, and iterator slicing goes through __getitem__ if there's no __iter_getitem__)
+        for method_name, method_val in (
+            ("__reduce_ex__", "_coconut.object.__reduce_ex__"),
+            ("__reversed__", "_coconut.data_reversed"),
+            ("__iter_getitem__", "None"),
+        ) if has_bases else ():
             if not self.data_body_overrides(body_code, shared_code, method_name):
                 own_methods.append(method_name + " = " + method_val)
         # (type checkers already see the methods that these replace as having the types that they have)

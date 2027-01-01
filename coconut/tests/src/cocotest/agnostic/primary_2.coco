@@ -2006,12 +2006,15 @@ def consistent_iterators_test() -> bool:
         def __reversed__(self) = iter([2, 1])
     assert list(reversed(OnlyReversible())) == [2, 1] and next(reversed(OnlyReversible())) == 2
     # (a data type doesn't get its __reversed__ or its pickling from a class it inherits from, as for the other methods it has)
-    for from_wrong in (FromWrongMethods(1, 2), FromFromWrong(1, 2), WrongVariant(1, 2)):
+    for from_wrong in (FromWrongMethods(1, 2), FromFromWrong(1, 2), DerivedFromWrong(1, 2), WrongVariant(1, 2)):
         assert list(reversed(from_wrong)) == [2, 1] == list(py_reversed(from_wrong)), from_wrong
+        assert from_wrong$[0] == 1 == (.$[-2])(from_wrong) and list(from_wrong$[1:]) == [2], from_wrong
         for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
             assert pickle.loads(pickle.dumps(from_wrong, protocol)) == from_wrong, from_wrong
         assert copy_module.copy(from_wrong) == from_wrong == copy_module.deepcopy(from_wrong)
     assert list(reversed(NoFieldsFromWrong())) == [] and list(reversed(OwnReversed(1, 2))) == ["own"] == list(reversed(SharedReversed(1, 2)))
+    assert NoFieldsFromWrong()$[:] |> list == [] and FromOwnIterGetitem(1, 2)$[1] == 2 and OwnItems(1, 2)$[2] == 20
+    assert OwnIterGetitem(1, 2)$[0] == ("own", 0) == SharedReversed(1, 2)$[0] and SubIterGetitem(1, 2)$[0] == ("sub", 0)
     assert list(reversed(OwnItems(1, 2))) == [20, 10, 0] and pickle.loads(pickle.dumps(OwnItems(1, 2))) == "own"
 
     # nothing that looks at an object changes what it's equal to or its hash
@@ -5108,6 +5111,7 @@ class WrongMethods:
     def __len__(self) = 5
     def __iter__(self) = iter(["wrong"])
     def __getitem__(self, i) = "wrong"
+    def __iter_getitem__(self, i) = "wrong"
     def __reduce__(self) = (str, ("wrong",))
     def __reduce_ex__(self, protocol) = (str, ("wrong",))
 
@@ -5122,16 +5126,31 @@ data FromFromWrong(x, y) from from_wrong_methods
 
 data NoFieldsFromWrong from wrong_methods
 
+@derive_data_methods
+data DerivedFromWrong(x, y) from wrong_methods
+
 union WrongUnion from wrong_methods:
     data WrongVariant(x, y)
 
 data OwnReversed(x, y) from wrong_methods:
     def __reversed__(self) = iter(["own"])  # NOQA
 
+data OwnIterGetitem(x, y) from wrong_methods:
+    def __iter_getitem__(self, i) = ("own", i)  # NOQA
+
+own_iter_getitem: Any = OwnIterGetitem
+
+data FromOwnIterGetitem(x, y) from own_iter_getitem
+
+class SubIterGetitem(FromWrongMethods):
+    __slots__ = ()
+    def __iter_getitem__(self, i) = ("sub", i)
+
 union SharedReversedUnion from wrong_methods:
     data SharedReversed(x, y)
     with:
         def __reversed__(self) = iter(["own"])  # NOQA
+        def __iter_getitem__(self, i) = ("own", i)
 
 @derive_data_methods
 data OwnItems(x, y) from wrong_methods:
