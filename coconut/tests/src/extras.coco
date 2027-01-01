@@ -5176,7 +5176,26 @@ line 6''')
         "def f():\n    data abc(1) or int() = 1\n    return 2",
     ):
         assert_raises(=> parse(undefined_code, "block"), CoconutStyleError, err_has="found undefined name 'abc'")
+    # (nor does a passthrough in an expression, and the parameters of a function in one are only defined in its block)
+    for undefined_code in (
+        "x = \\(abc.x) + abc",
+        "\\\\cdef int f(int abc) except -1:\n    return abc\nprint(abc)",
+        "\\\\cdef f(x):\n    return abc\n\\\\cdef g(abc):\n    return abc",
+        "\\\\cdef class A(abc):\n    pass\nabc()",
+    ):
+        assert_raises(=> parse(undefined_code, "block"), CoconutStyleError, err_has="found undefined name 'abc'")
     for defined_code in (
+        "\\\\cdef f(abc):\n    return abc |> print",
+        "\\\\cdef int f(x, int y, *args, double abc=(1)) except -1:\n    if x:\n        for z in y:\n            def g(w) = f'{abc + w}'\n            print(f, args, g)",
+        "if 1 == 1:\n    \\\\cdef f(abc): # comment\n        return abc",
+        "\\\\cdef f(x,\n        abc):\n    return abc",
+        "\\\\cdef abc(x):\n    return x\nabc(1)",
+        "\\\\cdef int x, abc\nprint(abc)",
+        "\\\\for abc in range(10):\n    print(abc)\nprint(abc)",
+        "\\\\with open('x') as abc:\n    print(abc)\nprint(abc)",
+        "\\\\from x cimport *\nabc",
+        "\\(\nimport abc\n)\nabc.x",
+        "def f(x):\n    \\\\abc = 1\n    return x + abc",
         "data abc(x)\ndata abc(y) = abc(1)",
         "data abc(x=1): y = 1\nabc",
         "match data abc(x=1): y = 1\nabc",

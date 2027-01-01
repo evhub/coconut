@@ -448,7 +448,7 @@ _Note: Periods are optional in target specifications, such that the target `27` 
 If the `--strict` (`-s` for short) flag is enabled, Coconut will perform additional checks on the code being compiled. It is recommended that you use the `--strict` flag if you are starting a new Coconut project, as it will help you write cleaner code. Most of these checks can be disabled on a line-by-line basis by adding `# NOQA` or `# noqa` comments (the error message will say whether `NOQA` is supported). Specifically, the extra checks done by `--strict` are:
 
 - disabling deprecated features (making them entirely unavailable to code compiled with `--strict`),
-- errors instead of warnings on undefined names (unless a backslash is used to escape the name, or they have a `# NOQA` or `# noqa` comment),
+- errors instead of warnings on undefined names (unless a backslash is used to escape the name, they have a `# NOQA` or `# noqa` comment, or a [code passthrough](#code-passthrough) could define them),
 - errors instead of warnings on unused imports (unless they have a `# NOQA` or `# noqa` comment; imports of names that are in `__all__`, ones like `from a import b as b`, and relative ones like `from .a import b` in a package's `__init__` file are exports, so they're never unused),
 - errors instead of warnings on redefining previously imported names (unless a backslash is used to escape the imported name; an assignment in a branch that can't run after the import, such as a fallback in `except ImportError:` or `else:` for an import in `try:` or `if`, or outside the function or class the import is in, doesn't redefine it),
 - errors instead of warnings when overwriting built-ins (unless a backslash is used to escape the built-in name),

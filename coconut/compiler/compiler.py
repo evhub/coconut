@@ -1490,6 +1490,9 @@ class Compiler(Grammar, CompilerSettings):
         self.known_star_imports = set()
         self.global_names = set()
         self.passthrough_names = set()
+        # the names in passthroughs that are whole statements, which could define them, other than the ones in the parentheses of a
+        #  header, as in '\\cdef f(x):', which are only defined in its block (see is_passthrough_param)
+        self.passthrough_defined_names = set()
         # whether the exception groups have to be global variables of the module (see exc_group_proc)
         self.binds_exc_groups = False
         # whether globals() is used in a way that could define names (as in 'globals().update(...)')
@@ -2252,7 +2255,8 @@ class Compiler(Grammar, CompilerSettings):
         """Show the code passthrough with the given reference data as it was written."""
         text = ref[0] if isinstance(ref, tuple) else ref
         if is_line:
-            return "\\\\" + (ref[2] if isinstance(ref, tuple) else "") + text
+            # (see wrap_passthrough)
+            return "\\\\" + (ref[2] if isinstance(ref, tuple) and len(ref) > 2 else "") + text
         return "\\(" + text + ")"
 
     def compiled_as_written(self, code):
@@ -5982,6 +5986,28 @@ class Compiler(Grammar, CompilerSettings):
         self.set_skips(skips)
         return "".join(out)
 
+    # a header with parentheses in a passthrough, as in 'cdef int f(int x) except -1:'
+    passthrough_header_regex = lazy_compile_regex(r"([^(]*\w)[ \t]*\((.*)\)([^()]*:)\s*(?:#.*)?\Z", re.S)
+    # what defines names that aren't in it
+    passthrough_star_import_regex = lazy_compile_regex(r"\b(?:c?import[ \t]*\(?[ \t]*\*|include\b)")
+
+    def note_passthrough_names(self, text, is_stmt):
+        """Keep track of the names that a passthrough of the given text, which is a whole statement if is_stmt, has in it."""
+        self.passthrough_names.update(word_regex.findall(text))
+        if is_stmt:
+            header_match = self.passthrough_header_regex.match(text)
+            self.passthrough_defined_names.update(word_regex.findall(text if header_match is None else header_match.group(1) + header_match.group(3)))
+            if self.passthrough_star_import_regex.search(text):
+                self.globals_modified = True
+
+    def is_passthrough_param(self, original, loc, name):
+        """Determine whether what's at loc is in the block of a passthrough that has the given name in it, as in '\\\\cdef f(x):'."""
+        for _, line in block_starts(original, loc):
+            hidden_match = self.hidden_code_regex.match(strip_line(line))
+            if hidden_match is not None and hidden_match.group(1).startswith("\\") and name in word_regex.findall(self.ref_as_written(hidden_match)):
+                return True
+        return False
+
     def passthrough_proc(self, inputstring, **kwargs):
         """Process python passthroughs."""
         # passthroughs are rare, so short-circuit if we know there are none
@@ -6006,7 +6032,7 @@ class Compiler(Grammar, CompilerSettings):
                     source_indent = line[:len(line) - len(line.lstrip(" \t"))]
                     out.append(self.wrap_passthrough(found, multiline, source_indent=source_indent))
                     self.user_passthrough = True
-                    self.passthrough_names.update(word_regex.findall(found))
+                    self.note_passthrough_names(found, is_stmt=not inputstring[line_start:i - len(found) - 2].strip())
                     found = None
                     hold = None
                     count = None
@@ -26486,6 +26512,8 @@ else:
         # keywords that can be used as names (e.g. where) might have been speculatively
         #  parsed as names when they're actually being used as keywords (e.g. x = where:)
         if name in reserved_vars and original[loc + len(name):].lstrip(" \t").startswith(":"):
+            return False
+        if name in self.passthrough_defined_names or name in self.passthrough_names and self.is_passthrough_param(*outer_text(original, loc) + (name,)):
             return False
         # code that handles the NameError is there to find out whether the name is defined, as in 'try: unicode'
         if in_try_for_name_error(*outer_text(original, loc)):
