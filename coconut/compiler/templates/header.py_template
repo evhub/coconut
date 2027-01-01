@@ -2056,14 +2056,28 @@ def _coconut_field_round_trips(cls, name):
                 return not _coconut.namedtuple_fields_use_overrides or _coconut.all(_coconut.next(b for b in cls.__mro__ if method in b.__dict__) is _coconut.tuple for method in ("__getitem__", "__len__"))
             return _coconut.getattr(_coconut.getattr(base.__dict__[name], "fget", None), "__name__", None) == "data_field_get"{COMMENT.or_the_getter_that_data_types_get_where_namedtuples_go_through_getitem}
     return False
+def _coconut_update_indexer(obj, step):
+    """Get the given attribute of obj if it's an indexer, such as the loc or iloc of a pandas or xarray object, whose items are those of obj, so that setting them changes obj, and otherwise None."""
+    if _coconut_get_base_module(obj) not in _coconut.pandas_modules + _coconut.xarray_modules:
+        return None
+    indexer = _coconut.getattr(obj, step)
+    if _coconut.hasattr(indexer, "__setitem__") and _coconut.any(_coconut.getattr(indexer, owner, None) is obj for owner in ("obj", "data_array", "dataset")):
+        return indexer
+    return None
 def _coconut_update_new_copy(obj, updates):
     """Make the copy of obj that the given updates get applied to. That's what copy.copy gives, except when they set the items of an array from a library where that shares its items with obj."""
+    for path, _, _ in updates:
+        if _coconut.len(path) > 1 and _coconut.isinstance(path[1], _coconut.list) and not _coconut.isinstance(path[0], _coconut.list) and _coconut_update_indexer(obj, path[0]) is not None:
+            return obj.copy(deep=True)
     indices = [path[0][0] for path, _, _ in updates if _coconut.isinstance(path[0], _coconut.list)]
     if indices:
         obj_module = _coconut_get_base_module(obj)
-        if obj_module in _coconut.xarray_modules:
-            if not _coconut.hasattr(obj, "copy"):{COMMENT.the_loc_of_an_array_which_sets_that_arrays_items}
-                return obj
+        if obj_module in _coconut.pandas_modules + _coconut.xarray_modules and not _coconut.hasattr(obj, "copy"):{COMMENT.the_loc_of_an_array_which_sets_that_arrays_items}
+            return obj
+        if obj_module in _coconut.pandas_modules:
+            if not _coconut.hasattr(obj, "apply"):{COMMENT.a_pandas_array}
+                return obj.copy()
+        elif obj_module in _coconut.xarray_modules:
             if _coconut.hasattr(obj, "ndim") or _coconut.any(_coconut.isinstance(index, _coconut.abc.Mapping) for index in indices):{COMMENT.a_Dataset_has_arrays_as_its_items_unless_its_indexed_with_positions}
                 return obj.copy(deep=True)
         elif obj_module in _coconut.numpy_modules:
@@ -2097,6 +2111,8 @@ def _coconut_update_copy(obj, new_obj, updates, items_only=False):
         if is_item:
             key = step[0]
             new_obj[key] = _coconut_update_value(new_obj[key] if needs_old else _coconut_sentinel, step_updates)
+        elif _coconut.len(updates[i][0]) > 1 and _coconut.isinstance(updates[i][0][1], _coconut.list) and _coconut_update_indexer(new_obj, step) is not None:
+            _coconut_update_copy(obj, _coconut.getattr(new_obj, step), step_updates)
         else:
             _coconut.setattr(new_obj, step, _coconut_update_value(_coconut.getattr(new_obj, step) if needs_old else _coconut_sentinel, step_updates))
         i = j
@@ -2208,6 +2224,10 @@ def _coconut_update(obj, *updates, **kwargs):
             new_items = _coconut.dict(obj)
             _coconut_update_copy(obj, new_items, updates, items_only=True)
             return obj | new_items
+        if _coconut.len(updates) > 1 and _coconut_get_base_module(obj) in _coconut.xarray_modules:{COMMENT.what_one_update_puts_in_it_is_shared_so_the_next_one_cant_change_it}
+            for update in updates:
+                obj = _coconut_update(obj, update)
+            return obj
         new_obj = _coconut_update_new_copy(obj, updates)
         if new_obj is obj:
             raise _coconut_update_error(obj, updates[0][0][0], " without mutating it, since copy.copy doesn't make a new copy of it")
