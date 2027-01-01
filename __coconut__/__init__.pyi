@@ -2295,13 +2295,15 @@ _coconut_generic = _t.Union[
 
 # what comes after the first function in a composition, as (func, number of stars, whether none-aware)
 _coconut_then = _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]]
-_coconut_then_or_generic = _t.Tuple[_t.Union[_coconut_generic, _t.Callable[[_T], _U]], _t.Literal[0], _t.Literal[False]]
+_coconut_then_generic = _t.Tuple[_coconut_generic, _t.Literal[0], _t.Literal[False]]
 _coconut_then_or_generic_func = _t.Tuple[_t.Union[_coconut_generic_func, _t.Callable[[_T], _U]], _t.Literal[0], _t.Literal[False]]
 _coconut_none_then = _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[True]]
 _coconut_star_then = _t.Tuple[_Callable, _t.Literal[1, 2], bool]
 _coconut_star_or_none_then = _t.Union[_coconut_star_then, _t.Tuple[_Callable, _t.Literal[0], _t.Literal[True]]]
-# (not using _coconut_star_or_none_then, since MyPy doesn't find the type variables with a union in a union)
-_coconut_then_or_unchecked = _t.Union[_coconut_then_or_generic[_T, _U], _coconut_star_then, _t.Tuple[_Callable, _t.Literal[0], _t.Literal[True]]]
+# (not using _coconut_star_or_none_then, since MyPy doesn't find the type variables with a union in a union; for Pyright, generic
+#  functions have a tuple of their own, and after _coconut_then, since it would otherwise take every lambda and implicit partial to
+#  be generic, and so not check what comes after them)
+_coconut_then_or_unchecked = _t.Union[_coconut_then[_T, _U], _coconut_then_generic, _coconut_star_then, _t.Tuple[_Callable, _t.Literal[0], _t.Literal[True]]]
 _coconut_then_or_unchecked_func = _t.Union[_coconut_then_or_generic_func[_T, _U], _coconut_star_then, _t.Tuple[_Callable, _t.Literal[0], _t.Literal[True]]]
 _coconut_any_then = _t.Tuple[_Callable, int, bool]
 

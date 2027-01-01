@@ -5096,6 +5096,8 @@ async def main() -> None:
 
 composition_snip = '''
 import typing
+import decimal
+from fractions import Fraction
 def show(x: int) -> str = str(x)
 def inc(x: int) -> int = x + 1
 def shout(x: str) -> str = x + "!"
@@ -5108,6 +5110,7 @@ class Num:
     def __init__(self, x: int):
         self.x = x
     def plus(self, y: int) -> int = self.x + y
+    def to[T](self, cls: type[T], default: T? = None) -> T = cls()
 class FromAny(typing.Any):
     def __init__(self, x: int, y: int): ...
 
@@ -5142,6 +5145,15 @@ f23 = (
 )
 f24 = max ..> show ..> inc  # ERR
 f25 = 5 ..> inc  # ERR
+# (classes as a method's arguments don't keep type checkers from seeing what the method returns)
+f26 = Num ..> .to(str) ..> inc  # PYRIGHT
+f27 = Num ..> .to(Num) ..> .no_such_method()  # PYRIGHT
+f28 = Num ..> .to(Fraction) ..> shout  # PYRIGHT
+f29 = Num ..> .to(decimal.Decimal) ..> shout  # PYRIGHT
+f30 = Num ..> .plus(str)  # ERR
+f31 = safe_call$(inc) ..> .expect_error(ValueError) ..> .no_such_method()  # PYRIGHT
+f32 = show ..> .upper() ..> inc  # PYRIGHT
+f33 = Num ..> (n => n.plus(1)) ..> shout  # PYRIGHT
 
 # functions that do
 g1: int -> str = inc ..> inc ..> show ..> shout
@@ -5165,6 +5177,21 @@ g16: int -> int? = inc ..> find ..?> inc ..> ident
 g17: int -> FromAny = FromAny$(?, 1)  # (a class that inherits from an unknown one could be anything)
 g18: int -> str = FromAny$(?, 1) ..> str ..> shout
 g12("a")  # ERR
+g19: int -> int = Num ..> .to(str) ..> shout ..> len ..> Num ..> .to(Num, default=Num(1)) ..> .plus(1)
+g20: int -> int = Num ..> .to(Fraction) ..> .numerator
+g21 = safe_call$(inc) ..> .expect_error(ValueError, KeyError) ..> .result_or(None)
+# what's known about a variable isn't known in a lambda, so type checkers don't see one that uses it
+def in_loop(y: int?, xs: int[]) -> list[int]:
+    found: list[int] = []
+    while y is not None:
+        found += xs |> map$(Num ..> .plus(y)) |> list
+        y = y - 1 if y > 0 else None
+    return found
+class InClass:
+    Inner = str
+    shouted = Num ..> .to(Inner) ..> shout
+    match int(Limit) in 1:
+        over = Num ..> .plus(Limit) ..> inc
 '''
 
 data_ops_snip = '''

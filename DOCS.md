@@ -2776,8 +2776,8 @@ All of these (other than an implicit partial on the right of `and` or `or`, as i
 
 Type checkers treat these implicit partials like the equivalent lambdas, so a misspelled attribute is an error:
 
-- **Attribute accesses and method calls** are seen that way so long as any method arguments are literals, e.g. `.split(",")`. [Pyright](#type-checking) gives them their types from where they're used: in `points |> map$(.x) |> list`, for example, the result is a list of whatever type the points' `x` attribute has (MyPy, which also sees the `attrgetter`, makes it a list of `Any`).
-- **Chains** (e.g. `.items[0].name.upper()`), and any other indexing implicit partial with an attribute, more than one index, or iterator indexing (e.g. `.x[0]`, `.[0][1:]`, or `.$[0]`), are seen that way so long as their indices are literals.
+- **Attribute accesses and method calls** are seen that way so long as any method arguments are literals or classes, e.g. `.split(",")` or `.expect_error(ValueError)`. [Pyright](#type-checking) gives them their types from where they're used: in `points |> map$(.x) |> list`, for example, the result is a list of whatever type the points' `x` attribute has (MyPy, which also sees the `attrgetter`, makes it a list of `Any`).
+- **Chains** (e.g. `.items[0].name.upper()`), and any other indexing implicit partial with an attribute, more than one index, or iterator indexing (e.g. `.x[0]`, `.[0][1:]`, or `.$[0]`), are seen that way so long as their indices are literals or classes.
 - **A single index**, like `.[0]`, gets the type of indexing with that index. On a tuple, that's the type of the item at that index if it's `0`, `1`, `2`, `3`, or `-1`, so `pairs |> map$(.[1])` gets the second items' type, and otherwise `Any`.
 
 At runtime, they're still `operator.attrgetter`, `operator.methodcaller`, or similar objects (or, for a chain that needs more than one of them, their [composition](#function-composition)), which, unlike a lambda, can be pickled (e.g. to send them to another process with [`process_map`](#process_map-and-thread_map)).

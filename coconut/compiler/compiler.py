@@ -12145,6 +12145,40 @@ if TYPE_CHECKING:
         including slices with literal bounds."""
         return self.is_literal_methodcaller_args(self.literal_slice_regex.sub(r"\1", args))
 
+    # the (possibly dotted) names that an expression uses, other than those of its keyword arguments
+    used_name_regex = lazy_compile_regex(r"(?<![\w.])[^\W\d]\w*(?:\s*\.\s*[^\W\d]\w*)*(?!\w|\s*=(?!=))", re.U)
+
+    # a (possibly dotted) name like a class's, but not one in all caps, which could be a variable's
+    imported_class_regex = lazy_compile_regex(r"(?:.*\.)?\s*_*[A-Z][^\W_]*[a-z][^\W_]*\Z", re.U | re.S)
+
+    def is_class_in_lambda(self, name):
+        """Whether, as far as what's been parsed up to now, the given (possibly dotted) name is that of a built-in class, a class
+        that this module defines, or something imported that's named like a class, so that type checkers know just as much about it
+        inside of a lambda (unlike a variable, whose type they can know more about in the code around the lambda)."""
+        info = self.name_info.get(name.split(".")[0].strip())
+        if info is None:
+            return name in builtin_classes
+        # (names are also recorded as assigned where the parser tried them as, e.g., lambda parameters, and as both imported and
+        #  assigned where they're imported)
+        assigned_locs = info["assigned"] - info["referenced"]
+        if info["imported"]:
+            return len(info["imported"]) == len(assigned_locs) == 1 and self.imported_class_regex.match(name) is not None
+        elif assigned_locs:
+            return len(assigned_locs) == 1 and self.class_names is not None and name in self.class_names
+        else:
+            return name in builtin_classes
+
+    def means_same_in_checked_lambda(self, args):
+        """Determine whether type checkers can be shown the given arguments of an implicit partial in a lambda, since they're all
+        literals or the only names that they use are those of classes."""
+        args = self.literal_slice_regex.sub(r"\1", args)
+        return self.is_literal_methodcaller_args(args) or (
+            self.is_lambda_safe_expr(args)
+            and all(name in const_vars or self.is_class_in_lambda(name) for name in self.used_name_regex.findall(self.with_f_str_exprs(args)))
+            # (a passthrough could have anything in it)
+            and "\\" not in args
+        )
+
     def implicit_partial_handle(self, tokens):
         """Process attribute access, method call, and/or indexing implicit partials (e.g. .a, .m(x), .[0], or .a[0].m(x))."""
         steps = implicit_partial_split(tokens)
@@ -12152,8 +12186,8 @@ if TYPE_CHECKING:
         # type checkers see the equivalent lambda, which gets its argument's type from the context (e.g. in xs |> map$(.x)),
         #  rather than attrgetter/methodcaller, which return Any; but the runtime keeps attrgetter/methodcaller (and
         #  itemgetter, Coconut's own indexing objects, and compositions of those), which (unlike lambdas) can be pickled, as
-        #  with process_map; a method's arguments and an index are only put in the lambda when they're literals, since in a
-        #  class body a lambda can't see the class's names (and it can't contain e.g. await or a walrus)
+        #  with process_map; a method's arguments and an index are only put in the lambda when they mean the same thing there,
+        #  which, e.g., a variable might not, since type checkers forget what they know about it from the code around the lambda
         #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
         #  (a single plain index (e.g. .[0]) is left as operator.itemgetter, since its stub already gives it the type of
         #  indexing with its index, including when it's called directly (where pyright gives a lambda assigned in a ternary
@@ -12161,8 +12195,8 @@ if TYPE_CHECKING:
         if (
             not (len(steps) == 1 and steps[0][:2] == ("index", "["))
             and all(
-                self.is_literal_index_args(step[2]) if step[0] == "index"
-                else self.is_lambda_safe_attr_path(step[1]) and (step[0] == "attr" or not step[2] or self.is_literal_methodcaller_args(step[2]))
+                self.means_same_in_checked_lambda(step[2]) if step[0] == "index"
+                else self.is_lambda_safe_attr_path(step[1]) and (step[0] == "attr" or not step[2] or self.means_same_in_checked_lambda(step[2]))
                 for step in steps
             )
         ):
