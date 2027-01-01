@@ -2192,4 +2192,32 @@ def tco_test() -> bool:
     assert counted_countdown(10_000) == 0
     assert len(counted_calls) == 4 + 10_001
     assert pattern_walker().walk(10_000) == "walked"
+
+    # patterns that never match data types from other files (which type checkers report too)
+    if not TYPE_CHECKING:
+        import warnings
+        class leaf_child(leaf)
+        def never_warnings(f, *args):
+            """Call f twice with each of args, and get what it returns and what the warnings about patterns that never match that it
+            gives say is wrong with them."""
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                results = [(f(arg), f(arg))[1] for arg in args]
+            return results, [str(w.message).split("since it ")[1].split(" (data patterns")[0] for w in caught if issubclass(w.category, CoconutWarning)]
+        def empty_node(x) = x matches node()
+        def one_node(x) = x matches node(_)
+        def named_node(x) = x matches node(r=_)
+        def three_node(x) = x matches node(_, _, _)
+        assert never_warnings(empty_node, node(1, 2)) == ([False], ["leaves out the required fields 'l', 'r' of 'node'"] * 2)
+        assert never_warnings(one_node, node(1, 2)) == ([False], ["leaves out the required field 'r' of 'node'"] * 2)
+        assert never_warnings(named_node, node(1, 2)) == ([False], ["leaves out the required field 'l' of 'node'"] * 2)
+        assert never_warnings(three_node, node(1, 2)) == ([False], ["has more positional patterns than the 2 fields of 'node'"] * 2)
+        #  (but not about ones that could match something else, or that weren't tried on one)
+        assert never_warnings(x => x matches TwoFields(_), TwoFields(1), TwoFields(1, 3)) == ([True, False], [])
+        assert never_warnings(x => x matches TwoFields(1), TwoFields(2)) == ([False], [])
+        assert never_warnings(x => x matches manyvec(_, _), manyvec(1, 2), manyvec(1)) == ([True, False], [])
+        assert never_warnings(x => x matches node(1, 1), node(1, 2)) == ([False], [])
+        assert never_warnings(x => x matches (class node() and node(**_) and node(*_)), node(1, 2)) == ([True], [])
+        assert never_warnings(empty_node, leaf(1), empty(), None) == ([False] * 3, [])
+        assert never_warnings(x => x matches leaf(), leaf_child(1)) == ([False], [])
     return True

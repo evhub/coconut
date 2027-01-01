@@ -6459,6 +6459,23 @@ class _coconut_except_star{object}:{COMMENT.what_except_star_clauses_compile_to_
 def _coconut_is_data_type(cls):
     """Whether cls is a data type (or a tuple of them)."""
     return _coconut.getattr(cls, "{is_data_var}", False) or _coconut.isinstance(cls, _coconut.tuple) and _coconut.all(_coconut.getattr(c, "{is_data_var}", False) for c in cls)
+def _coconut_warn_never_matches(cls, cls_name, num_pos, names):
+    """Warn if the data pattern for the data type cls, called cls_name, that's being matched by what called what called this, which is one without a star that didn't match, could never match a cls, unless cls is from the same module, since then the compiler has already checked it."""
+    get_frame = _coconut.getattr(_coconut_sys, "_getframe", None)
+    if get_frame is not None and cls.__module__ == get_frame(2).f_globals.get("__name__"):
+        return
+    match_args = cls.__match_args__
+    defaults = _coconut.getattr(cls, "{data_defaults_var}", {empty_dict})
+    left_out = ["'" + match_args[i] + "'" for i in _coconut.range(num_pos, _coconut.len(match_args)) if match_args[i] not in names and i not in defaults]
+    if left_out:
+        problem = "leaves out the required field" + ("s " if _coconut.len(left_out) > 1 else " ") + ", ".join(left_out)
+        suggestion = "end it with '**_' to ignore the rest, or use"
+    elif num_pos > _coconut.len(match_args) and _coconut_data_star_field(cls) is None:
+        problem = "has more positional patterns than the %s field%s" % (_coconut.len(match_args), "" if _coconut.len(match_args) == 1 else "s")
+        suggestion = "use"
+    else:
+        return
+    _coconut.warnings.warn("data pattern '" + cls_name + "(...)' never matches, since it " + problem + " of '" + cls.__name__ + "' (data patterns match all of the data type's fields; " + suggestion + " 'class " + cls_name + "()' or '" + cls_name + "(*_)' to only check the type)", _coconut_CoconutWarning, 3)
 def _coconut_match_fields(item, cls, cls_name, num_pos, names=(), star=False, dubstar=False, data=True):
     """Get the tuple of what the num_pos positional patterns in a pattern for cls, which item is an instance of, match (followed by what comes after them, which is everything that a starred pattern after them matches if star is passed), or None if item can't match. If data, item is matched as the tuple of its fields if cls is a data type, in which case all of them other than those in names have to be matched or have their defaults, unless star or dubstar is passed."""
     if _coconut_type(cls) is not _coconut_type:
@@ -6472,10 +6489,14 @@ def _coconut_match_fields(item, cls, cls_name, num_pos, names=(), star=False, du
         if star or dubstar:
             return fields if num_fields >= num_pos else None
         if num_fields < num_pos or num_fields > _coconut.len(match_args) and not (names and _coconut_data_star_field(_coconut_type(item)) in names):
+            if num_fields < num_pos and _coconut_type(item) is cls:
+                _coconut_warn_never_matches(cls, cls_name, num_pos, names)
             return None
         defaults = _coconut.getattr(item, "{data_defaults_var}", {empty_dict})
         for i in _coconut.range(num_pos, _coconut.len(match_args)):
             if match_args[i] not in names and not (i in defaults and fields[i] == defaults[i]):
+                if i not in defaults and _coconut_type(item) is cls:
+                    _coconut_warn_never_matches(cls, cls_name, num_pos, names)
                 return None
         return fields
     if not (num_pos or star or dubstar):

@@ -201,13 +201,17 @@ def data_named_like_builtins_test() -> bool:
     data \set(a, b)
     from .util import node as \list
     node_, set_ = list(1, 2), set(1, 2)
-    assert [
-        node_ matches list(_), node_ matches list(l=1), node_ matches list(), node_ matches list(_, _, _),
-        node_ matches list(1, _), node_ matches list(1, *_), node_ matches list(_, r=2), node_ matches class list(),
-    ] == [
-        set_ matches set(_), set_ matches set(a=1), set_ matches set(), set_ matches set(_, _, _),  # NOQA
-        set_ matches set(1, _), set_ matches set(1, *_), set_ matches set(_, b=2), set_ matches class set(),
-    ] == [False] * 4 + [True] * 4
+    # (the first four never match, which Coconut can only warn about at runtime for a data type from another file)
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", CoconutWarning)
+        assert [
+            node_ matches list(_), node_ matches list(l=1), node_ matches list(), node_ matches list(_, _, _),
+            node_ matches list(1, _), node_ matches list(1, *_), node_ matches list(_, r=2), node_ matches class list(),
+        ] == [
+            set_ matches set(_), set_ matches set(a=1), set_ matches set(), set_ matches set(_, _, _),  # NOQA
+            set_ matches set(1, _), set_ matches set(1, *_), set_ matches set(_, b=2), set_ matches class set(),
+        ] == [False] * 4 + [True] * 4
     match list(first_, *rest_) = list(3, 4)
     assert (first_, rest_) == (3, (4,))
     # (and the real built-in types still match the whole object)
