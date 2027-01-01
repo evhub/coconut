@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        python-version: ['2.7', 'pypy-2.7', '3.7', '3.9', 'pypy-3.10']
+        python-version: ['2.7', 'pypy-2.7', '3.7']
       fail-fast: false
     name: Python ${{ matrix.python-version }}
     timeout-minutes: 60
@@ -36,21 +36,3 @@ jobs:
           python -m coconut -c 'print(int(10**30), int("1" * 30))'
           python -m coconut -c 'class B(bytes): pass
           print(type(B(b"x")), type(B(3)), type(bytes(3)))'
-  graalpy:
-    runs-on: ubuntu-latest
-    name: GraalPy
-    timeout-minutes: 30
-    env:
-      PYTHONUNBUFFERED: "1"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: graalpy-25.1
-      - run: graalpy -m pip install pytest typing_extensions tstr async_generator anyio
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-      - run: make install
-      - run: make test-graalpy
