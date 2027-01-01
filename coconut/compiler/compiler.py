@@ -25661,6 +25661,11 @@ else:
         else:
             escaped = False
 
+        cls_context = self.current_parsing_context("class")
+        # (making the class needs its name even if no names are being checked)
+        if classname and cls_context is not None:
+            cls_context["name"] = name
+
         if self.disable_name_check:
             return name
 
@@ -25729,12 +25734,10 @@ else:
                     where_context["assigns"].add(name)
                     self.where_names.add(name)
 
-        cls_context = self.current_parsing_context("class")
         expr_setnames_context = self.current_parsing_context("expr_setnames")
 
         if classname:
             self.internal_assert(cls_context is not None, original, loc, "found classname outside of class", tokens)
-            cls_context["name"] = name
 
         if expr_setname:
             self.internal_assert(expr_setnames_context is not None, original, loc, "found expr_setname outside of has_expr_setname_manage", tokens)

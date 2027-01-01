@@ -3713,6 +3713,7 @@ def test_misspelled_names() -> bool:
         ("x = 1\ny = x adn x", "adn", "and"),
         ("x = 1\ny = nto x", "nto", "not"),
         ("x = 1\ny = x si None", "si", "is"),
+        ("union Op:\n    data Mov()\n    with:\n        f = print(x => (\n            nto(\n                x\n            )\n        ),)", "nto", "not"),
         # what other languages call them
         ("x = 1\ndelete x", "delete", "del"),
         ("x = 1\nif x: delete x", "delete", "del"),
@@ -3769,6 +3770,8 @@ def test_misspelled_names() -> bool:
         "class A:\n    attribute = 1\n    def f(self) = atribute",
         "def f(a) = max(a,b)",
         "def f(items, itemz, itema) = item",
+        "def f() = [field()]",
+        "print(white)",
     ):
         for message, _, suggestion in undefined_warnings(code):
             assert "(use explicit" in message and suggestion is None, (code, message)
