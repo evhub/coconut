@@ -609,6 +609,8 @@ known_differences = {
     "def simulate(seed, steps): ...  # some expensive computation": ("results",),
     # (it doesn't print it, which "after" checks)
     "enumerated_array = []": ("print",),
+    # (a tuple does what the type alias does here)
+    "Number = (int, float)": ("Number",),
 }
 
 # all of the above
