@@ -5292,7 +5292,19 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")),
     that may or may not be an error, similar to Haskell's Either.
 
     Effectively equivalent to:
+        NOT_GIVEN = sentinel("NOT_GIVEN")
+
         data Expected[T, E <: BaseException = BaseException](result: T? = None, error: E? = None):
+            def __new__(cls, result: T? | NOT_GIVEN = NOT_GIVEN, error: E? = None):
+                if result is NOT_GIVEN and error is None:
+                    raise TypeError("Expected must have either a result or an error")
+                if result is not NOT_GIVEN and error is not None:
+                    raise TypeError("Expected cannot have both a result and an error")
+                return makedata(cls, None if result is NOT_GIVEN else result, error)
+            def __repr__(self) -> str:
+                if self.result is None and self.error is not None:
+                    return f"{lbrace}self.__class__.__name__{rbrace}(error={lbrace}self.error!r{rbrace})"
+                return super().__repr__()
             def __bool__(self) -> bool:
                 return self.error is None
             def __fmap__[U](self, func: T -> U) -> Expected[U, E]:
@@ -5332,7 +5344,12 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")),
                 return self.result
             def or_else[U, F <: BaseException](self, func: E -> Expected[U, F]) -> Expected[T | U, F]:
                 """Return self if no error, otherwise return the result of evaluating func on the error."""
-                return self if self else func(self.error)
+                if self:
+                    return self
+                got = func(self.error)
+                if not got `isinstance` Expected:
+                    raise TypeError("Expected.or_else() requires a function that returns an Expected")
+                return got
             def result_or_else[U](self, func: E -> U) -> T | U:
                 """Return the result if it exists, otherwise return the result of evaluating func on the error."""
                 return self.result if self else func(self.error)
@@ -5349,6 +5366,8 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")),
     {is_data_var} = True
     __match_args__ = ("result", "error")
     {data_defaults_var} = {lbrace}0: None, 1: None{rbrace}
+    _field_defaults = {lbrace}"result": None, "error": None{rbrace}
+    __annotations__ = {lbrace}"result": "_coconut.typing.Any", "error": "_coconut.typing.Optional[BaseException]"{rbrace}
     if not _coconut.hasattr(_coconut.tuple, "__class_getitem__"):
         # (so that Expected[...] works in annotations that are evaluated at runtime, as it does on Python 3.9+)
         def __class_getitem__(cls, item):
@@ -5360,12 +5379,14 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")),
     _make = _coconut.classmethod(_coconut.data_fields_make)
     _replace = _coconut.data_fields_replace
     _asdict = _coconut.data_fields_asdict
+    __replace__ = _coconut.data_copy_replace
+    __reduce__ = _coconut_data_reduce
     if _coconut.namedtuple_fields_use_overrides:
         result, error = _coconut.data_field_getters(2)
     def __eq__(self, other):{COMMENT.an_Expected_made_by_another_copy_of_the_header_is_equal_to_ours_but_objects_of_a_subclass_are_still_only_equal_to_objects_of_that_same_subclass}
-        return (self.__class__ is other.__class__ or self.__class__ is {_coconut_}Expected and _coconut_type(other).__dict__.get("_coconut_shared_as") == "Expected:1") and _coconut.tuple.__eq__(self, other)
+        return _coconut_fields_eq(self, other) if self.__class__ is other.__class__ or not _coconut.isinstance(other, _coconut.tuple) or self.__class__ is {_coconut_}Expected and _coconut_type(other).__dict__.get("_coconut_shared_as") == "Expected:1" else False
     def __hash__(self):
-        return _coconut.tuple.__hash__(self) ^ _coconut.hash("Expected" if self.__class__ is {_coconut_}Expected else self.__class__)
+        return _coconut_fields_hash(self) ^ _coconut.hash("Expected" if self.__class__ is {_coconut_}Expected else self.__class__)
     def __new__(cls, result=_coconut_sentinel, error=None):
         if result is not _coconut_sentinel and error is not None:
             raise _coconut.TypeError("Expected cannot have both a result and an error")
@@ -5374,12 +5395,10 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")),
         if result is _coconut_sentinel:
             result = None
         return _coconut.tuple.__new__(cls, (result, error))
-    def __getnewargs__(self):{COMMENT.used_by_pickle_and_copy_which_would_otherwise_pass_result_None_with_the_error}
-        return (self.result,) if self.error is None else (_coconut_sentinel, self.error)
     def __repr__(self):{COMMENT.leave_out_result_None_for_errors_so_that_the_repr_can_be_evaluated}
-        if self.error is None:
-            return "%s(result=%r, error=None)" % (self.__class__.__name__, self.result)
-        return "%s(error=%r)" % (self.__class__.__name__, self.error)
+        if self.result is None and self.error is not None:
+            return "%s(error=%r)" % (self.__class__.__name__, self.error)
+        return "%s(result=%r, error=%r)" % (self.__class__.__name__, self.result, self.error)
     def __bool__(self):
         return self.error is None
     def __fmap__(self, func):
@@ -5444,6 +5463,7 @@ class Expected(_coconut.collections.namedtuple("Expected", ("result", "error")),
         call .expect_error() first to explicitly declare what errors you are okay silencing.
         """
         return self.result if self else default
+    _coconut_lazy_annotate_namespace(_coconut.locals(), _coconut.globals(), string_annotations=True, data_fields=("result", "error")){COMMENT.as_data_types_do}
 class flip(_coconut_base_callable):
     """Given a function, return a new function with inverse argument order.
     If nargs is passed, only the first nargs arguments are reversed."""

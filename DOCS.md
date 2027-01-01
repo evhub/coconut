@@ -4795,7 +4795,19 @@ Coconut's `Expected` built-in is a Coconut [`data` type](#data) that represents 
 
 `Expected` is effectively equivalent to the following:
 ```coconut
+NOT_GIVEN = sentinel("NOT_GIVEN")
+
 data Expected[T, E <: BaseException = BaseException](result: T? = None, error: E? = None):
+    def __new__(cls, result: T? | NOT_GIVEN = NOT_GIVEN, error: E? = None):
+        if result is NOT_GIVEN and error is None:
+            raise TypeError("Expected must have either a result or an error")
+        if result is not NOT_GIVEN and error is not None:
+            raise TypeError("Expected cannot have both a result and an error")
+        return makedata(cls, None if result is NOT_GIVEN else result, error)
+    def __repr__(self) -> str:
+        if self.result is None and self.error is not None:
+            return f"{self.__class__.__name__}(error={self.error!r})"
+        return super().__repr__()
     def __bool__(self) -> bool:
         return self.error is None
     def __fmap__[U](self, func: T -> U) -> Expected[U, E]:
@@ -4835,7 +4847,12 @@ data Expected[T, E <: BaseException = BaseException](result: T? = None, error: E
         return self.result
     def or_else[U, F <: BaseException](self, func: E -> Expected[U, F]) -> Expected[T | U, F]:
         """Return self if no error, otherwise return the result of evaluating func on the error."""
-        return self if self else func(self.error)
+        if self:
+            return self
+        got = func(self.error)
+        if not got `isinstance` Expected:
+            raise TypeError("Expected.or_else() requires a function that returns an Expected")
+        return got
     def result_or_else[U](self, func: E -> U) -> T | U:
         """Return the result if it exists, otherwise return the result of evaluating func on the error."""
         return self.result if self else func(self.error)
@@ -5148,12 +5165,12 @@ flip(f, 2)(x, y) == f(y, x)
 ```
 such that `flip$(?, 2)` implements the `C` combinator (`flip` in Haskell).
 
-In the general case, `flip` is equivalent to a pickleable version of
+In the general case, `flip` (which raises a `ValueError` if `nargs` is negative) is equivalent to a pickleable version of
 ```coconut
 def flip(f, nargs=None) =
     (*args, **kwargs) => (
         f(*args[::-1], **kwargs) if nargs is None
-        else f(*(args[nargs-1::-1] + args[nargs:]), **kwargs)
+        else f(*(args[:nargs][::-1] + args[nargs:]), **kwargs)
     )
 ```
 

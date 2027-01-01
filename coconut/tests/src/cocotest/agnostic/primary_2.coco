@@ -2005,6 +2005,14 @@ def consistent_iterators_test() -> bool:
     class OnlyReversible:
         def __reversed__(self) = iter([2, 1])
     assert list(reversed(OnlyReversible())) == [2, 1] and next(reversed(OnlyReversible())) == 2
+    # (an Expected is a data type like any other, so it can be given both fields without going through its __new__)
+    result_and_error = makedata(Expected, 1, "err")
+    assert repr(result_and_error) == "Expected(result=1, error=" + repr("err") + ")" and repr(makedata(Expected, None, 2)) == "Expected(error=2)"
+    assert copy_module.copy(result_and_error) == result_and_error == copy_module.deepcopy(result_and_error)
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        assert pickle.loads(pickle.dumps(result_and_error, protocol)) == result_and_error
+    assert Expected(1) == EqualToAnything() and not (Expected(1) != EqualToAnything())
+
     # (a data type doesn't get its __reversed__ or its pickling from a class it inherits from, as for the other methods it has)
     for from_wrong in (FromWrongMethods(1, 2), FromFromWrong(1, 2), DerivedFromWrong(1, 2), WrongVariant(1, 2)):
         assert list(reversed(from_wrong)) == [2, 1] == list(py_reversed(from_wrong)), from_wrong
@@ -5103,6 +5111,13 @@ def primary_test_2_part_4() -> bool:
     assert map((+), doubles, plus_threes) |> list == [1, 5, 10, 17]
 
     return primary_test_2_part_5()
+
+
+class EqualToAnything:
+    """Equal to anything that lets it decide that, like unittest.mock.ANY."""
+    def __eq__(self, other) = True
+    def __ne__(self, other) = False
+    def __hash__(self) = 0
 
 
 class WrongMethods:

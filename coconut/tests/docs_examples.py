@@ -396,22 +396,10 @@ assert addpattern(zero)(other)(0) == "zero"
     "def seq() = get_elem() :: seq()": ("def get_elem() = (1,)", "assert seq()$[:3] |> list == [1, 1, 1]"),
     "def fib() = (1, 1) :: map((+), fib(), fib()$[1:])": ("", "assert fib()$[:6] |> list == [1, 1, 2, 3, 5, 8]"),
     # Expected
-    # (not with neither or both of a result and an error, which the real one doesn't allow, and the repr of the real one doesn't show
-    #  the result if there's an error)
-    "data Expected[T, E <: BaseException = BaseException](result: T? = None, error: E? = None):": ("", """
-from coconut.builtins import Expected as real_Expected
-def results(cls):
-    good, bad = cls(1), cls(error=ValueError("a"))
-    yield from (good, bad, bool(good), bool(bad), good |> fmap$(.+1), bad |> fmap$(.+1), cls(None) |> fmap$(str))
-    yield from (good.and_then(cls), bad.and_then(cls), cls(good).join(), cls(bad).join(), bad.join())
-    yield from (good.map_error(str), bad.map_error(str), good.or_else(cls), bad.or_else(cls))
-    yield from (bad.handle(ValueError, str), bad.handle(TypeError, str), good.handle(ValueError, str))
-    yield from (safe_call(bad.expect_error, TypeError), bad.expect_error(ValueError), good.expect_error(TypeError))
-    yield from (safe_call(bad.unwrap), good.unwrap(), safe_call(good.join))
-    yield from (good.result_or_else(str), bad.result_or_else(str), good.result_or(2), bad.result_or(2))
-def contents(x) = tuple(x) if x `isinstance` (Expected, real_Expected) else x
-assert results(Expected) |> map$(contents ..> repr) |> list == results(real_Expected) |> map$(contents ..> repr) |> list
-"""),
+    # (test_expected in header_test.py compares everything that this has and does with the real one)
+    "data Expected[T, E <: BaseException = BaseException](result: T? = None, error: E? = None):": (
+        "", "assert Expected(1).and_then(x => Expected(x + 1)).unwrap() == 2",
+    ),
     "safe_call(might_raise_IOError).handle(IOError, const 10).unwrap()": ("def might_raise_IOError():\n    raise IOError()", ""),
     "match some_expected:": ("some_expected = Expected(1)", "some_expected = Expected(error=1)"),
     "case Expected(error=ValueError()):": ("", """
@@ -445,11 +433,10 @@ assert asyncio.run(async_safe_call(int_, "a")).error `isinstance` ValueError
     "dbg = ident$(side_effect=print)": ("", "print(total, labeled)"),
     "def const(value) = (*args, **kwargs) => value": ("", "assert const(1)(2, a=3) == 1"),
     "flip(f, 2)(x, y) == f(y, x)": ("f = (-)\nx, y = 1, 2", ""),
-    # (not with nargs=0, for which the real one doesn't change the arguments but this one duplicates them)
     "def flip(f, nargs=None) =": ("", """
 from coconut.builtins import flip as real_flip
 def f(*args, **kwargs) = (args, kwargs)
-for nargs in (None, 1, 2, 3, 4):
+for nargs in (None, 0, 1, 2, 3, 4):
     assert flip(f, nargs)(1, 2, 3, a=4) == real_flip(f, nargs)(1, 2, 3, a=4), nargs
 """),
     "lift(f)(g, h)(z) == f(g(z), h(z))": ("f = (-)\ndef g(z) = z * 2\ndef h(z) = z + 5\nz = 3", ""),
