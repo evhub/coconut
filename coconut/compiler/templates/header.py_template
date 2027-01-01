@@ -840,6 +840,39 @@ def _coconut_xarray_to_pandas(obj):
         return obj.to_series()
     else:
         return obj.to_pandas()
+def _coconut_xarray_concat(arrs, axis):
+    """Concatenate the given arrays using xarray.concat, or return None if they have to be concatenated as pandas objects."""
+    import xarray
+    if _coconut.all(_coconut.isinstance(a, xarray.Dataset) for a in arrs):
+        dims = _coconut.tuple(arrs[0].dims)
+        if axis or not dims:{COMMENT.the_columns_of_a_Datasets_DataFrame_are_its_variables_and_its_rows_go_along_its_first_dimension}
+            return None
+    else:
+        new_dims = {empty_dict}{COMMENT.from_the_indices_of_arrs_to_how_many_dimensions__coconut_expand_arr_put_around_the_DataArray_there}
+        arrs = _coconut.list(arrs)
+        for i, a in _coconut.enumerate(arrs):
+            num_new_dims = 0
+            while a.__class__ is _coconut.list and _coconut.len(a) == 1:
+                a = a[0]
+                num_new_dims += 1
+            if _coconut.isinstance(a, xarray.DataArray):
+                arrs[i] = a
+                new_dims[i] = num_new_dims
+            elif _coconut_get_base_module(arrs[i]) in _coconut.pandas_modules + _coconut.xarray_modules:
+                return None
+        if axis == 1 and _coconut.len(new_dims) == _coconut.len(arrs) and _coconut.all(a.ndim == 2 for a in arrs):{COMMENT.which_makes_a_Dataset_with_each_DataArray_as_a_variable}
+            return None
+        dims = _coconut.max([arrs[i].dims for i in _coconut.sorted(new_dims)], key=_coconut.len)
+        arrs = [
+            xarray.DataArray(_coconut.numpy.asarray(a), dims=dims) if i not in new_dims
+            else a.expand_dims(dims[:new_dims[i]]) if new_dims[i]
+            else a
+            for i, a in _coconut.enumerate(arrs)
+        ]
+    for a in arrs:
+        if _coconut.set(a.dims) != _coconut.set(dims):{COMMENT.which_xarray_would_broadcast}
+            raise _coconut.ValueError("can't concatenate xarray objects with different dimensions: " + _coconut.repr(dims) + " and " + _coconut.repr(_coconut.tuple(a.dims)))
+    return xarray.concat(arrs, dim=dims[axis], data_vars="all", coords="different", compat="equals", join="exact"){COMMENT.without_join_the_indices_of_the_other_dimensions_being_different_would_add_NaNs}
 def _coconut_to_numpy(obj):
     """Convert obj to a numpy array if it's from pandas or xarray, whose own indexing uses labels."""
     obj_module = _coconut_get_base_module(obj)
@@ -5217,7 +5250,14 @@ def fmap(func, obj, **kwargs):
         return _coconut_base_makedata(obj_type, _coconut_map_iter(func, obj), from_fmap=True)
     obj_module = _coconut_get_base_module(obj)
     if obj_module in _coconut.xarray_modules:
-        return {_coconut_}fmap(func, _coconut_xarray_to_pandas(obj)).to_xarray()
+        import xarray
+        if not _coconut.isinstance(obj, xarray.DataArray):
+            return {_coconut_}fmap(func, _coconut_xarray_to_pandas(obj)).to_xarray()
+        import pandas
+        result = pandas.Series(obj.to_numpy().ravel()).apply(func)
+        if result.ndim > 1:{COMMENT.func_gave_a_Series_for_each_element}
+            return {_coconut_}fmap(func, obj.to_series()).to_xarray()
+        return xarray.DataArray(result.to_numpy().reshape(obj.shape), coords=obj.coords, dims=obj.dims, name=obj.name, attrs=obj.attrs)
     if obj_module in _coconut.pandas_modules:
         if not _coconut.hasattr(obj, "apply"):{COMMENT.an_Index_or_a_pandas_array}
             return obj.map(func)
@@ -5890,6 +5930,9 @@ def _coconut_concatenate(arrs, axis):
             return a.__class__.__matconcat__(arrs, axis=axis)
     arr_modules = [_coconut_get_base_module(a) for a in arrs]
     if _coconut.any(mod in _coconut.xarray_modules for mod in arr_modules):
+        result = _coconut_xarray_concat(arrs, axis)
+        if result is not None:
+            return result
         return _coconut_concatenate([(_coconut_xarray_to_pandas(a) if mod in _coconut.xarray_modules else a) for a, mod in _coconut.zip(arrs, arr_modules)], axis).to_xarray()
     if _coconut.any(mod in _coconut.pandas_modules for mod in arr_modules):
         import pandas

@@ -13003,6 +13003,7 @@ def test_pandas() -> bool:
 
 
 def test_xarray() -> bool:
+    import pandas as pd
     import xarray as xr
     # use \np to avoid shadowing warning since np is imported elsewhere in this file
     import numpy as \np
@@ -13010,13 +13011,46 @@ def test_xarray() -> bool:
     da = xr.DataArray([10, 11;; 12, 13], dims=["x", "y"])
     ds = xr.Dataset({"a": da, "b": da + 10})
     assert ds$[0] == "a"
-    ds_ = [da; da + 10]
-    assert ds `dataset_equal` ds_
-    ds__ = [da; da |> fmap$(.+10)]
-    assert ds `dataset_equal` ds__
+    ds_ = [da.rename("a"); da.rename("b") + 10]
+    assert ds `dataset_equal` ds_ and list(ds_) == ["a", "b"]
+    ds__ = [da.rename("a"); da.rename("b") |> fmap$(.+10)]
+    assert ds `dataset_equal` ds__ and list(ds__) == ["a", "b"]
     assert ds `dataset_equal` (ds |> fmap$(ident))
     assert da.to_numpy() `np.array_equal` (da |> fmap$(ident) |> .to_numpy())  # pyright: ignore[reportAttributeAccessIssue]
     assert (ds |> fmap$(r => r["a"] + r["b"]) |> .to_numpy()) `np.array_equal` np.array([30; 32;; 34; 36])  # pyright: ignore[reportCallIssue, reportArgumentType, reportAttributeAccessIssue]
+    # DataArrays should be concatenated along the same dimension as numpy arrays would be, keeping everything else about them
+    da2 = xr.DataArray([10, 11;; 12, 13], dims=["x", "y"], name="da2", coords={"x": ["b", "a"], "lat": ("x", [1.5, 2.5])}, attrs={"units": "m"})
+    rows: Any = [da2 ;; da2 + 10 ;; da2.sel(x="a")]
+    assert rows.dims == ("x", "y") and rows.values.tolist() == [[10, 11], [12, 13], [20, 21], [22, 23], [12, 13]]
+    assert rows.x.values.tolist() == ["b", "a", "b", "a", "a"] and rows.lat.values.tolist() == [1.5, 2.5, 1.5, 2.5, 2.5]
+    assert rows.name == "da2" and rows.attrs == {"units": "m"}
+    assert [da ;; da].identical(xr.concat([da, da], dim="x"))
+    assert [da[0] ; da[1]].identical(xr.concat([da[0], da[1]], dim="y"))
+    assert [da ; \np.array([1;; 2])].identical(xr.DataArray([10, 11, 1;; 12, 13, 2], dims=["x", "y"]))
+    assert [1, 2 ;; da].identical(xr.DataArray([1, 2;; 10, 11;; 12, 13], dims=["x", "y"]))
+    da3 = xr.DataArray(\np.arange(8).reshape(2, 2, 2), dims=["x", "y", "z"])
+    assert [da3 ; da3].identical(xr.concat([da3, da3], dim="z"))
+    assert [da3 ;;; da3].identical(xr.concat([da3, da3], dim="x"))
+    assert [ds ;; ds].identical(xr.concat([ds, ds], dim="x"))
+    #  (but not if that would fill it with NaNs or repeat what's in it)
+    for bad_concat in (
+        => [da2 ;; da2.rename(x="z")],
+        => [da3 ; da],
+        => [da2[:, 0] ;; da2],
+        => [da2.assign_coords(y=[1, 2]) ;; da2.assign_coords(y=[3, 4])],
+    ):
+        try:
+            bad_concat()
+        except ValueError:
+            pass
+        else:
+            assert False
+    # and so should fmap
+    da2_plus_1 = da2 |> fmap$(. + 1)
+    assert da2_plus_1.identical((da2 + 1).assign_attrs(da2.attrs))  # type: ignore
+    assert da |> fmap$(. + 1) |> .identical(da + 1)
+    assert da[0, 0] |> fmap$(. + 1) |> .identical(da[0, 0] + 1)
+    assert da2 |> fmap$(x => pd.Series({"p": x, "q": -x})) |> .["q"].values.tolist() == [[-10, -11], [-12, -13]]  # type: ignore
     assert all_equal(da) is False
     assert all_equal(ds) is False
     assert multi_enumerate(da) |> list == [((0, 0), 10), ((0, 1), 11), ((1, 0), 12), ((1, 1), 13)]
