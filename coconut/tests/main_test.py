@@ -2245,6 +2245,25 @@ def no_match(num: int, plain: Plain, unknown: Any) -> int:
         viewed.upper()
     return ""  # ERR
 
+# what view patterns' functions return
+def parsed(text: str) -> int? = int(text) if text else None
+def viewed_arg((len) -> size) -> int:
+    reveal_type(size)  # TYPE int
+    return size
+def viewed_names(text: str, nums: int[]) -> int:
+    match text:
+        case (parsed) -> num:
+            reveal_type(num)  # TYPE None | int
+        case _:
+            1 + ""  # ERR
+    match nums:
+        case [_, (str) -> shown]:
+            reveal_type(shown)  # TYPE str
+            return shown  # ERR
+    (str.split) -> [word, *_] = text
+    reveal_type(word)  # TYPE str
+    return 1 + ""  # ERR
+
 # a name for what matched any of several alternatives
 union Option:
     data Flag(name: str)

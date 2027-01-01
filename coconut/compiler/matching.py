@@ -4225,16 +4225,17 @@ else:
         type_ignore = self.comp.wrap_comment(" pyright: ignore[reportArgumentType]")
         if self.comp.use_mypy_types:
             type_ignore = self.comp.wrap_comment(" type: ignore[arg-type, call-overload, unused-ignore]") + " " + type_ignore
+        # (type checkers see every error being raised again, so that they know that the result is just what the function returns)
         self.add_def(
             handle_indentation(
                 """
 try:
     {func_result_var} = ({view_func})({item}) {type_ignore}
 except _coconut.Exception as _coconut_view_func_exc:
-    if _coconut.getattr(_coconut_view_func_exc.__class__, "__name__", None) == "MatchError":
-        {func_result_var} = _coconut_sentinel
-    else:
+    if TYPE_CHECKING or _coconut.getattr(_coconut_view_func_exc.__class__, "__name__", None) != "MatchError":
         raise
+    else:
+        {func_result_var} = _coconut_sentinel
                 """,
             ).format(
                 func_result_var=func_result_var,
