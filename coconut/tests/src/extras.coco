@@ -8425,7 +8425,7 @@ class Pair[A, B](_coconut_data_fields_Pair[A, B]):
     # (which declares the type of its fields where they're first assigned, which is earlier if something after an or pattern inside
     #  of it uses them)
     imported_or = parse("def f(x):\n    match x:\n        case Circle([r] | {'r': r}, ==r):\n            pass\n", "lenient")
-    assert " = _coconut_sentinel  # type: _coconut_matched_fields\n" in imported_or and ", Circle, 'Circle', 2)\n" in imported_or, imported_or
+    assert " = _coconut.unmatched  # type: _coconut_matched_fields\n" in imported_or and ", Circle, 'Circle', 2)\n" in imported_or, imported_or
     assert imported_or.count("matched_fields") == 1, imported_or
     never_match = parse("def f(x):\n    match x:\n        case int(n):\n            pass\n        case _:\n            assert_never(x)\n", "lenient")
     assert "_coconut.match_must_be_total(" in never_match and "assert_never(x)  # type: ignore" in never_match
@@ -8970,8 +8970,32 @@ class C(_coconut_data_fields_C, _coconut.object):
     assert "    if not TYPE_CHECKING:\n        def __repr__(self):\n            return " in starred_data
     assert "\n        @_coconut.classmethod\n        def _make(" in starred_data
     # type checkers can't tell that pattern-matching always binds its names when it succeeds, so for them they start out bound
-    assert "if TYPE_CHECKING:\n        _coconut_match_set_name_x = _coconut_sentinel\n        x = _coconut_sentinel\n" in parse("match def f(x) = x", "lenient")
+    assert "if TYPE_CHECKING:\n        _coconut_match_set_name_x = _coconut.unmatched\n        x = _coconut.unmatched\n" in parse("match def f(x) = x", "lenient")
     assert parse("match def f(x) = x", "lenient").count("_coconut_match_set_name_x = ") == 2
+    # (to something that doesn't add to the types of what the pattern binds them to, and then, where it doesn't match, to something
+    #  that could be anything if they might have been bound to something else before, even if that's later in the same loop)
+    rebound_src = "def f(e):\n    a = None\n    match e:\n        case [a, b] if b: pass\n        case _: return a, b\n"
+    for target_ in ("", "3.8", "3.12"):
+        setup(line_numbers=False, target=target_)
+        rebound = parse(rebound_src, "lenient")
+        assert "        a = _coconut.unmatched\n        b = _coconut.unmatched\n" in rebound, rebound
+        assert "        if TYPE_CHECKING:\n            a = _coconut_sentinel\n        return " in rebound, rebound
+        for loop, rebinds in (
+            ("for e in es", "b = 1"),
+            ("for e in es", "c, (b, d) = e"),
+            ("while True", "for b in e: pass"),
+            ("while True", "import g as b"),
+        ):
+            loop_src = "def f(es, e):\n    {}:\n        match e:\n            case [b]: pass\n        {}\n    c = b\n"
+            assert "b = _coconut_sentinel\n" in parse(loop_src.format(loop, rebinds), "lenient"), (target_, rebinds)
+            assert "b = _coconut_sentinel\n" not in parse(loop_src.format(loop, "g(b == 1)\n    b = 2"), "lenient"), (target_, rebinds)
+        # (which doesn't need to check anything at runtime)
+        unchecked = parse("def f(e):\n    a = None\n    match e:  # type: ignore\n        case [a] if a: return 1\n    return a\n", "lenient")
+        assert re.search(r"\n    if TYPE_CHECKING:[^\n]*\n        if _coconut_case_match_check_0 is False:[^\n]*\n            a = _coconut_sentinel", unchecked), unchecked
+        # (other than for MyPy, which takes the type of the first thing that a name is assigned)
+        setup(line_numbers=False, target=target_, use_mypy_types=True)
+        assert "unmatched" not in parse(rebound_src, "lenient")
+    setup(line_numbers=False, target="3.8")
     # what a name that the pattern binds was before the match is an error if it wasn't anything, but only once it's needed
     setup(line_numbers=False, target="sys")
     for unbound_const in ("a.real", "a.C()", "a()"):

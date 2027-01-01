@@ -17584,8 +17584,9 @@ if TYPE_CHECKING:
 
     def matcher_error(self, original, loc, value_var, matcher, **kwargs):
         """Construct the pattern_error for the given matcher, after it's been built, whose left_out_var was set to get one that says
-        when a data pattern can't match because of the fields that it leaves out."""
-        return self.pattern_error(original, loc, value_var, matcher.check_var, left_out_var=matcher.left_out_var if matcher.left_out_used else None, **kwargs)
+        when a data pattern can't match because of the fields that it leaves out, and then what type checkers should see if it matched."""
+        pattern_error = self.pattern_error(original, loc, value_var, matcher.check_var, left_out_var=matcher.left_out_var if matcher.left_out_used else None, **kwargs)
+        return pattern_error + type_checking_block(matcher.matched_lines(), kwd="elif")
 
     def match_func_error(self, original, loc, check_var, last_matcher, left_out=None, left_out_var=None):
         """Construct the pattern-matching error for a pattern-matching function, given the matcher for its (last) pattern."""
@@ -17668,7 +17669,9 @@ if TYPE_CHECKING:
             self.check_early_uses(original, pattern_loc, matching, stmt_info=((), None))
         else:
             self.check_unsure_stmt_names(original, pattern_loc, matching, cond, "".join(matched))
+        unmatched_lines = [] if stmts is None else self.unmatched_name_lines(original, pattern_loc, line_bounds(original, loc)[1], matching)
         narrowing = self.get_match_narrowing(item, [(matches, cond, matched)], unmatched)
+        unmatched_lines += narrowing_lines(narrowing.unmatched)
         matching.subject_check = narrowing.matched[0]
         matching.hides_guards = narrowing.hides_guards[0]
         out = handle_indentation(
@@ -17679,12 +17682,10 @@ if TYPE_CHECKING:
         ).format(
             match_to_var=match_to_var,
             item=assignable_namedexpr(item),
-            match=matching.build(stmts, invert=invert, else_suite=else_suite, unmatched_check=narrowing.unmatched),
+            match=matching.build(stmts, invert=invert, else_suite=else_suite, unmatched_lines=unmatched_lines),
         )
         if stmts is None:
             out += self.matcher_error(original, loc, match_to_var, matching)
-            if matching.subject_check is not None:
-                out += type_checking_block(narrowing_lines(matching.subject_check), kwd="elif")
         return out
 
     def destructuring_stmt_handle(self, original, loc, tokens):
@@ -17975,6 +17976,52 @@ if TYPE_CHECKING:
                 return True
             outer_scope = outer_scope["parent"]
         return False
+
+    def unmatched_name_lines(self, original, loc, pattern_end, matcher, failed_case_spans=()):
+        """Get the lines of code that type checkers should see where the pattern (from loc to pattern_end) of the given matcher, for a
+        match statement or one of its cases, or the guard after it didn't match.
+
+        Type checkers can't tell that the names that it binds can only be what it binds them to if it matched, so wherever one of
+        those might also have been bound to something else before (see might_be_bound_before for failed_case_spans), which it's
+        then still bound to, this has them see it as Any there, rather than as just what the pattern could have bound it to, which
+        would e.g. have them think that nothing after 'if name is None:' can be reached. MyPy sees all of the names as Any anyway."""
+        if self.use_mypy_types:
+            return []
+        rebound_names = self.get_rebound_names(original, loc, matcher.all_names(), failed_case_spans, (loc, pattern_end))
+        return [" = ".join(rebound_names) + " = _coconut_sentinel"] if rebound_names else []
+
+    def get_rebound_names(self, original, loc, names, failed_case_spans=(), own_span=None):
+        """Get which of the names that a pattern at loc binds might already be bound to something else before it (see
+        might_be_bound_before for the other arguments)."""
+        scope = self.current_parsing_context("scope")
+        loop = self.outermost_loop(scope)
+        text, outer_loc = outer_text(original, loc)
+        return [
+            name for name in names if (
+                self.might_be_bound_before(name, scope, loc, failed_case_spans, loop, own_span)
+                or self.declares_nonlocal(text, name)
+                or loop is not None and self.is_bound_in_rest_of_loop(text, outer_loc, loop, name)
+            )
+        ]
+
+    block_level_regex = lazy_compile_regex(r"[" + openindent + closeindent + r"]")
+    line_start_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*")
+
+    def is_bound_in_rest_of_loop(self, original, loc, loop, name):
+        """Determine whether anything after loc in the loop with the given loop_header_loc, which hasn't been compiled yet, looks like
+        it could bind the given name."""
+        level = 0
+        end = len(original)
+        for indent_match in self.block_level_regex.finditer(original, self.line_start_regex.match(original, loop).end()):
+            level += ind_change(indent_match.group())
+            if level <= 0:
+                end = indent_match.start()
+                break
+        return re.compile(
+            # (an assignment, the target of a for loop, or an as or def)
+            r"(?<![\w.])" + re.escape(name) + r"(?!\w)(?:[^\n=]*=(?!=)|[^\n]*?\bin\b)|\b(?:as|def|class|import)[ \t]+" + re.escape(name) + r"(?!\w)",
+            re.U,
+        ).search(original, loc, end) is not None
 
     def join_match_funcdef_handle(self, original, loc, tokens):
         """Join the pieces of a pattern-matching function together."""
@@ -21839,9 +21886,14 @@ if not TYPE_CHECKING:
         bound_names has the names that default starts by binding to match_var. See with_case_names for where_names."""
         matchers = [self.match_case_matcher(match_var, check_var, original, case) for case in cases]
         failed_case_spans = []
+        all_unmatched_lines = []
         for i, (case, matching) in enumerate(zip(cases, matchers)):
             case_loc, guard = int(case[0]), case[2] if len(case) == 4 else None
             self.check_unsure_stmt_names(original, case_loc, matching, guard, "".join(case[-1]), tuple(failed_case_spans))
+            _, pattern_end = self.find_case_pattern(original, case_loc)
+            all_unmatched_lines.append(self.unmatched_name_lines(
+                original, case_loc, len(original) if pattern_end is None else pattern_end, matching, tuple(failed_case_spans),
+            ))
             # (a case whose guard is false has already bound its names)
             if guard is None and i + 1 < len(cases):
                 failed_case_spans.append((case_loc, int(cases[i + 1][0])))
@@ -21866,7 +21918,7 @@ if not TYPE_CHECKING:
             matching.subject_check = narrowing.matched[i]
             matching.hides_guards = narrowing.hides_guards[i]
             if i > 0:
-                matching.type_checking_setup.append(reset_match_var)
+                matching.type_checking_setup += all_unmatched_lines[i - 1] + [reset_match_var]
             matching.type_checking_setup += narrowing_lines(narrowing.before[i]) + narrowing.bound[i]
         prefilters = case_prefilters(matchers, lambda: self.get_temp_var("case_fact"))
         shared_fields_code = share_data_fields(matchers)
@@ -21915,9 +21967,13 @@ if not TYPE_CHECKING:
         # what goes where none of the cases matched
         ln_marker = self.wrap_loc(original, loc)
         default_header = "if " + check_var + " is False"
-        checks_code = exhaustiveness_code
+        # (the names come before the exhaustiveness check, since type checkers would otherwise see what they're set to after it even if
+        #  nothing gets past it)
+        checks_code = "".join(line + ln_marker + "\n" for line in all_unmatched_lines[-1]) + exhaustiveness_code
         unmatched_lines = narrowing_lines(narrowing.unmatched)
         if default_code and not exhaustiveness_code:
+            checks_code = ""
+            unmatched_lines = all_unmatched_lines[-1] + unmatched_lines
             if default_binds:
                 # (MyPy gives a name the type of the first thing it's assigned, which it then can't be assigned anything else
                 #  after this match, so any names that no other case binds get assigned match_var before it's narrowed as well)
@@ -21938,10 +21994,11 @@ if not TYPE_CHECKING:
             default_code = "else" + assert_remove_prefix(default_code, default_header)
         default_code = self.with_case_names(default_code, bound_names, where_names)
         if checks_code:
-            out += (
-                ("else" if exclusive else default_header) + ":" + ln_marker + "\n" + openindent
-                + "if TYPE_CHECKING:" + ln_marker + "\n" + openindent + checks_code + closeindent
-            )
+            headers = ["else" if exclusive else default_header, "if TYPE_CHECKING"]
+            # (if there's just what the names are, nothing needs to be checked at runtime)
+            if not exclusive and not exhaustiveness_code and not narrowing.unmatched:
+                headers.reverse()
+            out += "".join(header + ":" + ln_marker + "\n" + openindent for header in headers) + checks_code + closeindent
             if not exclusive:
                 out += closeindent
             out = self.back_to_last_line_number(out, original, loc) + default_code

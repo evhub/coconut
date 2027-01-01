@@ -3436,6 +3436,15 @@ _coconut_MakeableFrom2 = _t.Union[_t.Callable[[_t.Any, _t.Any], object], _t.Type
 _coconut_MakeableFrom3 = _t.Union[_t.Callable[[_t.Any, _t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object, object]]], _coconut_MakeableFrom2]
 _coconut_MakeableFrom4 = _t.Union[_t.Callable[[_t.Any, _t.Any, _t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object, object, object]]], _coconut_MakeableFrom3]
 _coconut_MakeableFrom5 = _t.Union[_t.Callable[[_t.Any, _t.Any, _t.Any, _t.Any, _t.Any], object], _t.Type[__coconut._DataTypeWithFields[_t.Tuple[object, object, object, object, object]]], _coconut_MakeableFrom4]
+# (a pattern like int(n), where int really is the built-in, which binds n to the whole thing)
+if not MYPY:
+    @_t.overload
+    def _coconut_match_fields(
+        item: _T,
+        cls: _t.Type[_t.Union[_builtins.int, _builtins.float, _builtins.str, _builtins.bytes, _builtins.bytearray, _builtins.list[_t.Any], _builtins.tuple[_t.Any, ...], _builtins.dict[_t.Any, _t.Any], _builtins.set[_t.Any], _builtins.frozenset[_t.Any]]],
+        cls_name: _t.Literal["bool", "int", "py_int", "float", "str", "py_str", "bytes", "bytearray", "list", "tuple", "dict", "set", "frozenset"],
+        num_pos: _t.Literal[1],
+    ) -> _t.Tuple[_T]: ...
 # (a data type that can be constructed from just that many arguments has defaults for the rest)
 @_t.overload
 def _coconut_match_fields(
