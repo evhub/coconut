@@ -12952,9 +12952,17 @@ def test_pandas() -> bool:
     d3 = d2 |> fmap$(fmap$(.+1))
     assert d3["a"] |> list == range(1, 4) |> list  # pyright: ignore[reportIndexIssue]
     assert d3["b"] |> list == range(2, 5) |> list  # pyright: ignore[reportIndexIssue]
-    assert multi_enumerate(d1) |> list == [((0, 0), 1), ((1, 0), 2), ((2, 0), 3), ((0, 1), 'a'), ((1, 1), 'b'), ((2, 1), 'c')]
-    assert not all_equal(d1)
-    assert not all_equal(d2)
+    assert multi_enumerate(d1) |> list == [((0, 0), 1), ((0, 1), 'a'), ((1, 0), 2), ((1, 1), 'b'), ((2, 0), 3), ((2, 1), 'c')]
+    # (positions rather than labels, in the same order as iterating)
+    for frame in (d1, d1["nums"], pd.Series([5, 6], index=[1, 0])):
+        frame_enumeration = multi_enumerate(frame)
+        assert len(frame_enumeration) == frame.size
+        assert [frame_enumeration[i] for i in range(frame.size)] == list(frame_enumeration)
+    assert all_equal(d1) is False
+    assert all_equal(d2) is False
+    assert all_equal(pd.Series([1, 1])) is True
+    assert pd.Index([1, 2]) |> fmap$(.+1) |> list == [2, 3]
+    assert pd.Series(["a", "b"], dtype="category").array |> fmap$(.upper()) |> list == ["A", "B"]
     assert cartesian_product(d1["nums"], d1["chars"]) `np.array_equal` np.array([
         1; 'a';;
         1; 'b';;
@@ -12991,17 +12999,9 @@ def test_xarray() -> bool:
     assert ds `dataset_equal` (ds |> fmap$(ident))
     assert da.to_numpy() `np.array_equal` (da |> fmap$(ident) |> .to_numpy())  # pyright: ignore[reportAttributeAccessIssue]
     assert (ds |> fmap$(r => r["a"] + r["b"]) |> .to_numpy()) `np.array_equal` np.array([30; 32;; 34; 36])  # pyright: ignore[reportCallIssue, reportArgumentType, reportAttributeAccessIssue]
-    assert not all_equal(da)
-    assert not all_equal(ds)
+    assert all_equal(da) is False
+    assert all_equal(ds) is False
     assert multi_enumerate(da) |> list == [((0, 0), 10), ((0, 1), 11), ((1, 0), 12), ((1, 1), 13)]
-    assert cartesian_product(da.sel(x=0), da.sel(x=1)) `np.array_equal` np.array([10; 12;; 10; 13;; 11; 12;; 11; 13])  # type: ignore
-    return True
-
-
-def doctest_example(x):
-    r"""Double x, with doctests written in Coconut.
-
-    >>> 3 |> doctest_example
     assert multi_enumerate(da)[2] == ((1, 0), 12)
     assert len(multi_enumerate(ds)) == 8
     # update sections don't change the original, though copy.copy shares its items
@@ -13012,6 +13012,14 @@ def doctest_example(x):
     assert ds |> (.["c"] = da) |> list == ["a", "b", "c"]
     assert da.values.tolist() == [[10, 11], [12, 13]] == ds["a"].values.tolist()
     assert ds |> list == ["a", "b"]
+    assert cartesian_product(da.sel(x=0), da.sel(x=1)) `np.array_equal` np.array([10; 12;; 10; 13;; 11; 12;; 11; 13])  # type: ignore
+    return True
+
+
+def doctest_example(x):
+    r"""Double x, with doctests written in Coconut.
+
+    >>> 3 |> doctest_example
     6
     >>> match [a, b] in [1, 2]:
     ...     a + b

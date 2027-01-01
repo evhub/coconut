@@ -840,12 +840,15 @@ def _coconut_xarray_to_pandas(obj):
         return obj.to_series()
     else:
         return obj.to_pandas()
-def _coconut_xarray_to_numpy(obj):
-    import xarray
-    if _coconut.isinstance(obj, xarray.Dataset):
-        return obj.to_dataframe().to_numpy()
-    else:
+def _coconut_to_numpy(obj):
+    """Convert obj to a numpy array if it's from pandas or xarray, whose own indexing uses labels."""
+    obj_module = _coconut_get_base_module(obj)
+    if obj_module in _coconut.pandas_modules:
         return obj.to_numpy()
+    if obj_module in _coconut.xarray_modules:
+        import xarray
+        return (obj.to_dataframe() if _coconut.isinstance(obj, xarray.Dataset) else obj).to_numpy()
+    return obj
 def _coconut_shared_class(name, cls, cached_module=None):
     """Get the class that all copies of the header in this process (e.g. a library's and its user's, possibly from different versions of Coconut) use for the given built-in, given this copy's version of it, cls. That's the first copy's class, since an except clause only catches subclasses of the class it names, updated if cls has a newer _coconut_shared_version. (Headers from Coconut 3.3.1 and older don't register theirs, and look for it in cached_module, so it's looked for and put there too.)"""
     key = _coconut_py_str("_coconut_" + name)
@@ -2022,9 +2025,6 @@ def _coconut_field_round_trips(cls, name):
                 return not _coconut.namedtuple_fields_use_overrides or _coconut.all(_coconut.next(b for b in cls.__mro__ if method in b.__dict__) is _coconut.tuple for method in ("__getitem__", "__len__"))
             return _coconut.getattr(_coconut.getattr(base.__dict__[name], "fget", None), "__name__", None) == "data_field_get"{COMMENT.or_the_getter_that_data_types_get_where_namedtuples_go_through_getitem}
     return False
-def _coconut_update_copy(obj, new_obj, updates, items_only=False):
-    """Apply the given updates to new_obj, a fresh shallow copy of obj, in order, by setting its items and attributes."""
-    i = 0
 def _coconut_update_new_copy(obj, updates):
     """Make the copy of obj that the given updates get applied to. That's what copy.copy gives, except when they set the items of an array from a library where that shares its items with obj."""
     indices = [path[0][0] for path, _, _ in updates if _coconut.isinstance(path[0], _coconut.list)]
@@ -2045,6 +2045,9 @@ def _coconut_update_new_copy(obj, updates):
                 if new_obj is not obj and new_obj.__class__ is obj.__class__:{COMMENT.it_isnt_for_a_subclass_of_numpys_arrays}
                     return new_obj
     return _coconut.copy.copy(obj)
+def _coconut_update_copy(obj, new_obj, updates, items_only=False):
+    """Apply the given updates to new_obj, a fresh shallow copy of obj, in order, by setting its items and attributes."""
+    i = 0
     while i < _coconut.len(updates):
         step = updates[i][0][0]
         is_item = _coconut.isinstance(step, _coconut.list)
@@ -2479,7 +2482,7 @@ class cartesian_product(_coconut_baseclass):
         if iterables:
             it_modules = [_coconut_get_base_module(it) for it in iterables]
             if it_modules[0] in _coconut.numpy_modules and _coconut.all(mod in _coconut.numpy_modules for mod in it_modules):
-                iterables = _coconut.tuple((it.to_numpy() if mod in _coconut.pandas_modules else _coconut_xarray_to_numpy(it) if mod in _coconut.xarray_modules else it) for it, mod in _coconut.zip(iterables, it_modules))
+                iterables = _coconut.tuple(_coconut_to_numpy(it) for it in iterables)
                 if _coconut.any(mod in _coconut.jax_numpy_modules for mod in it_modules):
                     from jax import numpy
                 else:
@@ -3195,10 +3198,9 @@ class multi_enumerate(_coconut_has_iter):
         return self.is_numpy or _coconut_array_namespace(self.iter) is not None
     def __iter__(self):
         if self.is_numpy:
-            it = _coconut.numpy.nditer(self.iter, ["multi_index", "refs_ok", "zerosize_ok"], [["readonly"]])
+            it = _coconut.numpy.nditer(_coconut_to_numpy(self.iter), ["multi_index", "refs_ok", "zerosize_ok"], [["readonly"]], order="C"){COMMENT.its_default_is_the_order_in_memory}
             for x in it:
-                x, = x.flatten()
-                yield it.multi_index, x
+                yield it.multi_index, x[()]
         elif self.is_array:
             arr = self.iter
             for multi_ind in _coconut_array_indices(arr):
@@ -3231,19 +3233,18 @@ class multi_enumerate(_coconut_has_iter):
                 index += size
             if not 0 <= index < size:
                 raise _coconut.IndexError("multi_enumerate index out of range")
+            arr = _coconut_to_numpy(self.iter)
             multi_ind = []
-            for i in _coconut.reversed(self.iter.shape):
+            for i in _coconut.reversed(arr.shape):
                 multi_ind.append(index % i)
                 index //= i
             multi_ind = _coconut.tuple(_coconut.reversed(multi_ind))
-            return multi_ind, self.iter[multi_ind]
+            return multi_ind, arr[multi_ind]
         return _coconut_iter_getitem_by_iteration(self, index)
     def __len__(self):
-        if self.is_numpy:
-            return self.iter.size
         if self.is_array:
             size = 1
-            for i in self.iter.shape:
+            for i in _coconut_to_numpy(self.iter).shape:
                 size *= i
             return size
         raise _coconut_no_len_error(self)
@@ -5218,6 +5219,8 @@ def fmap(func, obj, **kwargs):
     if obj_module in _coconut.xarray_modules:
         return {_coconut_}fmap(func, _coconut_xarray_to_pandas(obj)).to_xarray()
     if obj_module in _coconut.pandas_modules:
+        if not _coconut.hasattr(obj, "apply"):{COMMENT.an_Index_or_a_pandas_array}
+            return obj.map(func)
         if obj.ndim <= 1:
             return obj.apply(func)
         return obj.apply(func, axis=obj.ndim-1)
@@ -5225,6 +5228,8 @@ def fmap(func, obj, **kwargs):
         import jax.numpy as jnp
         return jnp.vectorize(func)(obj)
     if obj_module in _coconut.numpy_modules:
+        if 0 in _coconut.numpy.shape(obj):{COMMENT.which_vectorize_cant_tell_the_type_of_the_results_for}
+            return _coconut.numpy.array(obj)
         return _coconut.numpy.vectorize(func)(obj)
     xp = _coconut_array_namespace(obj)
     if xp is not None:
@@ -5754,13 +5759,9 @@ def all_equal(iterable, to=_coconut_sentinel):
 
     Supports numpy arrays. Assumes transitivity and 'x != y' being equivalent to 'not (x == y)'.
     """
-    iterable_module = _coconut_get_base_module(iterable)
-    if iterable_module in _coconut.numpy_modules:
-        if iterable_module in _coconut.pandas_modules:
-            iterable = iterable.to_numpy()
-        elif iterable_module in _coconut.xarray_modules:
-            iterable = _coconut_xarray_to_numpy(iterable)
-        return not _coconut.len(iterable) or (iterable == (iterable[0] if to is _coconut_sentinel else to)).all()
+    if _coconut_get_base_module(iterable) in _coconut.numpy_modules:
+        iterable = _coconut_to_numpy(iterable)
+        return not _coconut.len(iterable) or _coconut.bool((iterable == (iterable[0] if to is _coconut_sentinel else to)).all())
     xp = _coconut_array_namespace(iterable)
     if xp is not None:
         return not iterable.shape[0] or _coconut.bool(xp.all(iterable == (iterable[0, ...] if to is _coconut_sentinel else to)))
