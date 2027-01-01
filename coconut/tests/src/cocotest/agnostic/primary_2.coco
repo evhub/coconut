@@ -5208,10 +5208,12 @@ def reveal(obj):
 def builtin_subclasses_test() -> bool:
     """Test that subclasses of built-in types (some of which Coconut replaces on older Pythons) are like any other class."""
     bases: list[Any] = [(int, 1), (bytes, b"ab"), (str, "ab"), (dict, {"a": 1}), (float, 1.0), (tuple, (1, 2)), (list, [1])]
-    for base, value in bases:
+    def subclass(base: Any) -> Any:
         class Sub(base): pass
-        class SubSub(Sub): pass
-        class OtherSub(base): pass
+        return Sub
+    for base, value in bases:
+        Sub, OtherSub = subclass(base), subclass(base)
+        SubSub = subclass(Sub)
         classes: list[Any] = [base, Sub, SubSub, OtherSub]
         objs: list[Any] = [(value, [base]), (Sub(value), [base, Sub]), (SubSub(value), [base, Sub, SubSub]), (OtherSub(value), [base, OtherSub])]
         for obj, obj_classes in objs:

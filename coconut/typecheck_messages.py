@@ -530,6 +530,11 @@ method_def_regex = re.compile(r"\s*(?:@|(?:async\s+)?def\s)")
 #  split up into only for type checkers (see coconut/compiler/nested_calls.py), which it doesn't say about the call itself
 stage_annotation_regex = re.compile(r'Need\s+type\s+annotation\s+for\s+"_coconut_stage_\d+"')
 
+# matches MyPy's error about the variance of a protocol's type variable, and a compiled class that uses a type variable that Coconut
+#  made for a type parameter, whose variance is inferred, other than by MyPy, which doesn't support TypeVar(..., infer_variance=True)
+protocol_variance_regex = re.compile(r"(?:Invariant|Covariant|Contravariant)\s+type\s+variable\s+\S+\s+used\s+in\s+protocol\s+where\s+\w+\s+one\s+is\s+expected")
+type_param_class_regex = re.compile(r"\s*class\b.*\b_coconut_typevar_")
+
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -699,13 +704,16 @@ def has_internal_notes(message):
 def is_internal_note(message, compiled_lines, line_ind):
     """Whether the message, about the given line of compiled code, is MyPy's note that it isn't checking the function that an
     annotation is in (since it doesn't check functions with no annotations), but for one of Coconut's own variables, its note
-    about one of Coconut's own type: ignore comments, or its error about one of Coconut's own variables needing an annotation."""
+    about one of Coconut's own type: ignore comments, or its error about one of Coconut's own variables needing an annotation or
+    being declared with the wrong variance."""
     if stage_annotation_regex.search(message):
         return True
     if internal_ignore_note_regex.search(message):
         line_regex = method_def_regex
     elif unchecked_annotation_regex.search(message):
         line_regex = internal_var_regex
+    elif protocol_variance_regex.search(message):
+        line_regex = type_param_class_regex
     else:
         return False
     return 0 <= line_ind < len(compiled_lines) and line_regex.match(compiled_lines[line_ind]) is not None
