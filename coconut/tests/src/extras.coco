@@ -18529,6 +18529,45 @@ def test_formatter() -> bool:
         ("x=lambda x: x  # fmt: skip\ny=lambda x: x\n", "x=lambda x: x  # fmt: skip\ny = x => x\n"),
         # (whitespace at the end of a line doesn't keep what's after it from being fixed)
         ("x = 1  \n   \ny = lambda x: x\nz = (  \n  lambda x: x)\n", "x = 1\n\ny = x => x\nz = (\n    x => x)\n"),
+        # (operators after soft keywords are unary)
+        ("y = match x:\n    case -1=2\n    case *_,-2=3\n    case ==a=4\n", "y = match x:\n    case -1 = 2\n    case *_, -2 = 3\n    case ==a = 4\n"),
+        ("y = match -x:\n    case _ = 1\ndef f(x) = match -x:\n    case _ = 1\n", "y = match -x:\n    case _ = 1\n\n\ndef f(x) = match -x:\n    case _ = 1\n"),
+        ("match *a,b=x\nmatch -1=x\n:match ==a=x\nx=1; match ==x=y\nif x: match -1=x\nf = (def (x)=>match -1=x; x)\n", "match *a, b = x\nmatch -1 = x\n:match ==a = x\nx = 1; match ==x = y\nif x: match -1 = x\nf = (def (x) => match -1 = x; x)\n"),
+        ("y = if x then-1 else-2\nz = (if a then(b)else if c then+d else~e)\n", "y = if x then -1 else -2\nz = (if a then (b) else if c then +d else ~e)\n"),
+        ("y = x matches -1 and(x)matches(1,2)\nf = (. matches -1)\ng = (. not matches -1)\nz = (x :matches ==y)\n", "y = x matches -1 and (x) matches (1, 2)\nf = (. matches -1)\ng = (. not matches -1)\nz = (x :matches ==y)\n"),
+        ("y = (1)where:\n    x = 1\n", "y = (1) where:\n    x = 1\n"),
+        #  (but not after variables with the same names)
+        ("y = then-1\nmatch-1\ncase*2\nmatch==x\ncase==x\nif match-1: pass\n", "y = then - 1\nmatch - 1\ncase * 2\nmatch == x\ncase == x\nif match - 1: pass\n"),
+        ("y = a.matches==1\nf = (.matches==1)\nz = not matches==1 or matches(1,2)\nw = {x:matches(1,2)}\n", "y = a.matches == 1\nf = (.matches == 1)\nz = not matches == 1 or matches(1, 2)\nw = {x:matches(1, 2)}\n"),
+        # (a : before a keyword that it can't be for is Python's)
+        ("def f(x:async int -> int, y:async (int) -> int=z): pass\ndef g[T <:async int -> int](x: T) = x\n", "def f(x: async int -> int, y: async (int) -> int = z): pass\ndef g[T <: async int -> int](x: T) = x\n"),
+        ("class A[T <:type]: pass\ndef f(union:type, data:type[int]=x) = {match:case, case:data}\n", "class A[T <: type]: pass\ndef f(union: type, data: type[int] = x) = {match: case, case: data}\n"),
+        ("if x: pass\nelse:match [y] = z\nx = y where:match = z\n", "if x: pass\nelse: match [y] = z\nx = y where: match = z\n"),
+        ("f = λ x:then\ng = [y:async for y in xs]\n", "f = λ x: then\ng = [y:async for y in xs]\n"),
+        #  (but a custom operator can come before an explicit keyword prefix)
+        ("operator .&.\nx = y .&. :type (z)\n", "operator .&.\nx = y .&. :type (z)\n"),
+        # (every operator can be used in place, including Unicode ones)
+        ("x∪={1}\nx ×=2\nx÷/= 3\nx ↦=f\nx ∘>= g\n", "x ∪= {1}\nx ×= 2\nx ÷/= 3\nx ↦= f\nx ∘>= g\n"),
+        #  (but what's before an equality pattern isn't)
+        ("match x:\n    case 1|==y: pass\n    case (|==y|): pass\nx = (|=> y|)\n", "match x:\n    case 1 | ==y: pass\n    case (| ==y |): pass\nx = (| => y |)\n"),
+        #  (nor is what's before an implicit lambda)
+        ("f = xs |>=> g(_)\nh = f ..>=> g(_)\n", "f = xs |> => g(_)\nh = f ..> => g(_)\n"),
+        #  (nor is a custom operator in the definition of its postfix form)
+        ("operator <+>\n\n\ndef x <+>=x\ndef f(x): x <+>=x\n", "operator <+>\n\n\ndef x <+> = x\ndef f(x): x <+>= x\n"),
+        ("f = 1..>g ..> 1..real\n", "f = 1 ..> g ..> 1..real\n"),
+        # (a custom operator only keeps the spacing of the operators that would become it)
+        ("operator .>\nx=f((. > 1),a**2)\n", "operator .>\nx = f((. > 1), a**2)\n"),
+        # (spaces that keep the code from getting a warning about a likely mistake, or that there's such a warning about, stay)
+        ("x = + +i\ny = ++i\nz = a-- - b\n", "x = + +i\ny = ++i\nz = a - - -b\n"),
+        ("def f(x):\n    y = x\n    +  g(x)\n    return y\n    - 1\n", "def f(x):\n    y = x\n    + g(x)\n    return y\n    - 1\n"),
+        ("y = x\n- 1 |> f |> g\n", "y = x\n(\n    -1\n    |> f\n    |> g\n)\n"),
+        # (fixes to syntax that the spacing keeps from being recognized)
+        ("match x:\n    case a .b: pass\n    case (c|d.e): pass\n    case {1:d.e}: pass\n", "match x:\n    case ==a.b: pass\n    case (c | ==d.e): pass\n    case {1: ==d.e}: pass\n"),
+        # (copyclosure functions inside of each other compile to strings inside of each other)
+        (
+            "def f():\n    x = 1\n    copyclosure def g():\n        y = 1\n        copyclosure def h():\n            return  1\n        return h\n    return g\n",
+            "def f():\n    x = 1\n\n    copyclosure def g():\n        y = 1\n\n        copyclosure def h():\n            return 1\n\n        return h\n\n    return g\n",
+        ),
         # (strings that splitting a line puts on lines of their own have a + between them, as they do if they already were)
         (
             "x = \"" + "a" * 40 + " \" \"" + "b" * 40 + " \" \"c\"\n",
@@ -18796,6 +18835,10 @@ def test_formatter() -> bool:
         ("g = def (int(first), second) => first + second\n", "g = def (int(first), second) => first + second\n"),
         ("ys = map((def ([x, y]) => x + y), xs_and_more)\n", "ys = map(\n    (def ([x, y]) => x + y),\n    xs_and_more,\n)\n"),
         ("y = (first_argument, second_arg) => first_argument\n", "y = (first_argument, second_arg) => first_argument\n"),
+        # (lines that were probably meant to continue the ones before them, which there's a warning about, don't get parentheses)
+        ("y = x\n- some_function(x, y) + other_function(x)\n", "y = x\n- some_function(x, y) + other_function(\n    x\n)\n"),
+        # (a line of parameters that gets a comma at the end is split at the same time)
+        ("def f(\n    first:\n    int, second: int, third_arg: int = 1\n):\n    pass\n", "def f(\n    first:\n    int,\n    second: int,\n    third_arg: int = 1,\n):\n    pass\n"),
         ("y = f(first, second, third, fourth_arg_x1)  # type: ignore\n", "y = f(first, second, third, fourth_arg_x1)  # type: ignore\n"),
     ):
         assert format_code(code, line_length=40) == formatted, (code, format_code(code, line_length=40), formatted)
