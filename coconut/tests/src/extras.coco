@@ -8967,6 +8967,9 @@ class C(_coconut_data_fields_C, _coconut.object):
             loop_src = "def f(es, e):\n    {}:\n        match e:\n            case [b]: pass\n        {}\n    c = b\n"
             assert "b = _coconut_sentinel\n" in parse(loop_src.format(loop, rebinds), "lenient"), (target_, rebinds)
             assert "b = _coconut_sentinel\n" not in parse(loop_src.format(loop, "g(b == 1)\n    b = 2"), "lenient"), (target_, rebinds)
+        # (which doesn't need to check anything at runtime)
+        unchecked = parse("def f(e):\n    a = None\n    match e:  # type: ignore\n        case [a] if a: return 1\n    return a\n", "lenient")
+        assert re.search(r"\n    if TYPE_CHECKING:[^\n]*\n        if _coconut_case_match_check_0 is False:[^\n]*\n            a = _coconut_sentinel", unchecked), unchecked
         # (other than for MyPy, which takes the type of the first thing that a name is assigned)
         setup(line_numbers=False, target=target_, use_mypy_types=True)
         assert "unmatched" not in parse(rebound_src, "lenient")

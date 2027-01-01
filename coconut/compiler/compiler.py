@@ -21976,10 +21976,11 @@ if not TYPE_CHECKING:
             default_code = "else" + assert_remove_prefix(default_code, default_header)
         default_code = self.with_case_names(default_code, bound_names, where_names)
         if checks_code:
-            out += (
-                ("else" if exclusive else default_header) + ":" + ln_marker + "\n" + openindent
-                + "if TYPE_CHECKING:" + ln_marker + "\n" + openindent + checks_code + closeindent
-            )
+            headers = ["else" if exclusive else default_header, "if TYPE_CHECKING"]
+            # (if there's just what the names are, nothing needs to be checked at runtime)
+            if not exclusive and not exhaustiveness_code and not narrowing.unmatched:
+                headers.reverse()
+            out += "".join(header + ":" + ln_marker + "\n" + openindent for header in headers) + checks_code + closeindent
             if not exclusive:
                 out += closeindent
             out = self.back_to_last_line_number(out, original, loc) + default_code
