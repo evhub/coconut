@@ -168,6 +168,11 @@ from typing_extensions import Self as _Self
 # (likewise only used in code that only type checkers see, namely the type aliases that type statements define
 #  below Python 3.12; typeshed only has typing.TypeAliasType on Python 3.12+)
 from typing_extensions import TypeAliasType as TypeAliasType
+# (which isn't always the same type as that of what a type statement makes)
+if sys.version_info >= (3, 12):
+    _TypeAlias = _t.Union[TypeAliasType, _t.TypeAliasType]
+else:
+    _TypeAlias = TypeAliasType
 # (what makes the type aliases for type expressions, type <type>, which type checkers see as Annotated[<type>, ...]; the name has
 #  to stay the same, since type checkers don't recognize Annotated under another name that a stub gives it)
 from typing_extensions import Annotated as Annotated
@@ -552,6 +557,9 @@ _T_handled = _t.TypeVar("_T_handled")
 if sys.version_info >= (3, 10):
     @_t.overload
     def unhandled_data_type(cls: _types.UnionType, num_pos: int) -> _t.Tuple[None]: ...
+# (type checkers can't tell what a pattern for a type alias from another file handles, so what it doesn't is taken to be unreachable)
+@_t.overload
+def unhandled_data_type(cls: _TypeAlias, num_pos: int) -> _t.NoReturn: ...
 @_t.overload
 def unhandled_data_type(cls: _t.Type[_StarredDataType], num_pos: int) -> _t.Tuple[_t.Tuple[_t.Type[UnknownBase]]]: ...
 @_t.overload
@@ -650,8 +658,8 @@ def instance_of(cls: object, as_type: _T_exact) -> _T_exact: ...
 def is_instance(x: object, instance: _T_exact) -> TypeIs[_T_exact]:
     """isinstance, but for something returned by instance_of."""
 @_t.overload
-def match_must_be_class(cls: _t.Union[TypeAliasType, _t._SpecialForm]) -> _t.NoReturn:
-    """Marks what's after it as unreachable if a pattern is for a union that isinstance doesn't take."""
+def match_must_be_class(cls: _t.Union[_TypeAlias, _t._SpecialForm]) -> _t.NoReturn:
+    """Marks what's after it as unreachable if a pattern is for a union that isinstance doesn't take, or a type alias from another file."""
 @_t.overload
 def match_must_be_class(cls: object) -> None: ...
 @_t.overload

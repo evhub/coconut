@@ -278,10 +278,16 @@ py_max = _builtins.max
 py_sum = _builtins.sum
 py_pow = _builtins.pow
 py_round = _builtins.round
+py_isinstance = _builtins.isinstance
+py_issubclass = _builtins.issubclass
 
 # the built-ins that the header reassigns on some Python 3 version (others aren't defined by the header at all)
 min = _builtins.min
 max = _builtins.max
+# (these have to be imported, since type checkers only narrow what Python's own are called with)
+from builtins import isinstance as isinstance, issubclass as issubclass
+_coconut_isinstance = _builtins.isinstance
+_coconut_issubclass = _builtins.issubclass
 
 
 # what calls of iter that use the arguments that it has as of Python 3.16 compile to
@@ -1483,7 +1489,7 @@ class Expected(
         ...
     def handle(
         self,
-        err_type: _t.Union[_t.Type[_Texc], _t.Tuple[_t.Type[_Texc], ...]],
+        err_type: _t.Union[_t.Type[_Texc], _t.Tuple[_t.Union[_t.Type[_Texc], _coconut._TypeAlias, _t._SpecialForm], ...], _coconut._TypeAlias, _t._SpecialForm],
         handler: _t.Callable[[_Texc], _U],
     ) -> Expected[_t.Union[_Tco, _U], _Tco_error]:
         """Recover from the given err_type by calling handler on the error to determine the result."""
@@ -1496,8 +1502,10 @@ class Expected(
         def expect_error(self, _err1: _t.Type[_Texc], _err2: _t.Type[_Texc2], _err3: _t.Type[_Texc3], /) -> Expected[_Tco, _t.Union[_Texc, _Texc2, _Texc3]]: ...
         @_t.overload
         def expect_error(self, *err_types: _t.Type[_Texc]) -> Expected[_Tco, _Texc]: ...
+        @_t.overload
+        def expect_error(self, *err_types: _t.Union[_t.Type[BaseException], _coconut._TypeAlias, _t._SpecialForm]) -> Expected[_Tco, _t.Any]: ...
     else:
-        def expect_error(self, *err_types: _t.Type[_Texc]) -> Expected[_Tco, _Texc]:
+        def expect_error(self, *err_types: _t.Union[_t.Type[_Texc], _coconut._TypeAlias, _t._SpecialForm]) -> Expected[_Tco, _Texc]:
             """Raise any errors that do not match the given error types."""
             ...
     def unwrap(self) -> _Tco:
@@ -3341,6 +3349,9 @@ def _coconut_fields_hash(self: _t.Tuple[_t.Any, ...], /) -> int: ...
 
 
 def _coconut_self_match(cls: _t.Any, item: _t.Any) -> bool: ...
+# (class patterns only call this for what isn't an ordinary class, and the other branch is what type checkers should see)
+def _coconut_checkable(cls: object) -> _t.NoReturn: ...
+def _coconut_matched_class(cls: _T) -> _T: ...
 
 
 _coconut_iterable_types: _t.FrozenSet[_t.Type[_t.Iterable[_t.Any]]]
@@ -4276,8 +4287,10 @@ def _coconut_arr_concat_op(dim: int, *arrs: _t.Any) -> _Sequence: ...
 
 
 
+@_t.runtime_checkable
 class _coconut_StdlibProtocol(_t.Protocol): ...
 
+@_t.runtime_checkable
 class _coconut_SupportsAdd(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     """Coconut (+) Protocol. Equivalent to:
 
@@ -4288,6 +4301,7 @@ class _coconut_SupportsAdd(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     def __add__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
         raise NotImplementedError
 
+@_t.runtime_checkable
 class _coconut_SupportsMinus(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     """Coconut (-) Protocol. Equivalent to:
 
@@ -4302,6 +4316,7 @@ class _coconut_SupportsMinus(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     def __neg__(self: _Tco) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
         raise NotImplementedError
 
+@_t.runtime_checkable
 class _coconut_SupportsMul(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     """Coconut (*) Protocol. Equivalent to:
 
@@ -4312,6 +4327,7 @@ class _coconut_SupportsMul(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     def __mul__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
         raise NotImplementedError
 
+@_t.runtime_checkable
 class _coconut_SupportsPow(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     """Coconut (**) Protocol. Equivalent to:
 
@@ -4322,6 +4338,7 @@ class _coconut_SupportsPow(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     def __pow__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
         raise NotImplementedError
 
+@_t.runtime_checkable
 class _coconut_SupportsTruediv(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     """Coconut (/) Protocol. Equivalent to:
 
@@ -4332,6 +4349,7 @@ class _coconut_SupportsTruediv(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     def __truediv__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
         raise NotImplementedError
 
+@_t.runtime_checkable
 class _coconut_SupportsFloordiv(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     """Coconut (//) Protocol. Equivalent to:
 
@@ -4342,6 +4360,7 @@ class _coconut_SupportsFloordiv(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     def __floordiv__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
         raise NotImplementedError
 
+@_t.runtime_checkable
 class _coconut_SupportsMod(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     """Coconut (%) Protocol. Equivalent to:
 
@@ -4352,6 +4371,7 @@ class _coconut_SupportsMod(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     def __mod__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
         raise NotImplementedError
 
+@_t.runtime_checkable
 class _coconut_SupportsAnd(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     """Coconut (&) Protocol. Equivalent to:
 
@@ -4362,6 +4382,7 @@ class _coconut_SupportsAnd(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     def __and__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
         raise NotImplementedError
 
+@_t.runtime_checkable
 class _coconut_SupportsXor(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     """Coconut (^) Protocol. Equivalent to:
 
@@ -4372,6 +4393,7 @@ class _coconut_SupportsXor(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     def __xor__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
         raise NotImplementedError
 
+@_t.runtime_checkable
 class _coconut_SupportsOr(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     """Coconut (|) Protocol. Equivalent to:
 
@@ -4382,6 +4404,7 @@ class _coconut_SupportsOr(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     def __or__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
         raise NotImplementedError
 
+@_t.runtime_checkable
 class _coconut_SupportsLshift(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     """Coconut (<<) Protocol. Equivalent to:
 
@@ -4392,6 +4415,7 @@ class _coconut_SupportsLshift(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     def __lshift__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
         raise NotImplementedError
 
+@_t.runtime_checkable
 class _coconut_SupportsRshift(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     """Coconut (>>) Protocol. Equivalent to:
 
@@ -4402,6 +4426,7 @@ class _coconut_SupportsRshift(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     def __rshift__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
         raise NotImplementedError
 
+@_t.runtime_checkable
 class _coconut_SupportsMatmul(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     """Coconut (@) Protocol. Equivalent to:
 
@@ -4412,6 +4437,7 @@ class _coconut_SupportsMatmul(_t.Protocol, _t.Generic[_Tco, _Ucontra, _Vco]):
     def __matmul__(self: _Tco, other: _Ucontra, /) -> _Vco:  # pyright: ignore[reportGeneralTypeIssues]
         raise NotImplementedError
 
+@_t.runtime_checkable
 class _coconut_SupportsInv(_t.Protocol, _t.Generic[_Tco, _Vco]):
     """Coconut (~) Protocol. Equivalent to:
 

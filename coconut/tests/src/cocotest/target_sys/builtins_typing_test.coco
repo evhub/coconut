@@ -3246,6 +3246,83 @@ def check_time_typing_test() -> bool:
     return True
 
 
+type IntOrStr = int | str
+type Sizes = BySize | FloatBox
+type JustInt = int
+type AddsAndMuls = (+) &: (*)
+
+def isinstance_typing_test() -> bool:
+    """isinstance and issubclass narrow as Python's do, including for the type aliases of this file."""
+    def unknown() -> object = 1
+    def one_of() -> int | str | None = 1
+    def size_or_none() -> BySize | FloatBox | None = None
+    items: List[object] = [1, "a", None]
+    x, y = one_of(), size_or_none()
+
+    if TYPE_CHECKING:
+        # ordinary classes
+        if isinstance(x, int):
+            assert_type(x, int)
+        elif isinstance(x, str):
+            assert_type(x, str)
+        else:
+            assert_type(x, None)
+        if not isinstance(x, (int, str)):
+            assert_type(x, None)
+        if x `isinstance` int:
+            assert_type(x, int)
+        assert_type([item for item in items if isinstance(item, int)], List[int])
+        assert_type(items |> filter$(isinstance$(?, int)) |> list, List[object])
+        assert_type(py_isinstance(x, int), bool)
+
+        # type aliases
+        if isinstance(x, IntOrStr):
+            assert_type(x, int | str)
+        else:
+            assert_type(x, None)
+        if isinstance(x, (JustInt, type None)):
+            assert_type(x, int | None)
+        else:
+            assert_type(x, str)
+        if not isinstance(x, :type int | str):
+            assert_type(x, None)
+        if y `isinstance` Sizes:
+            assert_type(y, BySize | FloatBox)
+        else:
+            assert_type(y, None)
+        assert_type([item for item in items if isinstance(item, IntOrStr)], List[int | str])
+        # (including in patterns)
+        match x:
+            case JustInt():
+                assert_type(x, int)
+            case _:
+                assert_type(x, str | None)
+        match IntOrStr() in x:
+            assert_type(x, int | str)
+        # operator Protocols
+        adds = unknown()
+        if isinstance(adds, AddsAndMuls):
+            _ = adds + 1
+            _ = adds * 1
+        if isinstance(adds, :type (-)):
+            _ = adds - 1
+
+        isinstance(x, 1)  # type: ignore[arg-type]
+        isinstance(x, :type (<))  # type: ignore[misc]
+        py_isinstance(x, IntOrStr)  # type: ignore[arg-type]
+        issubclass(1, int)  # type: ignore[arg-type]
+
+    def get_int(arg: int | str | None) -> int:
+        if not isinstance(arg, IntOrStr):
+            return 0
+        if isinstance(arg, str):
+            return len(arg)
+        return arg
+    assert [get_int(arg) for arg in (1, "ab", None)] == [1, 2, 0]
+    assert issubclass(bool, AddsAndMuls) and not isinstance(unknown(), (str, Sizes))
+    return True
+
+
 def builtins_typing_test() -> bool:
     """Tests the type stubs for Coconut's built-ins (see the module docstring)."""
     assert enhanced_builtins_typing_test() is True
@@ -3263,6 +3340,7 @@ def builtins_typing_test() -> bool:
     assert type_expr_typing_test() is True
     assert case_def_typing_test() is True
     assert check_time_typing_test() is True
+    assert isinstance_typing_test() is True
     return True
 
 

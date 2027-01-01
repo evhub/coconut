@@ -63,6 +63,7 @@ from coconut._pyparsing import (
 
 from coconut.root import _coconut_partial as partial
 from coconut.constants import (
+    builtin_classes,
     default_format_line_length,
     max_syntax_errs,
     max_reparsed_lines_factor,
@@ -270,6 +271,7 @@ from coconut.compiler.grammar import (
     disallow_yield_and_await,
     get_infix_items,
     typedef_callable_handle,
+    typedef_op_item_handle,
     op_funcdef_handle,
     pipe_info,
     implicit_partial_split,
@@ -1204,6 +1206,8 @@ class Compiler(Grammar, CompilerSettings):
         lambda self: self.super_calls_proc,
         lambda self: self.handler_declarations_proc,
         lambda self: self.nested_calls_proc,
+        # (after everything that looks at what patterns compile to)
+        lambda self: self.isinstance_calls_proc,
     ] + reformatprocs[2:-2] + [
         lambda self: self.exc_group_proc,
     ] + reformatprocs[-2:] + [
@@ -1440,6 +1444,9 @@ class Compiler(Grammar, CompilerSettings):
         self.union_variant_names = TypeTable(self, "variants")
         self.generic_unions = TypeTable(self, "generic_variants")
         self.type_alias_types = TypeTable(self, "alias_type")
+        # {the name of a type alias without type parameters, including those that type expressions compile to: the compiled code for
+        #  its type}, for isinstance_calls_proc
+        self.checked_types = {}
         # (and what the type parameters of any of those that have them are called in their types)
         self.generic_type_params = TypeTable(self, "type_params")
         # what the return types of functions compile to, as in " -> int:", and those types, for method_return_types
@@ -1488,6 +1495,8 @@ class Compiler(Grammar, CompilerSettings):
         # the names that are defined as classes so far, for known_import_targets (or None in the interpreter, where later
         #  input can redefine them)
         self.class_names = None if keep_state else set()
+        # {name: how many times it's defined as one of those or as a union}
+        self.num_class_defs = defaultdict(int)
         # the names of the classes that are known not to have a metaclass that lets them be indexed (as enums do), and where such
         #  an index would go was left out, as in 'Item[]', for check_sequence_type
         self.unindexable_class_names = set(self_match_types + (
@@ -9596,8 +9605,7 @@ if TYPE_CHECKING:
         # (inner code, like the expressions of f-strings, is processed before everything has been parsed)
         if self.outer_ln is not None or self.target_info >= (3, 16) or "iter" not in self.name_info:
             return inputstring
-        nested_code = list(self.f_str_exprs.values()) + [self.passthrough_exprs.values(), self.exec_str_code.values()]
-        has_nested_iter = any(self.iter_regex.search(code) is not None for pieces in nested_code for code in pieces)
+        nested_code = self.get_nested_code()
 
         if self.is_shadowed_builtin("iter"):
             # (whether it's still the built-in depends on the scope, which only type checkers know)
@@ -9612,10 +9620,24 @@ if TYPE_CHECKING:
         else:
             new_iter = "(_coconut_iter if TYPE_CHECKING or iter is _coconut.iter else iter)"
 
+        return self.replace_in_all_code(inputstring, self.iter_regex, lambda code: [
+            (match.start(), match.end(), new_iter) for match in self.iter_regex.finditer(code) if self.needs_new_iter(code, *match.span())
+        ])
+
+    def get_nested_code(self):
+        """Get the pieces of (compiled) code that the code being compiled only refers to: the expressions of f-strings, code that is
+        passed through to Python, and the code of copyclosure functions."""
+        return list(self.f_str_exprs.values()) + [self.passthrough_exprs.values(), self.exec_str_code.values()]
+
+    def replace_in_all_code(self, inputstring, regex, get_replacements):
+        """Replace what get_replacements gives, as a list of (start, end, what to replace it with), in the given compiled code and in
+        the nested code in it (see get_nested_code), if regex matches anything in that."""
+        has_nested = any(regex.search(code) is not None for pieces in self.get_nested_code() for code in pieces)
+
         def replace_in(code):
-            """Replace iter where it has to be in the given compiled code."""
-            replacements = [(match.start(), match.end(), new_iter) for match in self.iter_regex.finditer(code) if self.needs_new_iter(code, *match.span())]
-            if has_nested_iter:
+            """Make the replacements in the given compiled code."""
+            replacements = get_replacements(code)
+            if has_nested:
                 for marker in f_str_marker_regex.finditer(code):
                     new_ref = replace_in_ref(*marker.group("str", "passthrough"))
                     if new_ref is not None:
@@ -9639,6 +9661,194 @@ if TYPE_CHECKING:
             return make_ref(*new_exprs) if new_exprs != list(exprs) else None
 
         return replace_in(inputstring)
+
+    isinstance_call_regex = lazy_compile_regex(
+        r"(?<![\w.])(?:(?P<paren>\()?(?P<user_func>isinstance|issubclass)(?(paren)\))|(?P<func>_coconut[._]isinstance))\(",
+    )
+    match_class_regex = lazy_compile_regex(r"(?P<func>_coconut\.match_(?:class|must_be_class))\((?P<cls>\w+)(?P<again>, (?P=cls))?\)")
+    checked_class_regex = lazy_compile_regex(r"\(not TYPE_CHECKING and \((?P<cls>[^()]+),\) or \(_coconut\.isinstance_class\((?P=cls)\),\)\)\[0\]\Z")
+    class_name_regex = lazy_compile_regex(r"(?!\d)\w+\Z", re.U)
+    header_class_regex = lazy_compile_regex(r"_coconut(?:\.\w+)+\Z")
+    name_in_code_regex = lazy_compile_regex(r"(?<![\w.])(?!\d)\w+", re.U)
+    dotted_class_name_regex = lazy_compile_regex(r"(?!\d)\w+(?:\.\w+)*(?:\[[\w\s.,|\[\]()]*\])?\Z", re.U)
+    type_expr_ref_regex = lazy_compile_regex(r"_coconut\.Annotated\[[^\[\]]*, *(?P<name>_coconut_type_expr_\w+)\]\Z", re.U)
+
+    def isinstance_calls_proc(self, inputstring, **kwargs):
+        """Have both the isinstance checks of class patterns (_coconut_isinstance) and the user's own calls of isinstance and
+        issubclass, which accept type aliases, use Python's (_coconut.isinstance), which is faster, where the class that they're
+        for is certainly not a type alias, or, for class patterns, where the class can be checked for not being one.
+
+        Type checkers get what any type alias of this file stands for instead of it, since they don't accept type aliases there
+        (so the ones of other files take ignoring the errors about that; see typecheck_messages.py)."""
+        # (inner code, like the expressions of f-strings, is processed before everything has been parsed)
+        if self.outer_ln is not None:
+            return inputstring
+        nested_code = self.get_nested_code()
+        # (the parser doesn't always know that these are assigned to)
+        expr_names = set()
+        for code in chain([inputstring], *nested_code):
+            for names in lambda_params_regex.findall(code) + for_targets_regex.findall(code):
+                expr_names.update(self.name_in_code_regex.findall(names))
+        # {func: whether it's certainly the built-in}
+        is_builtin = dict((func, func not in expr_names and self.is_never_rebound_builtin(func)) for func in ("isinstance", "issubclass"))
+
+        def is_known_class(name):
+            """Whether the given name is certainly that of a class."""
+            if self.class_names is None or self.interpreter_names is not None or name in expr_names:
+                return False
+            if name in builtin_classes:
+                return self.is_never_rebound_builtin(name)
+            return name in self.num_class_defs and self.is_only_bound(name, self.num_class_defs[name])
+
+        def without_aliases(clses, seen):
+            """Replace the type aliases in the given list of the code for classes with what type checkers should see instead, adding
+            them to seen, or return None if that isn't known."""
+            shown = []
+            for cls in clses:
+                type_expr_match = self.type_expr_ref_regex.match(cls)
+                name = cls if type_expr_match is None else type_expr_match.group("name")
+                if name in self.checked_types and (type_expr_match is not None or name not in expr_names and self.is_only_bound(name)):
+                    if name not in seen:
+                        seen.append(name)
+                        alias_clses = self.split_classes(self.checked_types[name], unions=True)
+                        alias_shown = alias_clses and without_aliases(alias_clses, seen)
+                        if alias_shown is None:
+                            return None
+                        shown += alias_shown
+                elif cls == "None":
+                    shown.append("_coconut_type(None)")
+                elif self.dotted_class_name_regex.match(cls):
+                    shown.append(cls)
+                else:
+                    return None
+            return shown
+
+        def alias_type(code):
+            """Get the code for what type checkers should see instead of the given code for what isinstance takes if there are any
+            type aliases in it that they can, or None."""
+            clses = self.split_classes(code, unions=True)
+            seen = []
+            shown = clses and without_aliases(clses, seen)
+            if not shown or not seen:
+                return None
+            return shown[0] if len(shown) == 1 else "(" + ", ".join(shown) + ")"
+
+        def get_replacements(code):
+            """Get what to replace in the given compiled code."""
+            replacements = []
+            # (only type checkers see these)
+            for match in self.match_class_regex.finditer(code):
+                shown = alias_type(match.group("cls"))
+                if shown is not None:
+                    replacements.append((match.start(), match.end(), match.group("func") + "(" + shown + (", " + shown if match.group("again") else "") + ")"))
+            for match in self.isinstance_call_regex.finditer(code):
+                user_func = match.group("user_func")
+                if user_func is not None and (
+                    not is_builtin[user_func]
+                    or match.group("paren") and before_call_regex.match(code[max(0, match.start() - 1):match.start()])
+                ):
+                    continue
+                args, end = split_at_top_level(code, ",", start=match.end(), stop_at=close_chars)
+                if len(args) == 3 and not args[2].strip():
+                    args.pop()
+                if len(args) != 2:
+                    continue
+                cls_start = match.end() + len(args[0]) + 1
+                cls = args[1].strip()
+                cls_start += args[1].index(cls)
+                # (below Python 3.10, Python's own only accept the unions that _coconut_unionable makes)
+                clses = self.split_classes(cls, unions=self.target_info >= (3, 10) or "_coconut_unionable(" in cls and not self.typing_union_regex.search(cls))
+
+                # what the user calls themselves
+                if user_func is not None:
+                    if clses is not None and all(is_known_class(name) or name == "None" and cls != "None" for name in clses):
+                        replacements.append((match.start("user_func"), match.end("user_func"), "_coconut." + user_func))
+                    else:
+                        shown = alias_type(cls)
+                        if shown is not None:
+                            # (Pyright only knows that what it can't be isn't evaluated for some kinds of expressions, like names and subscripts)
+                            at_runtime = cls if self.class_name_regex.match(cls) else "(" + cls + ",)[0]"
+                            replacements.append((cls_start, cls_start + len(cls), at_runtime + " if _coconut.at_runtime and not TYPE_CHECKING else " + shown))
+                    continue
+
+                # what only type checkers see
+                if match.group("func") == "_coconut.isinstance":
+                    for name_match in self.name_in_code_regex.finditer(cls) if self.checked_types else ():
+                        shown = alias_type(name_match.group())
+                        if shown is not None:
+                            replacements.append((cls_start + name_match.start(), cls_start + name_match.end(), shown))
+                    continue
+
+                # what patterns for classes compile to
+                data_match = self.checked_class_regex.match(cls)
+                if data_match is not None:
+                    cls = data_match.group("cls")
+                    cls_start += data_match.start("cls")
+                    clses = [cls]
+                is_known = clses is not None and all(self.header_class_regex.match(name) or is_known_class(name) for name in clses)
+                shown = None if is_known else alias_type(cls)
+                if is_known:
+                    new_cls = cls
+                elif shown is not None and data_match is not None:
+                    new_cls = "_coconut_checkable(" + cls + ")"
+                    shown_start = args[1].index("_coconut.isinstance_class(") + len("_coconut.isinstance_class(") + match.end() + len(args[0]) + 1
+                    replacements.append((shown_start, shown_start + len(cls), shown))
+                elif shown is not None:
+                    new_cls = "_coconut_checkable(" + cls + ") if _coconut.at_runtime and not TYPE_CHECKING else " + shown
+                elif self.class_name_regex.match(cls):
+                    new_cls = cls + " if _coconut_type(" + cls + ") is _coconut_type else _coconut_checkable(" + cls + ")"
+                elif data_match is not None:
+                    new_cls = "_coconut_checkable(" + cls + ")"
+                else:
+                    continue
+                replacements += [(match.start("func"), match.end("func"), "_coconut.isinstance"), (cls_start, cls_start + len(cls), new_cls)]
+            return replacements
+
+        return self.replace_in_all_code(inputstring, self.isinstance_call_regex, get_replacements)
+
+    typing_union_regex = lazy_compile_regex(r"_coconut\.(?:(?:typing\.)?Union|typing\.(?P<optional>Optional))\[")
+
+    def split_classes(self, code, unions):
+        """Split the given compiled code for what isinstance takes into the classes in it, including those in unions if unions, or
+        return None if it can't be."""
+        code = code.strip()
+        while code.startswith("(") and split_at_top_level(code, "", start=1, stop_at=close_chars)[1] == len(code) - 1:
+            code = code[1:-1].strip()
+        # (the trailing comma of a tuple)
+        if code.endswith(","):
+            code = code[:-1]
+        # (what make_unionable adds to the first operand of a |)
+        if unions and code.startswith("_coconut_unionable(") and split_at_top_level(code, "", start=len("_coconut_unionable("), stop_at=close_chars)[1] == len(code) - 1:
+            return self.split_classes(code[len("_coconut_unionable("):-1], unions)
+        union_match = self.typing_union_regex.match(code) if unions else None
+        if union_match is not None and split_at_top_level(code, "", start=union_match.end(), stop_at=close_chars)[1] == len(code) - 1:
+            code = code[union_match.end():-1] + (", None" if union_match.group("optional") else "")
+        for sep in "," + ("|" if unions else ""):
+            parts = split_at_top_level(code, sep)[0]
+            if len(parts) > 1:
+                clses = []
+                for part in parts:
+                    part_clses = self.split_classes(part, unions)
+                    if part_clses is None:
+                        return None
+                    clses += part_clses
+                return clses
+        return [code] if code else None
+
+    def is_only_bound(self, name, num_times=1):
+        """Whether, once everything has been parsed, nothing could have defined the given name as anything other than what the
+        given number of statements that are known to define it did."""
+        info = self.name_info.get(name)
+        return (
+            info is not None
+            and not info["imported"]
+            and len(info["assigned"] - info["referenced"]) == num_times
+            and name not in self.global_names
+            and name not in self.passthrough_names
+            and not self.shadowing_star_import_locs
+            and not self.globals_modified
+            and self.interpreter_names is None
+        )
 
     def needs_new_iter(self, code, start, end):
         """Whether the iter at code[start:end] is given any of the arguments that are new in Python 3.16, or might be."""
@@ -13250,6 +13460,8 @@ if not TYPE_CHECKING:
         start_comments = self.block_start_comments(original, data_loc)
         out = []
         self.forget_type(name)
+        if not decorators:
+            self.num_class_defs[name] += 1
         variant_names = tuple(self.union_leaf_variant_names(info))
         self.union_variant_names[name] = variant_names
 
@@ -15190,6 +15402,7 @@ def __hash__(self) -> _coconut.int: ...
         metaclass), or bases is None because it might, since those could define it as something else."""
         if self.class_names is not None and not decorators and bases is not None and not any("=" in base or "*" in base for base in bases):
             self.class_names.add(name)
+            self.num_class_defs[name] += 1
         if (
             bases is not None
             and all(self.same_class_decorator_regex.match(line) for line in (decorators or "").splitlines() if line.startswith("@"))
@@ -22953,12 +23166,118 @@ async with {iter_item} as {temp_var}:
             return [protocol]
         return [base for alias_protocol in protocols for base in self.get_alias_protocols(alias_protocol, seen + (name,))]
 
+    # what operator functions in parentheses compile to, which users can't write
+    op_func_operand_regex = lazy_compile_regex(r"[\s(]*(_coconut\.(?:operator\.\w+|getattr)|_coconut_(?:minus|matmul|in|not_in|bool_and|bool_or|none_coalesce|\w*pipe|\w*compose|comma_op|chain_op|partial|assert|raise|if_op))[\s)]*\Z")
+    intersected_name_regex = lazy_compile_regex(r"\w+(?:\.\w+)*", re.U)
+    assigned_intersection_regex = lazy_compile_regex(r"(?P<indent>\s*)(?P<name>\w+)[ \t]*=[ \t]*\Z", re.U)
+
+    space_regex = lazy_compile_regex(r"(?:\s|#\d+" + unwrapper + r")*")
+
+    def skip_space(self, original, loc):
+        """Get where the code after any whitespace and comments at loc starts."""
+        return self.space_regex.match(original, loc).end()
+
+    def find_intersection(self, original, loc):
+        """Get (where the intersection of protocols at loc starts, where it ends), without any parentheses around it, or None if
+        anything in it is more than a name, a subscript of one, or something in parentheses."""
+        end = loc
+        while True:
+            end = self.skip_space(original, end)
+            if original.startswith("(", end):
+                end = split_at_top_level(original, "", start=end + 1, stop_at=")")[1] + 1
+            else:
+                name_match = self.intersected_name_regex.match(original, end)
+                if name_match is None:
+                    return None
+                end = name_match.end()
+                if original.startswith("[", end):
+                    end = split_at_top_level(original, "", start=end + 1, stop_at="]")[1] + 1
+            if end > len(original):
+                return None
+            next_loc = self.skip_space(original, end)
+            if not original.startswith("&:", next_loc):
+                return loc, end
+            end = next_loc + len("&:")
+
+    def check_op_func_protocols(self, original, loc):
+        """Warn about the intersection at loc having operator functions in it outside of a type, where they're otherwise functions,
+        unless it's in another one, which this then gets called for, or there's no other way to write it."""
+        loc = self.skip_space(original, loc)
+        # (which check_type_call warns about)
+        if self.spaced_type_call_regex.match(original, loc):
+            return
+        bounds = self.find_intersection(original, loc)
+        suggestion = None
+        endpoint = None
+        better = "a type expression, as in 'type <protocol> &: (+)' or ':type (+) &: (*)'"
+        if bounds is not None:
+            start, end = bounds
+            outer_start, outer_end = bounds
+            while True:
+                before = original[:outer_start].rstrip()
+                after_loc = self.skip_space(original, outer_end)
+                if before.endswith("&:") or original.startswith("&:", after_loc):
+                    return
+                if not before.endswith("(") or not original.startswith(")", after_loc) or before_call_regex.match(before[-2:-1]):
+                    break
+                outer_start, outer_end = len(before) - 1, after_loc + 1
+            open_index = unclosed_bracket(original, start)
+            after = "\n" if open_index is None and "\n" in original[outer_end:after_loc] else original[after_loc:after_loc + 1]
+            # (a class can't inherit from a type alias)
+            if self.in_class_bases() and (before.endswith(("(", ",")) or re.search(r"\bfrom\Z", before)) and after in ("", ")", ",", ":", "\n"):
+                return
+            code = original[start:end]
+            line_start = original.rfind("\n", 0, outer_start) + 1
+            assign_match = self.assigned_intersection_regex.match(original[line_start:outer_start])
+            endpoint = end
+            if assign_match is not None and re.match(r"[ \t]*(?:#|\n|\Z)", original[outer_end:]):
+                loc = line_start + len(assign_match.group("indent"))
+                endpoint = outer_end
+                name = assign_match.group("name")
+                # (which a class can't inherit from)
+                if re.search(r"\bclass\s+\w+[^\n]*[(,\s]" + name + r"\s*[),:]", "\n".join(self.original_lines)):
+                    return
+                better = "a type statement, 'type " + name + " = ...'"
+                # (one that's on more than one line needs its parentheses)
+                suggestion = (original[loc:outer_end], "type " + name + " = " + (original[outer_start:outer_end] if "\n" in code else code))
+            else:
+                # (without a ':', a parenthesis after type would be for a call of it)
+                type_expr = (":type " if code.startswith("(") else "type ") + code
+                is_whole_expr = (
+                    before.endswith("=") and not before.endswith(("==", "!=", "<=", ">="))
+                    or before.endswith(("(", ",")) and open_index is not None and original[open_index] == "("
+                ) and after in ("", ")", ",", "\n", "#")
+                if start == outer_start and not is_whole_expr:
+                    type_expr = "(" + type_expr + ")"
+                if "\n" not in code and unwrapper not in code:
+                    better = "a type expression, '" + type_expr + "'"
+                suggestion = (code, type_expr)
+        self.strict_err_or_warn(
+            "found an operator function in an '&:' outside of a type, where it means the protocol for what supports that operator (use " + better + ")",
+            original,
+            loc,
+            noqa_able=True,
+            endpoint=endpoint,
+            suggestion=suggestion,
+        )
+
     def protocol_intersect_expr_handle(self, original, loc, tokens):
         """Process protocol intersections, which are compiled to a class that goes before the statement that they're in, or
         before the classes that they're in the bodies of (see place_protocols)."""
         if len(tokens) == 1:
             return tokens[0]
         internal_assert(len(tokens) >= 2, "invalid protocol intersection tokens", tokens)
+        # (in a type, operator functions have already been turned into protocols)
+        has_op_func = False
+        if self.current_parsing_context("typedef") is None:
+            has_op_func = any(self.protocol_intersections.get(token.strip("() "), {}).get("has_op_func") for token in tokens)
+            for i, token in enumerate(tokens):
+                op_func_match = self.op_func_operand_regex.match(token)
+                if op_func_match is not None:
+                    tokens[i] = typedef_op_item_handle(loc, [op_func_match.group(1)])
+                    has_op_func = True
+            if has_op_func:
+                self.check_op_func_protocols(original, loc)
         # (a class can't inherit from the same thing twice)
         tokens = list(OrderedDict.fromkeys(base for token in tokens for base in self.get_alias_protocols(token)))
         protocol_var = self.get_temp_var("protocol_intersection", loc)
@@ -23091,6 +23410,8 @@ except _coconut.NameError:
             "needed_names": needed_names,
             "subscript": "[" + ", ".join(param_args) + "]" if param_args else "",
             "used_names": used_names,
+            # whether it's outside of a type and has any operator functions in it, which check_op_func_protocols warns about
+            "has_op_func": has_op_func,
             "source": outer_original,
             "ln": lineno(outer_loc, outer_original),
             "in_class_block": self.in_class_block(outer_original, outer_loc),
@@ -23654,6 +23975,8 @@ else:
         if not paramdefs:
             self.note_protocol_alias(name, typedef)
         typedef = self.place_protocols(typedef)
+        if not paramdefs:
+            self.checked_types[name] = typedef
         self.forget_type(name)
         self.type_alias_types[name] = self.get_type_text(typedef)
         self.generic_type_params[name] = self.get_type_param_args(paramdefs)
@@ -23834,6 +24157,7 @@ else:
         typedef_code = self.deferred_code_proc(typedef, put_code_to_add_before_in=needed_code)
         needed_names = self.add_code_before_ignore_names[name] = tuple(needed_code)
         needed_code = "".join(code.rstrip("\n") + "\n" for code in needed_code.values())
+        self.checked_types[name] = typedef_code
 
         def define_type_expr(enclosing_names=(), as_lambda=False):
             """Define the type expression, given the variables of enclosing lambdas and comprehensions that it uses (or, if

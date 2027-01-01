@@ -544,10 +544,13 @@ pair: (int; str) = (1, "a")                            # (int; str) = Tuple[int,
 empty_or_none: (;)? = ()                               # (;) = Tuple[()], the type of an empty tuple (() is a value, not a type)
 def total(xs: int$[]) -> int = xs |> sum               # int$[] = Iterable[int], which is also the type to give a lazy list, a ::
                                                        #  chain, a $[...] slice, or scan(...): they aren't an Iterator[int]
-num: (+) &: (*) = 1                                    # &: intersects protocols (isinstance works with it if they're all @runtime_checkable); (+) supports +
+num: (+) &: (*) = 1                                    # &: intersects protocols; (+) supports +
 def smallest[T <: (<)](xs: T[]) -> T = min(xs)         # (<) is anything that can be sorted (or given to min or max)
 type IntPairs = (int; int)[]                           # aliases need `type` to use Coconut's type syntax; use one wherever a type is
                                                        #  expected (cast(IntPairs, x)), and IntPairs.__value__ for its typing form at runtime
+type Arith = (+) &: (*)                                # isinstance, issubclass, and class patterns also take aliases for what can be checked:
+assert 1 `isinstance` Arith and not {} `isinstance` Arith  #  classes, unions of them, and protocols that are all @runtime_checkable (as (+) and the
+                                                       #  like are, but not (<), (<=), (>), or (>=)), which only checks that they have the methods
 from typing import cast
 port = cast(type int?, {"port": 80}.get("port"))       # `type` before a type is an alias without a name, for wherever a type is expected outside of
                                                        #  annotations; like any alias, it's only evaluated once it's needed, so it can use what's

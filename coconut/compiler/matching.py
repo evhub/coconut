@@ -3368,7 +3368,8 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
     def add_isinstance_check(self, item, cls):
         """Check that item is an instance of cls."""
-        self.add_fact_check("_coconut.isinstance(" + item + ", " + cls + ")", self.isinstance_fact(item, cls))
+        # (Compiler.isinstance_calls_proc makes this call Python's own isinstance wherever it can)
+        self.add_fact_check("_coconut_isinstance(" + item + ", " + cls + ")", self.isinstance_fact(item, cls))
 
     def add_data_isinstance_check(self, item, cls_name, may_be_data=True):
         """Check that item is an instance of cls_name in a pattern for it, where may_be_data is whether the pattern can be for a
@@ -3389,7 +3390,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             # (this isn't a conditional expression since MyPy's optional check for redundant ones would report it, and it uses tuples
             #  since cls could be false, such as when it's an empty tuple)
             cls = "(not TYPE_CHECKING and (" + cls + ",) or (_coconut.isinstance_class(" + cls + "),))[0]"
-        self.add_fact_check("_coconut.isinstance(" + item + ", " + cls + ")", fact)
+        self.add_fact_check("_coconut_isinstance(" + item + ", " + cls + ")", fact)
         return has_pattern
 
     @contextmanager
@@ -3407,7 +3408,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         fact_item = self.resolve_fact_item(item)
         if fact_item is None or not dotted_name_regex.match(cls):
             return None
-        return CaseFact(key=("isinstance", fact_item, cls), def_expr="_coconut.isinstance(" + fact_item + ", " + cls + ")")
+        return CaseFact(key=("isinstance", fact_item, cls), def_expr="_coconut_isinstance(" + fact_item + ", " + cls + ")")
 
     def add_type_checking_def(self, type_checking_lines, runtime_lines):
         """Add a def that type checkers see as type_checking_lines and that runs as runtime_lines
@@ -3509,9 +3510,10 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
             # handle double-starred arg
             if dubstar_match is not None:
-                match_args_of = cls
+                # (a type alias doesn't have the __match_args__ of the class that it's for)
+                match_args_of = cls if known_data or maybe_builtin else "_coconut_matched_class(" + cls + ")"
                 if may_be_data:
-                    match_args_of = item + " if _coconut_is_data_type(" + cls + ") else " + cls
+                    match_args_of = item + " if _coconut_is_data_type(" + match_args_of + ") else " + match_args_of
                 self.match_rest_names(
                     dubstar_match,
                     item,
@@ -3848,7 +3850,7 @@ else:
         )
 
         for instcheck in isinstance_checks:
-            self.add_check("_coconut.isinstance(" + item + ", " + self.comp.compile_type_arg(self.original, "isinstance", [item, self.get_code_to_run(instcheck)])[1] + ")")
+            self.add_check("_coconut_isinstance(" + item + ", " + self.comp.compile_type_arg(self.original, "isinstance", [item, self.get_code_to_run(instcheck)])[1] + ")")
         self.match(match, item)
 
     def match_and(self, tokens, item):

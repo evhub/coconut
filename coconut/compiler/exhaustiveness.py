@@ -78,6 +78,7 @@ is_mypy = "_coconut.MYPY"
 #  positional patterns, which a data pattern with only those doesn't match every instance of (since the fields that it leaves out
 #  have to have their defaults), in which case what's in the tuple is what to use in place of the class that nothing is an instance of
 unhandled_class_func = "_coconut.unhandled_data_type"
+alias_check_func = "_coconut.match_must_be_class"
 
 # gives 0, unless what it's given is an Any, in which case it gives an Any
 known_index_func = "_coconut.index_if_known"
@@ -446,6 +447,8 @@ class TreeBuilder(object):
         self.ln_marker = ln_marker
         # what mypy_class takes
         self.pattern_data_types = pattern_data_types
+        # the classes that could be type aliases, which type checkers don't know the instances of
+        self.maybe_aliases = []
         # whether the tree goes where no case matched, so that the branches for anything a case
         #  handles are unreachable (which lets type checkers see when the code after a match is)
         self.unmatched = unmatched
@@ -486,8 +489,21 @@ class TreeBuilder(object):
         """Whether the given key is for a class that we don't know to be a data type or a built-in type."""
         return key[0] == "class" and key[1] not in self.data_type_fields and key[1] not in self_match_types
 
+    def note_class(self, key):
+        """Keep track of the class with the given key, which is being checked for, if it could be a type alias. (For Pyright,
+        unhandled_class_func is enough, other than for where that isn't used.)"""
+        if self.is_unknown_class(key) and key[1] not in self.maybe_aliases and (self.pattern_data_types is not None or key[2] is None):
+            self.maybe_aliases.append(key[1])
+
+    def build_check(self, exprs, rows):
+        """Get the code for all of the decision tree, which type checkers see as unreachable if any of the classes in it is a type
+        alias from another file, since they can't tell what that handles."""
+        tree = self.build(exprs, rows)
+        return "".join(self.line(alias_check_func + "(" + cls + ")") for cls in self.maybe_aliases) + tree
+
     def class_conds(self, expr, key):
         """The conditions that cond puts together for a class."""
+        self.note_class(key)
         cls = handled_class(key[1], key[2])
         conds = ["_coconut.isinstance(" + expr + ", " + cls + ")"]
         if self.pattern_data_types is not None and key[1] in self.pattern_data_types:
@@ -516,6 +532,7 @@ class TreeBuilder(object):
             if key[0] != "class":
                 conds.append(self.cond(expr, key))
             elif key[1] not in self.pattern_data_types:
+                self.note_class(key)
                 conds.append("_coconut.isinstance(" + expr + ", " + mypy_class(handled_class(key[1], key[2]), self.pattern_data_types) + ")")
         return conds
 
@@ -700,7 +717,7 @@ def exhaustiveness_tree(subject_exprs, case_patterns, total, data_type_fields, i
         #  matched, type checkers still need to be told that that can't happen)
         if any(all(is_any(cov) for cov in row) for row in rows):
             return builder.handled() if unmatched else None
-        return builder.build(tuple(subject_exprs), rows)
+        return builder.build_check(tuple(subject_exprs), rows)
     except Unanalyzable:
         return None
 
@@ -1361,7 +1378,7 @@ def case_def_exhaustiveness_tree(signature, cases, total, data_type_fields, is_f
                 builder = TreeBuilder(total_check_func if total else union_check_func, data_type_fields, is_field_tuple, get_temp_var, ln_marker, pattern_data_types=pattern_data_types)
                 try:
                     if rows:
-                        tree = builder.build(tuple(exprs), rows)
+                        tree = builder.build_check(tuple(exprs), rows)
                     elif not checked_subjects:
                         # (a call with no arguments, which no case handles)
                         tree = builder.check("()")
