@@ -2386,7 +2386,7 @@ data SubscriptedFrom[T](y: T) from subscripted_typed[T]
 union SubscriptedUnion[T]:
     data SubscriptedVariant(x: T)
     data SubscriptedEmpty
-    match data SubscriptedMatched(x is int)
+    match data SubscriptedMatched(int(x))
     with:
         @staticmethod
         def __marker__() = 5
