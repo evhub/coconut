@@ -137,13 +137,19 @@ unary_signs = ("-", "+", "~", "\u207b")
 
 _pipes = ("|>", "|*>", "|**>", "<|", "<*|", "<**|", "|?>", "|?*>", "|?**>", "<?|", "<*?|", "<**?|")
 _compositions = ("..", "..>", "<..", "..*>", "<*..", "..**>", "<**..", "..?>", "<?..", "..?*>", "<*?..", "..?**>", "<**?..")
-_augmentable = _pipes + _compositions + ("**", "//", "<<", ">>", "??", "::", "+", "-", "*", "/", "%", "@", "&", "|", "^")
 _unicode_ops = (
     "\u21d2", "\u2192", "\xd7", "\u2191", "\xf7/", "\xf7", "\u207b", "\u2260", "\xac=", "\u2264", "\u2286", "\u2265",
     "\u2287", "\u228a", "\u228b", "\u2229", "\u222a", "\xab", "\xbb", "\u2026", "\u21a6", "\u21a4", "*\u21a6",
     "\u21a4*", "**\u21a6", "\u21a4**", "?\u21a6", "\u21a4?", "?*\u21a6", "\u21a4*?", "?**\u21a6", "\u21a4**?",
     "\u2218", "\u2218>", "<\u2218", "\u2218*>", "<*\u2218", "\u2218**>", "<**\u2218", "\u2218?>", "<?\u2218",
     "\u2218?*>", "<*?\u2218", "\u2218?**>", "<**?\u2218",
+)
+# the operators that can have an = after them, as in x |>= f
+_augmentable = (
+    _pipes + _compositions + ("**", "//", "<<", ">>", "??", "::", "+", "-", "*", "/", "%", "@", "&", "|", "^")
+    + tuple(op for op in _unicode_ops if op not in (
+        "\u21d2", "\u2192", "\u207b", "\u2260", "\xac=", "\u2264", "\u2286", "\u2265", "\u2287", "\u228a", "\u228b", "\u2026",
+    ))
 )
 builtin_ops = frozenset(
     _pipes + _compositions + _unicode_ops
@@ -162,7 +168,8 @@ number_regex = re.compile(
     r"0[xX](?:_?[0-9a-fA-F])+[lL]?"
     r"|0[oO](?:_?[0-7])+[lL]?"
     r"|0[bB](?:_?[01])+[lL]?"
-    r"|(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE\u23e8][+-]?\d(?:_?\d)*)?[jJ]?",
+    # (the . of 1..> is part of the ..>)
+    r"|(?:\d(?:_?\d)*(?:\.(?!\.\??\*{0,2}>)(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE\u23e8][+-]?\d(?:_?\d)*)?[jJ]?",
     re.U,
 )
 whitespace_regex = re.compile(r"[ \t\x0c]+")
@@ -567,6 +574,22 @@ def scan_name(code, i):
     return i
 
 
+def in_def_header(tokens):
+    """Whether what comes after tokens is still the header of a definition at the end of them, as in 'def f(x: int)'."""
+    depth = 0
+    for tok in reversed(tokens):
+        if tok.kind == CLOSE:
+            depth += 1
+        elif tok.kind == OPEN:
+            depth -= 1
+        elif depth == 0:
+            if tok.kind in (COLON, SEMI, NEWLINE) or tok.text == "=":
+                return False
+            if tok.text == "def":
+                return True
+    return False
+
+
 def tokenize(code):
     """Split Coconut code (with only \\n newlines) into tokens."""
     custom_ops = find_custom_operators(code)
@@ -596,6 +619,10 @@ def tokenize(code):
 
         if limit == i:
             i, kind = custom_ops[i]
+            # (in a definition of a postfix operator, the = isn't part of it, as in def x <op>= x + 1)
+            if kind == CUSTOM_AUGASSIGN and not open_brackets and in_def_header(tokens):
+                i -= 1
+                kind = CUSTOM_OP
 
         elif c == "\n":
             kind = NEWLINE
@@ -648,7 +675,7 @@ def tokenize(code):
             i = number_match.end() if number_match is not None else i + 1
             kind = NUMBER
 
-        elif c == "(" and code[i + 1:i + 2] == "|" and not code.startswith(("(|)", "(|>", "(|*>", "(|*?", "(|**", "(|?", "(|="), i):
+        elif c == "(" and code[i + 1:i + 2] == "|" and not code.startswith(("(|)", "(|>", "(|*>", "(|*?", "(|**", "(|?"), i):
             i += 2
             kind = OPEN
 
@@ -698,7 +725,9 @@ def tokenize(code):
             else:
                 kind = OP
                 for length in range(max_builtin_op_len, 0, -1):
-                    if code[i:i + length] in builtin_ops:
+                    op = code[i:i + length]
+                    # (x|==y is an equality pattern after a |, rather than |= and then =, and x|>=>y is a lambda after a |>)
+                    if op in builtin_ops and not (op[:-1] in _augmentable and code.startswith(("==", "=>"), i + length - 1)):
                         i += length
                         break
                 else:
@@ -848,7 +877,7 @@ def comes_after_defined_name(tokens, i):
 
 def is_atom_end(tok):
     """Whether tok can end an operand, making an operator after it binary."""
-    if tok is None:
+    if tok is None or tok.role == "soft keyword":
         return False
     return (
         tok.kind in (NAME, NUMBER, STRING, PASSTHROUGH, CLOSE)
@@ -1136,8 +1165,6 @@ class Formatter(object):
         frames = [Frame("statement")]
         in_from_import = bool(tokens) and tokens[0].text == "from"
         closes = self.matching_closes(tokens)
-        if self.starts_with_soft_keyword(tokens, closes):
-            tokens[0].kind = KEYWORD
         # the next token that isn't a comment or backslash after each token
         nexts = [None] * len(tokens)
         nxt = None
@@ -1154,8 +1181,15 @@ class Formatter(object):
                 continue
             nxt = nexts[i]
             frame = frames[-1]
-            tok.role = self.role_of(tok, prev, nxt, frame, in_from_import, tokens, i)
+            if tok.kind == NAME and self.is_soft_keyword(tokens, i, prevs, nxt, frame, closes):
+                tok.role = "soft keyword"
+            else:
+                tok.role = self.role_of(tok, prev, nxt, frame, in_from_import, tokens, i)
             tok.sep = self.spacing(prev, tok)
+            # (the space in a line like '+ x' is how Coconut can tell that it was meant to continue the one before it, which there's a warning
+            #  about, unless it's piped into something, as in '- 1 |> print')
+            if len(prevs) == 1 and prev.role == "unary" and prev.text in ("+", "-") and not any(t.text in _pipes for t in tokens):
+                tok.sep = PRESERVE
 
             # update the brackets
             if tok.kind == OPEN:
@@ -1180,20 +1214,52 @@ class Formatter(object):
             prevs.append(tok)
             prev = tok
 
-    @staticmethod
-    def starts_with_soft_keyword(tokens, closes):
-        """Whether the statement starts with a soft keyword followed by a pattern that starts with an operator,
-        as in case -1: or match +1 in x:, where the operator is unary rather than binary."""
-        if len(tokens) < 2 or tokens[0].kind != NAME or tokens[0].text not in pattern_soft_keywords:
+    @classmethod
+    def is_soft_keyword(cls, tokens, i, prevs, nxt, frame, closes):
+        """Whether the name at tokens[i] has to be a soft keyword (rather than a variable with the same name) that what's after it
+        depends on, so that an operator after it is unary rather than binary, as in case -1:, match *xs, x = ys, x matches -1, or
+        if x then -1 else 1, given the tokens before it (prevs), the one after it, and the brackets that it's in."""
+        text = tokens[i].text
+        prev = prevs[-1] if prevs else None
+        if nxt is None:
             return False
-        if tokens[1].text not in maybe_unary_ops and tokens[1].text not in unary_only_ops and tokens[1].text != "==":
+        if text == "then":
+            # (the one of the last if, unless that already has one)
+            last = next((tok for tok in reversed(frame.items) if tok.text == "if" or tok.text == "then" and tok.role == "soft keyword"), None)
+            return is_atom_end(prev) and last is not None and last.text == "if"
+        if text == "where":
+            return is_atom_end(prev) and nxt.kind == COLON and frame.kind == "statement"
+        if text == "matches":
+            if not (nxt.kind in (NAME, NUMBER, STRING, PASSTHROUGH, OPEN, KEYWORD) or nxt.text in maybe_unary_ops or nxt.text in ("==", "~")):
+                return False
+            before = prevs[:-1]
+            if prev is not None and prev.role == "keyword prefix":
+                # (the : can also be Python's, as in {x:matches(y)} or x :matches == y, where matches is a variable)
+                is_python = frame.in_lambda_params or frame.kind in ("braces", "subscript") or frame.kind == "statement" and not (
+                    before[0].text in ("assert", "return", "yield") or any(tok.text == "=" for tok in before)
+                )
+                prev = None if is_python else before.pop()
+            elif prev is not None and prev.text == "not" and before:
+                prev = before.pop()
+            elif prev is not None and prev.kind == DOT:
+                # (the space is what makes (. matches x) an operator section)
+                return prev.role == "partial" and bool(tokens[i].ws)
+            return is_atom_end(prev) or prev is not None and prev.role == "placeholder"
+        if text not in pattern_soft_keywords or nxt.text not in maybe_unary_ops and nxt.text not in unary_only_ops and nxt.text != "==":
             return False
-        # (the statement has to open a block, since otherwise it could be an expression like case - 1)
-        i = 1
-        while i < len(tokens):
-            if tokens[i].kind == COLON:
-                return True
-            i = closes[i] + 1 if i in closes else i + 1
+        # what it starts has to be a statement or match expression, since otherwise it could be an expression like case - 1
+        starts_statement = prev is None or prev.kind in (SEMI, COLON) or prev.text in ("=>", "\u21d2")
+        starts_match_expr = frame.kind == "statement" and not frame.in_lambda_params and prev is not None and prev.text in ("=", "return", "yield")
+        if not starts_statement and not starts_match_expr:
+            return False
+        j = i + 1
+        while j < len(tokens) and tokens[j].kind not in (SEMI, CLOSE):
+            if tokens[j].kind == COLON:
+                return prev is None or starts_match_expr or len(prevs) == 1 and prev.role == "keyword prefix"
+            # (in brackets, what's after a comma isn't part of a pattern, but another item)
+            if starts_statement and tokens[j].kind == OP and tokens[j].text == "=" or tokens[j].kind == COMMA and frame.kind != "statement":
+                return tokens[j].kind == OP
+            j = closes[j] + 1 if j in closes else j + 1
         return False
 
     @staticmethod
@@ -1269,11 +1335,14 @@ class Formatter(object):
                 return "binary" if is_operand_start(nxt) else "custom postfix"
             return "custom prefix" if is_operand_start(nxt) else "atom"
         if kind == COLON:
-            if nxt is not None and not nxt.ws and nxt.text in explicit_prefix_keywords and not (
+            if nxt is not None and not nxt.ws and nxt.text in explicit_prefix_keywords and not self.is_python_colon(tokens, i, prev, frame) and not (
                 # (after an operand, this can only be Python's ':', as in '{x:type(y)}', unless what's after it can come after one)
                 nxt.text not in after_operand_keywords
                 and is_atom_end(prev)
-                and prev.text not in explicit_prefix_keywords
+                # (keywords can only come before others, as in async :match, other than in brackets if they have to be names)
+                and (prev.text not in explicit_prefix_keywords or frame.kind != "statement" and not tok.ws)
+                # (after a custom operator, it can be either)
+                and prev.kind != CUSTOM_OP
                 # (which 'if x :match [y] = z' gets a warning about, which changing how it's spaced could hide)
                 and not (nxt.text == "match" and tok.ws)
             ):
@@ -1316,7 +1385,8 @@ class Formatter(object):
             return "binary"
         if text in unary_only_ops:
             return "unary"
-        if text == "==" and self.is_equality_pattern(tokens, i, prev):
+        # (an equality check pattern, like case ==x or Point(==x, _))
+        if text == "==" and not is_atom_end(prev):
             return "unary"
         if text in maybe_unary_ops:
             if prev is None:
@@ -1332,13 +1402,24 @@ class Formatter(object):
         return "binary"
 
     @staticmethod
-    def is_equality_pattern(tokens, i, prev):
-        """Whether the == at tokens[i] starts an equality check pattern, like case ==x or Point(==x, _)."""
-        if not is_atom_end(prev):
+    def is_python_colon(tokens, i, prev, frame):
+        """Whether the colon at tokens[i] has to be Python's (or that of a type parameter's <: bound), even though there's a keyword
+        right after it, as in x:async int -> str or else:match [y] = z."""
+        if prev is None:
+            return False
+        if prev.text == "<" and frame.kind == "type params" or prev.role == "soft keyword" and prev.text == "where" or frame.in_lambda_params:
             return True
-        if prev.kind == NAME and prev.text == "matches":
-            return i >= 2 and (is_atom_end(tokens[i - 2]) or tokens[i - 2].kind == DOT or tokens[i - 2].text == "not")
-        return prev.kind == NAME and prev.text == "case" and i == 1
+        if prev.text in ("else", "try", "except", "finally") and frame.kind == "statement" and len(frame.items) == 1:
+            return True
+        if not is_atom_end(prev):
+            return False
+        keyword = tokens[i + 1].text
+        return (
+            # (the async of a function type, rather than that of a comprehension)
+            keyword == "async" and (i + 2 == len(tokens) or tokens[i + 2].text != "for")
+            or keyword == "then" and not any(tok.text == "if" for tok in frame.items)
+            or keyword == "where" and frame.kind != "statement"
+        )
 
     @staticmethod
     def simple_operand_end(tokens, j):
@@ -1479,10 +1560,11 @@ class Formatter(object):
         if b.role == "except star":
             return ""
         if a.role == "unary":
-            return ""
+            # (taking out the space in '+ +x' would make it look like an increment, which there's a warning about)
+            return PRESERVE if a.text == b.text and a.text in ("+", "-") else ""
         if a.role == "binary" or b.role == "binary":
             return " "
-        if a.kind == KEYWORD or b.kind == KEYWORD:
+        if a.kind == KEYWORD or b.kind == KEYWORD or a.role == "soft keyword" or b.role == "soft keyword":
             return " "
         return PRESERVE
 
@@ -1498,11 +1580,24 @@ class Formatter(object):
     def keep_custom_operators(self):
         """Leave the spacing of each line as it was if its new spacing would change what's a custom operator in it
         (or make it declare one), since that depends on what's around it: after 'operator ++', the +s in 'a -++ b'
-        are unary operators, but those in 'a - ++b' would be the custom operator."""
-        def custom_ops(tokens):
-            return [(tok.kind, tok.text) for tok in tokens if tok.kind in custom_op_kinds]
+        are unary operators, but those in 'a - ++b' would be the custom operator. If all that it takes is spaces in
+        operator sections, as in '(. > 1)' after 'operator .>', they get those instead."""
         if not any(tok.kind in custom_op_kinds or tok.kind == NAME and tok.text == "operator" for tok in self.tokens):
             return
+        changed_lines = self.lines_with_other_custom_ops()
+        for line in changed_lines:
+            for k, tok in enumerate(line.tokens):
+                if k > 0 and "section" in (tok.role, line.tokens[k - 1].role):
+                    tok.sep = " "
+        # (checking takes a while in a big file, and there's usually nothing that changed)
+        for line in changed_lines and self.lines_with_other_custom_ops():
+            for tok in line.tokens:
+                tok.sep = tok.ws
+
+    def lines_with_other_custom_ops(self):
+        """Get the lines that would have different custom operators in them with their new spacing."""
+        def custom_ops(tokens):
+            return [(tok.kind, tok.text) for tok in tokens if tok.kind in custom_op_kinds]
         respaced = "\n".join(
             "".join((tok.ws if k == 0 or line.verbatim else tok.sep) + tok.text for k, tok in enumerate(line.tokens))
             for line in self.lines
@@ -1510,17 +1605,14 @@ class Formatter(object):
         try:
             new_tokens = tokenize(respaced)
         except CoconutFormatError:
-            return
+            return []
         new_lines = [[]]
         for tok in new_tokens:
             if tok.kind == NEWLINE:
                 new_lines.append([])
             else:
                 new_lines[-1].append(tok)
-        for line, new_line in zip(self.lines, new_lines):
-            if custom_ops(line.tokens) != custom_ops(new_line):
-                for tok in line.tokens:
-                    tok.sep = tok.ws
+        return [line for line, new_line in zip(self.lines, new_lines) if custom_ops(line.tokens) != custom_ops(new_line)]
 
     # -------------------------------------------------------------------------------------------------------------------
     # BLANK LINES:
@@ -2118,7 +2210,10 @@ class LineWrapper(object):
         if is_balanced and starts_param:
             self.add_candidate(i, lambda tokens, indent: self.comma_item_lines(tokens, indent, trailing_comma=needs_comma))
         elif needs_comma:
-            self.add_candidate(i, lambda tokens, indent: [indent + render_tokens(tokens) + ","])
+            split = is_balanced and self.too_long(self.lines[i])
+            self.add_candidate(i, lambda tokens, indent: (
+                self.comma_item_lines(tokens, indent, trailing_comma=True) if split else [indent + render_tokens(tokens) + ","]
+            ))
         elif is_balanced and self.too_long(self.lines[i]):
             self.add_candidate(i, lambda tokens, indent: self.continuation_lines(tokens, indent, whole_body=False))
 
@@ -2761,6 +2856,9 @@ class LineWrapper(object):
         # (a match expression's cases are on the lines after it)
         if not value or value[-1].kind == COLON:
             return None
+        # (parentheses around a line like '+ x' would hide that it was probably meant to continue the one before it)
+        if start == 0 and len(value) > 1 and value[0].text in ("+", "-") and value[1].ws:
+            return None
         # (values that are already in brackets get split there)
         pairs = self.bracket_pairs(value)
         if pairs and pairs[0] == (0, len(value) - 1):
@@ -2824,7 +2922,8 @@ class LineWrapper(object):
         prev = tokens[start - 1] if start else None
         if prev is not None and tokens[start].text != "{" and (
             is_atom_end(prev) and not (start == 1 and prev.text in ("match", "case") and tokens[start].ws)
-            or prev.text in ("$", "?") or prev.role == "partial"
+            # (the patterns after matches are split like the arguments of a call)
+            or prev.text in ("$", "?") or prev.role in ("partial", "soft keyword")
         ):
             return False
         body = tokens[start + 1:end]
@@ -3635,7 +3734,9 @@ def suggested_fixes(formatter):
             # (a semicolon at the end of a notebook cell keeps its value from being shown)
             if old.strip() == ";" and first_token == last:
                 continue
-            fix = [(first_token, None if new else "", new.lstrip() if new[:1] != " " or tokens[first_token].ws else new)]
+            # (with a space if it would make an operator right before it into another one, as in a|==b.c for a|b.c)
+            needs_space = new[:1] == "=" and first_token > 0 and tokens[first_token - 1].kind in (OP, COLON)
+            fix = [(first_token, " " if needs_space and not tokens[first_token].ws else None if new else "", new.lstrip() if new[:1] != " " or tokens[first_token].ws else new)]
             fix += [(i, "", "") for i in range(first_token + 1, last_token + 1)]
         changed = set(i for i, _, _ in fix)
         if not covered & changed:
@@ -4013,8 +4114,8 @@ class Verifier(object):
             compiled = comp.parse_block(code)
         return (target, strings, comments, compiled, errs)
 
-    @staticmethod
-    def summarize_compiled(compiled, masked=frozenset(), equate=False, mask_shown=False):
+    @classmethod
+    def summarize_compiled(cls, compiled, masked=frozenset(), equate=False, mask_shown=False):
         """Get a summary of what compiled code does that doesn't depend on its layout
         (with strings in it that contain any of masked, ignoring whitespace, left out, and, if equate, without the
         differences that EquivalentCode takes out, and, if mask_shown, without the code that MatchErrors show)."""
@@ -4054,6 +4155,13 @@ class Verifier(object):
             return "<masked>" if any(text in value or shows_part and shown in text for text in masked) else value
 
         for node in ast.walk(tree):
+            # (copyclosure functions compile to strings of code)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_coconut_exec":
+                code = EquivalentCode.literal_value(node.args[0])
+                if isinstance(code, bytes):
+                    code = code.decode("utf-8", "replace")
+                if code is not None:
+                    node.args[0] = ast.Name(id=repr(cls.summarize_compiled(code, masked, equate, mask_shown)), ctx=ast.Load())
             if mask_shown and isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in match_error_names:
                 node.args = node.args[1:]
             if sys.version_info >= (3, 8):
@@ -4162,9 +4270,10 @@ def format_code(code, verify=True, line_length=None, line_ranges=None):
         code = make_clearer(fix_deprecated_syntax(code, line_length), line_length)
     formatted = lay_out(code, line_length, verify, only_some_lines=runs is not None)
     if verify:
-        # (what make_clearer does can depend on how the code is split onto lines)
+        # (what make_clearer does can depend on how the code is split onto lines, and some of the compiler's suggestions depend on its
+        #  spacing, such as ==a.b for a.b in a pattern, which there aren't any of for a .b)
         for _ in range(max_fallback_attempts):
-            clearer = make_clearer(formatted, line_length) if formatted != code else formatted
+            clearer = make_clearer(fix_deprecated_syntax(formatted, line_length), line_length) if formatted != code else formatted
             if clearer == formatted:
                 break
             code, formatted = clearer, lay_out(clearer, line_length, only_some_lines=runs is not None)
