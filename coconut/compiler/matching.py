@@ -2322,7 +2322,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
     def match_function_toks(self, match_arg_toks, include_setup=True, first_arg=match_first_arg_var, ln_markers=()):
         """Match pattern-matching function tokens. See match_function for ln_markers."""
-        pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(match_arg_toks, self.loc)
+        pos_only_args, req_args, default_args, star_arg, kwd_only_args, dubstar_arg = split_args_list(match_arg_toks, self.loc, check_star_sep=True)
         self.match_function(
             first_arg=first_arg,
             pos_only_match_args=pos_only_args,

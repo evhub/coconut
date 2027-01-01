@@ -6536,6 +6536,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
             setup(line_numbers=False, target=params_target)
             assert_raises(=> parse("def f(" + bad_params + "): pass"), CoconutSyntaxError, err_has=err_has)
             assert_raises(=> parse("lambda " + bad_params + ": 1"), CoconutSyntaxError, err_has=err_has)
+    for bad_def in ("def f(*): pass", "match def f([x], *) = x", "f = def (*) => 1", "case def f:\n    case(1, *) = 2"):
+        assert_raises(=> parse(bad_def), CoconutSyntaxError, err_has="star separator must come before keyword-only arguments")
     setup(line_numbers=False, target="2.7")
     # (each version of a function only has the same version of the functions in it)
     nested_params_code = parse("def f(*, a):\n    def g(*, b):\n        def h(*, c) = c\n", "lenient")
