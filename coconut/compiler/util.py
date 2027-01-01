@@ -1078,7 +1078,7 @@ def _prep_grammar(grammar, for_scan, streamline=False, add_unpack=False):
 
 def parse(grammar, text, inner=None, eval_parse_tree=True, **kwargs):
     """Parse text using grammar."""
-    with parsing_context(inner), unshared_incremental_text(text, inner):
+    with parsing_context(inner), (unshared_incremental_text(text, inner) if ParserElement._incrementalEnabled else noop_context):
         result = prep_grammar(grammar, for_scan=False).parseString(text, **kwargs)
         if eval_parse_tree:
             result = unpack(result)
@@ -1091,7 +1091,7 @@ def all_matches(grammar, text, inner=None, eval_parse_tree=True):
     if CPYPARSING and isinstance(grammar, StartOfStrGrammar):
         grammar = grammar.grammar
         kwargs["maxStartLoc"] = 0
-    with parsing_context(inner), unshared_incremental_text(text, inner):
+    with parsing_context(inner), (unshared_incremental_text(text, inner) if ParserElement._incrementalEnabled else noop_context):
         for tokens, start, stop in prep_grammar(grammar, for_scan=True).scanString(text, **kwargs):
             if eval_parse_tree:
                 tokens = unpack(tokens)
@@ -1273,7 +1273,7 @@ def transform(grammar, text, inner=None):
     if CPYPARSING and isinstance(grammar, StartOfStrGrammar):
         grammar = grammar.grammar
         kwargs["maxStartLoc"] = 0
-    with parsing_context(inner), unshared_incremental_text(text, inner):
+    with parsing_context(inner), (unshared_incremental_text(text, inner) if ParserElement._incrementalEnabled else noop_context):
         result = prep_grammar(grammar, add_unpack=True, for_scan=True).transformString(text, **kwargs)
         if result == text:
             result = None
@@ -4735,7 +4735,6 @@ def move_endpt_to_non_whitespace(original, loc, backwards=False):
 #  statement on that line continues onto, is followed by the indices of the first and last of those (see Compiler.wrap_line_number)
 ln_marker_pattern = re.escape(lnwrapper) + r"[0-9]+(?:\.[0-9]+\.[0-9]+)?" + re.escape(unwrapper)
 
-indent_or_dedent_regex = lazy_compile_regex("[" + openindent + closeindent + "]")
 blank_code_pattern = r"(?:[ \t]|" + ln_marker_pattern + r"|\#[0-9]+" + re.escape(unwrapper) + ")*"
 blank_line_end_regex = lazy_compile_regex(blank_code_pattern + r"\n")
 # what goes on with the block or the compound statement right before it
@@ -4756,19 +4755,22 @@ def split_top_level_blocks(code):
     pieces = []
     start = 0
     depth = 0
-    for match in indent_or_dedent_regex.finditer(code):
-        if match.group() == openindent:
+    next_open, next_close = code.find(openindent), code.find(closeindent)
+    while next_close != -1:
+        if next_open != -1 and next_open < next_close:
             depth += 1
+            next_open = code.find(openindent, next_open + 1)
             continue
+        loc, next_close = next_close, code.find(closeindent, next_close + 1)
         depth = max(0, depth - 1)
         if depth:
             continue
         # what comes next is either on the next line or, if this is at the start of a line, right after this
-        line_end = blank_line_end_regex.match(code, match.end())
+        line_end = blank_line_end_regex.match(code, loc + 1)
         if line_end is not None:
             end = line_end.end()
-        elif not code[code.rfind("\n", 0, match.start()) + 1:match.start()].strip(closeindent + " \t"):
-            end = match.end()
+        elif not code[code.rfind("\n", 0, loc) + 1:loc].strip(closeindent + " \t"):
+            end = loc + 1
         else:
             continue
         if continues_statement_regex.match(code, end) is not None:
@@ -5170,31 +5172,57 @@ def get_comp_async_kind(comp):
     return kind
 
 
+# {(seps, stop_at): the regex for any character that matters to split_at_top_level when it's given those}
+split_at_regexes = {}
+
+
 def split_at_top_level(text, seps, start=0, stop_at=None):
     """Split text (from start) at the given separators where they're not inside any brackets.
     Stops at the first stop_at character not inside any brackets (or the end), returning (parts, index of stop)."""
+    regex = split_at_regexes.get((seps, stop_at))
+    if regex is None:
+        regex = split_at_regexes[seps, stop_at] = re.compile("[" + re.escape("([{)]}" + "".join(seps) + (stop_at or "")) + "]")
     parts = []
     depth = 0
     part_start = start
-    i = start
-    while i < len(text):
-        c = text[i]
+    for match in regex.finditer(text, start):
+        c = match.group()
         if depth == 0 and stop_at is not None and c in stop_at:
+            end = match.start()
             break
         if c in "([{":
             depth += 1
         elif c in ")]}":
             depth -= 1
         elif depth == 0 and c in seps:
-            parts.append(text[part_start:i])
-            part_start = i + 1
-        i += 1
-    parts.append(text[part_start:i])
-    return parts, i
+            parts.append(text[part_start:match.start()])
+            part_start = match.end()
+    else:
+        end = max(start, len(text))
+    parts.append(text[part_start:end])
+    return parts, end
+
+
+def replace_spans(text, replacements):
+    """Replace each of the given (start, end, what to replace it with) in text, starting from the last one."""
+    parts = []
+    parts_start = len(text)
+    for start, end, replacement in sorted(replacements, reverse=True):
+        # (this is in what was already replaced)
+        if end > parts_start:
+            text = text[:parts_start] + "".join(reversed(parts))
+            parts = []
+            parts_start = len(text)
+        parts += [text[end:parts_start], replacement]
+        parts_start = start
+    parts.append(text[:parts_start])
+    return "".join(reversed(parts))
 
 
 def find_top_level_assign(text):
     """Find the index of the first = in text that's an assignment (not ==, <=, etc.) and not inside any brackets, or -1."""
+    if "=" not in text:
+        return -1
     depth = 0
     for i, c in enumerate(text):
         if c in "([{":

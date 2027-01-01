@@ -260,6 +260,8 @@ class override(pickleable_obj):
     def __set_name__(self, obj, name):
         if not hasattr(super(obj, obj), name):
             raise RuntimeError(obj.__name__ + "." + name + " marked with @override but not overriding anything")
+        # (now that it's been checked, looking up the method itself is much faster than going through __get__ every time)
+        setattr(obj, name, self.func)
 
     def __reduce__(self):
         return (self.__class__, (self.func,))

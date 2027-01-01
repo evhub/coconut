@@ -57,7 +57,6 @@ from coconut.constants import (
     unwrapper,
 )
 from coconut.util import (
-    noop_ctx,
     lazy_regex,
 )
 from coconut.compiler.grammar import split_args_list
@@ -85,6 +84,7 @@ from coconut.compiler.match_iterators import (
     share_iterators,
 )
 from coconut.compiler.util import (
+    noop_context,
     lineno,
     paren_join,
     handle_indentation,
@@ -2368,7 +2368,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             )
             self.add_def(self.setup_code)
 
-        with self.down_a_level() if include_setup else noop_ctx():
+        with self.down_a_level() if include_setup else noop_context:
 
             kwd_only_names = [name for match, _ in kwd_only_match_args for name in get_match_names(match)]
             self.match_in_args_kwargs(pos_only_match_args, match_args, args, kwargs, allow_star_args=star_arg is not None, kwd_only_names=kwd_only_names)

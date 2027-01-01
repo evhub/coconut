@@ -4579,7 +4579,7 @@ class Grammar(object):
         #  after a comma if there is one
         comma_then_marker_regex = lazy_compile_regex(r"([^\S\n]*,)?[ ]*(\w+)[ ]*")
         # the global statements that tail-recursive methods' store of themselves is declared with (see Compiler.proc_funcdef)
-        method_tre_store_regex = lazy_compile_regex(r"^[ \t]*global[ \t]+(" + reserved_prefix + r"_recursive_func_[0-9]+)\b", options=re.M)
+        method_tre_store_regex = lazy_compile_regex(r"\n[ \t]*global[ \t]+(" + reserved_prefix + r"_recursive_func_[0-9]+)\b")
         # the keywords before a typed case def's function definition (see Compiler.base_case_funcdef_handle), with the
         #  reference to its type signatures and exhaustiveness checks
         case_def_prefix_regex = lazy_compile_regex(r"((?:(?:copyclosure|recursive)[ ])*)case[ ]([0-9]+)" + re.escape(unwrapper))

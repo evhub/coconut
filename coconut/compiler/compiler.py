@@ -210,7 +210,6 @@ from coconut.util import (
     assert_remove_prefix,
     assert_remove_suffix,
     dictset,
-    noop_ctx,
     relative_path,
     create_method,
     univ_open,
@@ -371,6 +370,8 @@ from coconut.compiler.parse_errors import (
     function_type_params_message,
 )
 from coconut.compiler.util import (
+    noop_context,
+    replace_spans,
     lineno,
     InnerText,
     LocatedToken,
@@ -1130,6 +1131,40 @@ class CompilerMethodCaller(object):
             if self._trim_arity:
                 method = _trim_arity(method)
             return method(original, loc, tokens_or_item)
+
+
+class AddedParsingContext(object):
+    """The context manager that puts all of the objects in name_obj_dict on their respective parsing context stacks.
+
+    (This is a class, rather than a generator-based context manager, since it's used for nearly everything that gets parsed.)"""
+    __slots__ = ("comp", "name_obj_dict")
+
+    def __init__(self, comp, name_obj_dict):
+        self.comp = comp
+        self.name_obj_dict = name_obj_dict
+
+    def __enter__(self):
+        parsing_context = self.comp.parsing_context
+        for name, obj in self.name_obj_dict.items():
+            parsing_context[name].append(obj)
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        succeeded = exc_type is None
+        for name in self.name_obj_dict:
+            popped_ctx = self.comp.parsing_context[name].pop()
+            # callbacks only run once what's in the context has been parsed successfully: scope callbacks are
+            #  deferred checks (e.g. for undefined names), which we skip if an error is propagating, since names
+            #  defined after the error was hit would show up as undefined, hiding the actual error, and the
+            #  callbacks of lambdas and comprehensions (expr_setnames) build the code for what's defined in them,
+            #  which must not depend on the failed attempts at parsing them, since incremental parsing skips the
+            #  attempts whose failures it reuses from an earlier parse (see handle_expr_scope_closure)
+            if "callbacks" in popped_ctx:
+                popped_ctx["succeeded"] = succeeded
+                if succeeded:
+                    if name == "scope":
+                        self.comp.find_explained_names(popped_ctx["callbacks"])
+                    for callback in popped_ctx["callbacks"]:
+                        callback()
 
 
 # end: UTILITIES
@@ -2283,7 +2318,7 @@ class Compiler(Grammar, CompilerSettings):
         than compiled."""
         if for_display:
             return self.unmangle_custom_ops(self.reformat(snip, ignore_errors, show_passthroughs=True, **kwargs))
-        with noop_ctx() if ignore_errors else self.complain_on_err():
+        with noop_context if ignore_errors else self.complain_on_err():
             try:
                 return self.apply_procs(
                     self.reformatprocs,
@@ -2577,7 +2612,7 @@ class Compiler(Grammar, CompilerSettings):
     def remove_strs(self, inputstring, inner_environment=True, **kwargs):
         """Remove strings/comments from the given input if possible."""
         try:
-            with (self.inner_environment() if inner_environment else noop_ctx()):
+            with (self.inner_environment() if inner_environment else noop_context):
                 return self.str_proc(inputstring, check_markers=False, **kwargs)
         except CoconutSyntaxError:
             logger.log_exc()
@@ -3702,7 +3737,7 @@ class Compiler(Grammar, CompilerSettings):
             # parsing with cPyparsing creates very little cyclic garbage but a huge number of
             #  objects, so the cyclic garbage collector is pure overhead there (but parsing with
             #  pure-Python pyparsing creates a lot of cyclic garbage, so it needs the collector)
-            with disabled_gc() if CPYPARSING else noop_ctx():
+            with disabled_gc() if CPYPARSING else noop_context:
                 yield
 
     def streamline(self, grammars, inputstring=None, force=False, inner=False):
@@ -4203,17 +4238,17 @@ class Compiler(Grammar, CompilerSettings):
         code = "".join(raw_lines)
         if "stacklevel" in code and self.stacklevel_kwarg_regex.search(code):
             return True
-        # (most code doesn't import any of these, so doesn't have to be searched for calls of them)
-        if not any(
-            target in frame_inspecting_imports
+        # (most code doesn't use any of these, so doesn't have to be searched for calls of them)
+        names = set(
+            name
             for import_targets in (self.import_targets, self.earlier_names["import_targets"])
-            for targets in import_targets.values()
-            for target in targets
-        ):
-            return False
-        for call_match in self.called_name_regex.finditer(code):
+            for name, targets in import_targets.items()
+            if name in code and not frame_inspecting_imports.isdisjoint(targets)
+        )
+        for call_match in self.called_name_regex.finditer(code) if names else ():
             name, attr = call_match.groups()
-            # (most of what's called isn't imported from any of those)
+            if name not in names:
+                continue
             for target in self.import_targets.get(name, set()) | self.earlier_names["import_targets"].get(name, set()):
                 func = target if attr is None else target + "." + attr
                 if func == "warnings.warn":
@@ -9038,7 +9073,7 @@ if TYPE_CHECKING:
         # process inner code (we use tempsep to tell what was newly added before the funcdef)
         decorators = self.deferred_code_proc(decorators, add_code_at_start=True, **kwargs)
         # (type checkers don't see the code of a typed case def that runs)
-        with self.code_only_for("runtime") if self.case_def_prefix_regex.match(funcdef) else noop_ctx():
+        with self.code_only_for("runtime") if self.case_def_prefix_regex.match(funcdef) else noop_context:
             raw_funcdef = self.deferred_code_proc(tempsep + funcdef, **kwargs)
 
         pre_funcdef, post_funcdef = raw_funcdef.split(tempsep)
@@ -9584,6 +9619,8 @@ if TYPE_CHECKING:
 
         Pyright checks calls of overloaded functions like sum again for each overload, but it only works out the types in such
         a lambda the first time, and in what a lambda returns, it doesn't work out what an empty list or dict has in it."""
+        if none_aware_lambda_start not in inputstring:
+            return inputstring
         out = []
         start = 0
         for lambda_match, _, num_calls in self.enclosing_brackets(inputstring, self.none_aware_lambda_regex):
@@ -9686,9 +9723,7 @@ if TYPE_CHECKING:
                     new_ref = replace_in_ref(*marker.group("str", "passthrough"))
                     if new_ref is not None:
                         replacements.append((marker.start(), marker.end(), new_ref))
-            for start, end, replacement in sorted(replacements, reverse=True):
-                code = code[:start] + replacement + code[end:]
-            return code
+            return replace_spans(code, replacements)
 
         def replace_in_ref(str_ref, passthrough_ref):
             """Get what to refer to instead of the string or passthrough with the given reference, or None if there's nothing to replace."""
@@ -9706,8 +9741,10 @@ if TYPE_CHECKING:
 
         return replace_in(inputstring)
 
+    # (matches starting with what the regex can look for quickly, rather than with what has to be checked at every character, is much
+    #  faster; func_start is where the match would start in '_coconut.isinstance(' and '_coconut_isinstance(', and paren in '(isinstance)(')
     isinstance_call_regex = lazy_compile_regex(
-        r"(?<![\w.])(?:(?P<paren>\()?(?P<user_func>isinstance|issubclass)(?(paren)\))|(?P<func>_coconut[._]isinstance))\(",
+        r"(?P<name>is(?:instance|subclass))(?:(?<![\w.].{10})|(?<=(?P<func_start>(?<![\w.])_coconut[._])isinstance)|(?<=(?P<paren>(?<![\w.])\().{10})\))\(",
     )
     match_class_regex = lazy_compile_regex(r"(?P<func>_coconut\.match_(?:class|must_be_class))\((?P<cls>\w+)(?P<again>, (?P=cls))?\)")
     checked_class_regex = lazy_compile_regex(r"\(not TYPE_CHECKING and \((?P<cls>[^()]+),\) or \(_coconut\.isinstance_class\((?P=cls)\),\)\)\[0\]\Z")
@@ -9786,10 +9823,10 @@ if TYPE_CHECKING:
                 if shown is not None:
                     replacements.append((match.start(), match.end(), match.group("func") + "(" + shown + (", " + shown if match.group("again") else "") + ")"))
             for match in self.isinstance_call_regex.finditer(code):
-                user_func = match.group("user_func")
+                user_func = match.group("name") if match.group("func_start") is None else None
                 if user_func is not None and (
                     not is_builtin[user_func]
-                    or match.group("paren") and before_call_regex.match(code[max(0, match.start() - 1):match.start()])
+                    or match.group("paren") and before_call_regex.match(code[max(0, match.start("paren") - 1):match.start("paren")])
                 ):
                     continue
                 args, end = split_at_top_level(code, ",", start=match.end(), stop_at=close_chars)
@@ -9806,7 +9843,7 @@ if TYPE_CHECKING:
                 # what the user calls themselves
                 if user_func is not None:
                     if clses is not None and all(is_known_class(name) or name == "None" and cls != "None" for name in clses):
-                        replacements.append((match.start("user_func"), match.end("user_func"), "_coconut." + user_func))
+                        replacements.append((match.start("name"), match.end("name"), "_coconut." + user_func))
                     else:
                         shown = alias_type(cls)
                         if shown is not None:
@@ -9816,7 +9853,7 @@ if TYPE_CHECKING:
                     continue
 
                 # what only type checkers see
-                if match.group("func") == "_coconut.isinstance":
+                if match.group("func_start") == "_coconut.":
                     for name_match in self.name_in_code_regex.finditer(cls) if self.checked_types else ():
                         shown = alias_type(name_match.group())
                         if shown is not None:
@@ -9846,7 +9883,7 @@ if TYPE_CHECKING:
                     new_cls = "_coconut_checkable(" + cls + ")"
                 else:
                     continue
-                replacements += [(match.start("func"), match.end("func"), "_coconut.isinstance"), (cls_start, cls_start + len(cls), new_cls)]
+                replacements += [(match.start("func_start"), match.end("name"), "_coconut.isinstance"), (cls_start, cls_start + len(cls), new_cls)]
             return replacements
 
         return self.replace_in_all_code(inputstring, self.isinstance_call_regex, get_replacements)
@@ -10023,6 +10060,8 @@ if TYPE_CHECKING:
         if (
             self.outer_ln is not None
             or "else:" not in inputstring
+            # (looking for these first is much faster than looking for them with the regex)
+            or "global" not in inputstring and "nonlocal" not in inputstring
             or self.declaration_stmt_regex.search(inputstring) is None
             or self.except_regex.search(inputstring) is None
         ):
@@ -16521,7 +16560,7 @@ __slots__ = (){slots_type}
         them, so it would otherwise report the methods' references to them as undefined (and then see the first parameter
         of a pattern-matching method as an instance of its class, rather than as Any, as it's annotated)."""
         names = []
-        for name in self.method_tre_store_regex.findall(code) if "_recursive_func_" in code else ():
+        for name in self.method_tre_store_regex.findall("\n" + code) if "_recursive_func_" in code else ():
             if name not in names:
                 names.append(name)
         if not names:
@@ -17353,8 +17392,11 @@ if TYPE_CHECKING:
         every name is known.
         Returns an error to return if there is one, otherwise None."""
         # (what makes the items of a generator expression or lazy list one at a time could use each one before the next is made)
+        # (most elements don't have any lambdas in them)
+        if not any("lambda" in elem for elem in elems):
+            return None
         before_comp = original[:loc].rstrip()
-        stores_items = before_comp.endswith(("[", "{")) or self.storing_call_before_regex.search(before_comp) is not None
+        stores_items = before_comp.endswith(("[", "{")) or before_comp.endswith("(") and self.storing_call_before_regex.search(before_comp) is not None
         # {(the name of what's called with the lambdas, or None for the ones that are kept themselves, the names of what keeps
         #  them): the names that they use}
         late_names = defaultdict(set)
@@ -24162,31 +24204,9 @@ except _coconut.NameError:
         else:
             return default
 
-    @contextmanager
     def add_to_parsing_context(self, name_obj_dict):
-        """Put all the given objects on their respective parsing context stacks."""
-        for name, obj in name_obj_dict.items():
-            self.parsing_context[name].append(obj)
-        succeeded = False
-        try:
-            yield
-            succeeded = True
-        finally:
-            for name in name_obj_dict:
-                popped_ctx = self.parsing_context[name].pop()
-                # callbacks only run once what's in the context has been parsed successfully: scope callbacks are
-                #  deferred checks (e.g. for undefined names), which we skip if an error is propagating, since names
-                #  defined after the error was hit would show up as undefined, hiding the actual error, and the
-                #  callbacks of lambdas and comprehensions (expr_setnames) build the code for what's defined in them,
-                #  which must not depend on the failed attempts at parsing them, since incremental parsing skips the
-                #  attempts whose failures it reuses from an earlier parse (see handle_expr_scope_closure)
-                if "callbacks" in popped_ctx:
-                    popped_ctx["succeeded"] = succeeded
-                    if succeeded:
-                        if name == "scope":
-                            self.find_explained_names(popped_ctx["callbacks"])
-                        for callback in popped_ctx["callbacks"]:
-                            callback()
+        """Put all the given objects on their respective parsing context stacks (see AddedParsingContext)."""
+        return AddedParsingContext(self, name_obj_dict)
 
     subscript_start_regex = lazy_compile_regex(r"[\w)`]\s*\[")
     # the start of a type parameter with a default or something else, which could still have a default after it
