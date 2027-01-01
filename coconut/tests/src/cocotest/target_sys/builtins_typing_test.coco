@@ -2538,6 +2538,18 @@ def syntax_typing_test() -> bool:
         bad_mul = unit |> (.pos.x *= 2.5)  # type: ignore[arg-type]
         bad_name = unit |> (.pos.x += 1) |> (.name = 2)  # type: ignore[arg-type]
         bad_map = [unit] |> map$(.hp -= "a") |> list  # type: ignore[operator]
+        def last_units(units: (Unit | Vec2)$[]) -> Unit$[]:
+            # (including when that's a variable that a loop changes the type of)
+            last: Unit | Vec2 | None = None
+            for x in units:
+                if isinstance(last, Unit):
+                    last |>= (.hp = 5)
+                    last |>= (.pos.x += dmg)
+                    yield last
+                else:
+                    last = x
+        # (and MyPy doesn't ask for annotations of what Coconut names itself)
+        to_multisets = {1: [2]}.items() |> map$(def ((k, v)) => (k, multiset(v)))
     assert unit |> (.pos.x += 1) |> (.hp -= dmg) == Unit(Vec2(2, 2), 7, "a", None)
     assert unit |> (.shield ??= 5) |> (.name = "b") |> (.hp |>= abs) == Unit(Vec2(1, 2), 10, "b", 5)
     assert [unit] |> map$(.hp -= dmg) |> list == [Unit(Vec2(1, 2), 7, "a", None)] and unit |> (.hp += 10) |> .hp == 20

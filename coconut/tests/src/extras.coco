@@ -16721,6 +16721,16 @@ def test_typecheck_messages() -> bool:
     ):
         assert CopiedErrors().is_copy(err, "c.coco", ["isinstance(x, A)  #1"], 0) is is_wrong, err
         assert not CopiedErrors().is_copy(err, "c.coco", ["py_isinstance(x, A)  #1"], 0), err
+    # (nor does Pyright always know the type of what an update section in a loop updates)
+    update_err = 'Argument of type "(_coconut_upd_obj: Never, _coconut_upd_0: tuple[tuple[str], Literal[\'=\'], Literal[5]]) -> tuple[None]" cannot be assigned to parameter "_coconut_check" of type "((_T@_coconut_update, *_Ts@_coconut_update) -> object) | None" in function "_coconut_update"'
+    update_type_err = 'Argument of type "Literal[5]" cannot be assigned to parameter "_coconut_new_value" of type "Never" in function "__call__"'
+    for err, is_wrong in (
+        (update_err, True),
+        (update_err.replace("Never", "A"), False),
+        (update_type_err, True),
+        (update_type_err.replace("Never", "str"), False),
+    ):
+        assert CopiedErrors().is_copy(err, "c.coco", ["x = _coconut_update(x)  #1"], 0) is is_wrong, err
     generic_err = "Parameterized generics cannot be used with class or instance checks  [misc]"
     assert CopiedErrors([(("c.coco", 0), mypy_err)]).is_copy(generic_err, "c.coco", ["isinstance(x, A)  #1"], 0)
     assert not CopiedErrors([(("c.coco", 1), mypy_err)]).is_copy(generic_err, "c.coco", ["isinstance(x, A)  #1"], 0)

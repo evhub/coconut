@@ -745,6 +745,15 @@ def is_type_alias_class_error(message, compiled_line, has_type_alias=False):
     ) and python_isinstance_regex.search(compiled_line) is None
 
 
+# matches what Pyright can say about an update section in a loop that updates a variable that it's narrowed, as in 'x |>= (.n = 1)'
+#  under 'if isinstance(x, A):', since it gives a lambda's parameter the type Never if it gets to it before it knows what the variable
+#  can be after the loop's first time (see update_check_lambda in the compiler)
+unknown_update_regex = re.compile(
+    r'Argument of type "(?:\(_coconut_upd_obj: Never\b[^\n]*" cannot be assigned to parameter "_coconut_check"'
+    r'|[^\n]*" cannot be assigned to parameter "_coconut_new_value" of type "Never")'
+)
+
+
 class CopiedErrors(object):
     """Finds the errors that are about the same code, or another copy of it, as the same error that it already has. Type
     checkers check the code of a case of a case def with several type(...) signatures once for each of them (see
@@ -752,7 +761,8 @@ class CopiedErrors(object):
     other than for the types that the message gives.
 
     This also finds the errors about Coconut's isinstance being given what only Python's own doesn't take (see
-    is_type_alias_class_error), for which mypy_messages has to have all of MyPy's [((path, line index), message), ...]."""
+    is_type_alias_class_error), for which mypy_messages has to have all of MyPy's [((path, line index), message), ...], and
+    Pyright's errors about updates of what it doesn't know the type of yet (see unknown_update_regex)."""
 
     def __init__(self, mypy_messages=()):
         self.type_alias_class_lines = get_type_alias_class_lines(mypy_messages)
@@ -775,6 +785,8 @@ class CopiedErrors(object):
         if not line_num:
             return False
         if is_type_alias_class_error(message, compiled_line, (path, line_ind) in self.type_alias_class_lines):
+            return True
+        if unknown_update_regex.match(message):
             return True
         message = clean_message(message)
         # (type checkers also check how many positional patterns there are in the match statements that they see the cases as, which
