@@ -8098,6 +8098,8 @@ else:
         """Process lambdas."""
         params, body = tokens
         err = self.check_lambda_for_partial(original, loc)
+        if err is None and self.parsing_context["typedef"]:
+            err = self.check_lambda_for_callable_type(original, loc)
         if err is not None:
             return err
         # (most lambdas just have parameters that are names, which there's nothing to check or do about)
@@ -28277,6 +28279,31 @@ else:
         r"(?P<type>(?:\((?:\s*{type}\s*(?:,|(?=\))))*\s*\)|{type})\s*(?P<arrow>->|\u2192)\s*{type})(?!\s*(?:[.(]|=>|\u21d2))".format(type=type_like_name),
         re.U,
     )
+    # (the same with =>, which is a lambda even in a type)
+    fat_callable_type_regex = lazy_compile_regex(
+        r"(?P<type>(?:\((?:\s*{type}\s*(?:,|(?=\))))*\s*\)|{type})\s*(?P<arrow>=>|\u21d2)\s*{type})(?!\s*(?:[.(]|[=-]>|\u21d2|\u2192))".format(type=type_like_name),
+        re.U,
+    )
+
+    def check_lambda_for_callable_type(self, original, loc):
+        """Warn (or get an error to return, if it's one with --strict) if the lambda at loc, which is in a type, was most likely meant
+        to be the type of a function, as in 'x: list[int => str]'."""
+        loc = move_loc_to_non_whitespace(original, loc)
+        callable_type_match = self.fat_callable_type_regex.match(original, loc)
+        if callable_type_match is None or original.startswith("()", loc):
+            return None
+        shown = self.reformat(on_one_line(callable_type_match.group("type")), ignore_errors=True)
+        arrow = callable_type_match.group("arrow")
+        return self.strict_err_or_warn(
+            "'" + shown + "' is a lambda rather than a type (use '" + shown.replace(arrow, "->") + "' for the type of a function)",
+            original,
+            loc,
+            noqa_able=True,
+            endpoint=callable_type_match.end("type"),
+            suggestion=(callable_type_match.group("type"), callable_type_match.group("type").replace(arrow, "->")),
+            raise_err_func=self.deferred_error,
+        )
+
     # what comes before an item of the subscript of a base class
     base_class_subscript_regex = lazy_compile_regex(r"\W*(?:\w+[ \t]+)*(?:class|data|union)[ \t][^:=]*\[[^()\[\]:=]*\Z", re.U)
     # what comes after the arrow of a lambda whose whole body is another lambda with =>

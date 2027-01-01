@@ -2779,7 +2779,7 @@ class Grammar(object):
         # (the deprecated -> of a lambda, whose handler warns about it)
         lambda_dash_arrow = Forward()
         lambda_dash_arrow_ref = arrow.suppress()
-        unsafe_lambda_arrow = any_of(fat_arrow.suppress(), lambda_dash_arrow)
+        lambda_fat_arrow = Forward()
 
         keyword_lambdef_params = maybeparens(lparen, set_args_list, rparen)
         arrow_lambdef_params = (
@@ -2959,17 +2959,19 @@ class Grammar(object):
         typedef_ellipsis <<= _typedef_ellipsis
         typedef_op_item <<= _typedef_op_item
 
-        _typedef_test, type_expr_typedef, _lambda_arrow = disable_inside(
+        # (in a type, -> is for the types of functions, and => has to be in brackets, since it can also be what comes after a return type)
+        typedef_without_dash_arrow, type_expr_typedef, _lambda_dash_arrow = disable_inside(
             (unsafe_typedef_test, _type_expr_typedef),
-            unsafe_lambda_arrow,
+            lambda_dash_arrow,
         )
-        typedef_test_ref = _typedef_test
+        typedef_test_ref, _lambda_fat_arrow = disable_unbracketed_inside(typedef_without_dash_arrow, fat_arrow.suppress(), "=>", "\u21d2")
+        lambda_fat_arrow <<= _lambda_fat_arrow
         # (in xonsh, a line that starts with type is a command to pass through, since type is one on Windows)
         xonsh_type_command = Forward()
         type_expr_ref = ~xonsh_type_command + TypeExprKeyword() + type_expr_typedef
         # (checked first since a lambda arrow is tried wherever a lambda could start and after the parameters of
         #  every lambda without a keyword, which are just names, and is almost never there)
-        lambda_arrow <<= FollowedBy(regex_item(r"[=-]>|[\u21d2\u2192]")) + _lambda_arrow
+        lambda_arrow <<= FollowedBy(regex_item(r"[=-]>|[\u21d2\u2192]")) + any_of(lambda_fat_arrow, _lambda_dash_arrow)
 
         alt_ternary_expr = attach(keyword("if").suppress() + test_item + keyword("then").suppress() + test_item + keyword("else").suppress() + test, alt_ternary_handle)
         # fast path for the very common case of a test that's just a name or an atom (see expr)

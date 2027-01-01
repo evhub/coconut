@@ -18501,6 +18501,24 @@ def test_lambda_arrows() -> bool:
             ), code
             assert type_warning.suggestion == (func_type, "type " + func_type), code
             assert format_code(code + "\n") == code + "\n"
+    # and with =>, what does in an annotation is likely meant to have ->
+    for func_type in ("int => str", "(int, SomeClass) => bool", "SomeClass \u21d2 None"):
+        for code in ("x: list[" + func_type + "]", "def f(x: (" + func_type + ")) = x", "type F = list[" + func_type + "]"):
+            (type_warning,) = warnings_of(code)
+            meant = func_type.replace("=>", "->").replace("\u21d2", "->")
+            assert type_warning.bare_message == "'" + func_type + "' is a lambda rather than a type (use '" + meant + "' for the type of a function) (add '# NOQA' to suppress)", code
+            assert type_warning.suggestion == (func_type, meant), code
+    for code in (
+        "x: Annotated[int, (y => y + 1)]",
+        "x: Annotated[int, y => y(1), (=> 1)]",
+        "def f(x: Annotated[int, Lazy(() => A)]) -> Annotated[int, (y => y(1))] = x",
+        "f = def (x) -> int => x",
+        "type F = Annotated[int, (y \u21d2 y(1))]",
+        "x = type Annotated[int, (y => y(1))]",
+    ):
+        assert warnings_of(code) == [], code
+        assert format_code(code + "\n") == code + "\n"
+    assert_raises(=> parse("x: y => y + 1"), CoconutParseError, err_has="a lambda here has to be in parentheses (as in '(y => ...)')")
     with collect_warnings() as collected:
         tuple_return = parse("f = def (x: int) -> list[(int; ...)] => [(x,)]", "sys")
     assert not collected, collected
