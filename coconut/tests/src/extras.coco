@@ -18521,6 +18521,11 @@ def test_formatter() -> bool:
         ("y = x\n- 1 |> f |> g\n", "y = x\n(\n    -1\n    |> f\n    |> g\n)\n"),
         # (fixes to syntax that the spacing keeps from being recognized)
         ("match x:\n    case a .b: pass\n    case (c|d.e): pass\n    case {1:d.e}: pass\n", "match x:\n    case ==a.b: pass\n    case (c | ==d.e): pass\n    case {1: ==d.e}: pass\n"),
+        # (copyclosure functions inside of each other compile to strings inside of each other)
+        (
+            "def f():\n    x = 1\n    copyclosure def g():\n        y = 1\n        copyclosure def h():\n            return  1\n        return h\n    return g\n",
+            "def f():\n    x = 1\n\n    copyclosure def g():\n        y = 1\n\n        copyclosure def h():\n            return 1\n\n        return h\n\n    return g\n",
+        ),
         # (strings that splitting a line puts on lines of their own have a + between them, as they do if they already were)
         (
             "x = \"" + "a" * 40 + " \" \"" + "b" * 40 + " \" \"c\"\n",

@@ -4112,8 +4112,8 @@ class Verifier(object):
             compiled = comp.parse_block(code)
         return (target, strings, comments, compiled, errs)
 
-    @staticmethod
-    def summarize_compiled(compiled, masked=frozenset(), equate=False, mask_shown=False):
+    @classmethod
+    def summarize_compiled(cls, compiled, masked=frozenset(), equate=False, mask_shown=False):
         """Get a summary of what compiled code does that doesn't depend on its layout
         (with strings in it that contain any of masked, ignoring whitespace, left out, and, if equate, without the
         differences that EquivalentCode takes out, and, if mask_shown, without the code that MatchErrors show)."""
@@ -4153,6 +4153,13 @@ class Verifier(object):
             return "<masked>" if any(text in value or shows_part and shown in text for text in masked) else value
 
         for node in ast.walk(tree):
+            # (copyclosure functions compile to strings of code)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_coconut_exec":
+                code = EquivalentCode.literal_value(node.args[0])
+                if isinstance(code, bytes):
+                    code = code.decode("utf-8", "replace")
+                if code is not None:
+                    node.args[0] = ast.Name(id=repr(cls.summarize_compiled(code, masked, equate, mask_shown)), ctx=ast.Load())
             if mask_shown and isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in match_error_names:
                 node.args = node.args[1:]
             if sys.version_info >= (3, 8):
