@@ -6611,6 +6611,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     setup(line_numbers=False, target="3.4")
     assert_raises(=> parse("async def f(): yield 1"), CoconutTargetError)
 
+    setup(line_numbers=False, target="2.7")
+    assert "_coconut_yield_from(g())" in parse("def gen(g, x):\n    x = (yield from g()) or 1", "block")
+    assert_raises(=> parse("def gen(g, x):\n    x = x or (yield from g())", "block"), CoconutTargetError, err_has="(pass --target 3.3 to fix)")
+
     setup(line_numbers=False, target="3.5")
     assert parse("async def f(): yield 1")
     # case def exhaustiveness checks have to handle annotations the same way the case def's type signatures do
@@ -6648,6 +6652,47 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     yield lambda: (yield from range(3))""", "block")
     # (coroutines can already return values)
     assert "_coconut_async_gen_return" not in parse("async def f():\n    return 1", "block")
+    # a yield from that gets turned into a loop before its statement has to always be evaluated exactly once, before what it
+    #  can depend on
+    yield_from_code = "def gen(a, b, c, g, x):\n    yield 1\n    {}\n"
+    for once_stmt in (
+        "x = [1, (yield from g())]",
+        "x = (yield from g()) and a",
+        "x = a == b, (yield from g())",
+        "x = a(b or c, (yield from g()))",
+        "x = a?.b + c((yield from g()))",
+        "x = 1 if (yield from g()) else 2",
+        "if a: x = (yield from g())",
+        "if (yield from g()): pass",
+        "assert (yield from g()), a",
+        "with (yield from g()) as c: pass",
+        "match (yield from g()):\n        case 1 if a and b: pass",
+        "return match x:\n        case 1 = (yield from g())",
+        "x = (yield from g()) where:\n        a = b or 1",
+    ):
+        assert "_yield_from(g())" in parse("async " + yield_from_code.format(once_stmt), "lenient")
+    for sometimes_stmt in (
+        "x = a and (yield from g())",
+        "x = a or [1, (yield from g())]",
+        "x = (yield from g()) if a else b",
+        "x = a if b else (yield from g())",
+        "x = if a then b else (yield from g())",
+        "x = a ?? (yield from g())",
+        "x = a?.b(1).c[(yield from g())]",
+        "x = a < b < (yield from g())",
+        "while (yield from g()): pass",
+        "if a: pass\n    elif (yield from g()): pass",
+        "assert a, (yield from g())",
+        "with a as b, (yield from g()) as c: pass",
+        "match x:\n        case 1 if (yield from g()): pass",
+        """x = a or f"{(yield from g())}" """,
+    ):
+        assert_raises(
+            => parse("async " + yield_from_code.format(sometimes_stmt), "lenient"),
+            CoconutSyntaxError,
+            err_has="found Python 3.16 'yield from' in an async generator in an expression that isn't always evaluated exactly once before the rest of its statement",
+        )
+        assert parse(yield_from_code.format(sometimes_stmt), "lenient")
     # below 3.8, None-aware operators on anything but a name are compiled to lambdas, except in the body of a class or for what
     #  can't be in a lambda (see also test_same_on_every_target)
     assert "lambda _coconut_x" in parse("x = f()?.y", "block")

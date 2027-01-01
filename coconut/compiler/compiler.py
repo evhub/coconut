@@ -12579,6 +12579,51 @@ if TYPE_CHECKING:
         self.docstring = self.reformat(moduledoc, ignore_errors=False) + "\n\n"
         return endline
 
+    # what ends the part of an expression that what comes after it can depend on
+    expr_sep_regex = lazy_compile_regex(r"[,;]|(?<![:?]):(?![:=])|:=|(?<![=<>!:])=(?![=>])")
+    # what can keep what comes after it in the same expression from being evaluated
+    short_circuit_regex = lazy_compile_regex(r"\b(?:and|or|then|else)\b|\?\?")
+    comparison_regex = lazy_compile_regex(r"(?<![<>=!|.*?~+-])(?:[<>]=?|[=!]=)(?![<>=|*.])|\b(?:in|is)\b")
+    # the start of something after a '?' that isn't evaluated if what's before it is None
+    none_aware_part_regex = lazy_compile_regex(r"(?<!\?)\?(?:[\w.$ \t\x0c" + strwrapper + unwrapper + r"]|\([ ]*\)|\[[ ]*\])*\Z")
+    # lambdas, whose bodies aren't evaluated where they are
+    lambda_regex = lazy_compile_regex(r"=>|->|\blambda\b")
+    # the headers of blocks that come after other blocks in the same statement, are evaluated more than once, or are guards
+    later_header_regex = lazy_compile_regex(r"\s*(?:(?:elif|while|except)\b|(?:case|match)\b.*\bif\b|assert\b.*,|(?:async[ \t]+)?with\b.*,)", re.S)
+
+    def is_evaluated_first(self, original, loc):
+        """Whether the expression at loc is always evaluated exactly once, before anything that it can depend on in the statement
+        that it's in, such that evaluating it before the statement instead can't change whether or what it's evaluated with."""
+        end = original.find("\n", loc)
+        text_end = len(original) if end == -1 else end
+        while True:
+            open_index = unclosed_bracket(original, loc, stop_at="\n")
+            start = open_index + 1 if open_index is not None else max(original.rfind(c, 0, loc) for c in ("\n", openindent, closeindent)) + 1
+            before = top_level_text(original[start:loc])
+            if open_index is None and self.later_header_regex.match(before) and not re.search(r"(?<!:):(?![:=])", before):
+                return False
+            part = before[max([match.end() for match in self.expr_sep_regex.finditer(before)] or [0]):]
+            if self.lambda_regex.search(part):
+                return True
+            # (the condition of a conditional expression comes after what it's the condition for)
+            after = top_level_text(original[loc:text_end])
+            closed_at = re.search(r"[)\]}]", re.sub(r"[(\[{] *[)\]}]", lambda match: " " * len(match.group()), after))
+            after = after[:closed_at.start()] if closed_at else after
+            sep_match = self.expr_sep_regex.search(after)
+            after = after[:sep_match.start()] if sep_match else after
+            if self.short_circuit_regex.search(part) or len(self.comparison_regex.findall(part)) >= 2 or re.search(r"\bif\b", after):
+                return False
+            if open_index is not None:
+                if self.none_aware_part_regex.search(top_level_text(original[max(0, open_index - max_call_arg_lookbehind):open_index])):
+                    return False
+                loc = open_index
+            elif isinstance(original, InnerText):
+                original, loc = original.outer_original, original.outer_loc
+                end = original.find("\n", loc)
+                text_end = len(original) if end == -1 else end
+            else:
+                return True
+
     def yield_from_handle(self, original, loc, tokens, is_stmt=False):
         """Process yield from, which needs a backport below Python 3.3 and,
         in async generators (PEP 828), below Python 3.16."""
@@ -12637,6 +12682,20 @@ for {item} in {delegator}:
 
         if is_stmt:
             return loop
+        # (the loop has to go before the whole statement, so that has to be the same as evaluating it where it is)
+        if not self.is_evaluated_first(original, loc):
+            in_async = self.in_async_func_body()
+            # (there's no target to suggest for an async generator, since no supported version of Python has it in those yet)
+            return self.raise_or_wrap_error(
+                CoconutSyntaxError if in_async else CoconutTargetError,
+                "found Python {version} 'yield from'{where} in an expression that isn't always evaluated exactly once before the rest of its statement (put it in a statement of its own, as in 'x = yield from ...', where it should be evaluated)".format(
+                    version="3.16" if in_async else "3.3",
+                    where=" in an async generator" if in_async else "",
+                ),
+                original,
+                loc,
+                **({} if in_async else {"target": "33"})  # no comma for py2
+            )
         self.add_code_before[result] = loop
         return result
 
