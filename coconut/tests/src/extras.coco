@@ -4947,6 +4947,9 @@ line 6''')
     assert_raises(=> parse_with_state("f = print\nf(def (x) => x, 1)"), CoconutStyleError, err_has="found statement lambda in a call's arguments with a comma in its last expression")
     assert_raises(=> parse_with_state("abc = f'abc'"), CoconutStyleError, err_has="\n        ^")
     assert_raises(=> parse_with_state('f"{f"{f"infinite"}"}"'), CoconutStyleError, err_has="f-string with no expressions")
+    # (a t-string without any is still a Template, which a normal string isn't)
+    for template in ('t""', 't"<br>"'):
+        assert "Template" in parse_with_state("x = " + template), template
     try:
         parse(d"""
         import abc

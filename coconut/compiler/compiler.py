@@ -22040,9 +22040,9 @@ if not TYPE_CHECKING:
         strchar, string_parts, exprs = ref_data
         string_parts, exprs = list(string_parts), list(exprs)
 
-        # warn if there are no exprs
-        if not exprs:
-            self.strict_err_or_warn(("t" if is_t else "f") + "-string with no expressions", original, loc, noqa_able=True)
+        # warn if there are no exprs (but a t-string is still a Template without any, which a normal string can't replace)
+        if not exprs and not is_t:
+            self.strict_err_or_warn("f-string with no expressions", original, loc, noqa_able=True)
 
         # warn about iterator chains that aren't in parentheses
         for expr, rest in zip(exprs, string_parts[1:]):
