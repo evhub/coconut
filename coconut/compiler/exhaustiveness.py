@@ -935,6 +935,13 @@ def subject_parts(item, cases, data_type_fields):
     return parts, always_matched
 
 
+def has_alternatives(tokens):
+    """Whether anything that the given pattern matches as a whole is matched against an or pattern."""
+    if "paren" in tokens or "as" in tokens:
+        return has_alternatives(tokens[0])
+    return "or" in tokens or "and" in tokens and any(map(has_alternatives, tokens))
+
+
 def implied_checks(tokens):
     """Get the checks such that everything that the given pattern matches passes at least one of them, or None if there
     aren't any that we know of."""
@@ -1073,7 +1080,8 @@ def bound_name_conds(tokens, data_type_fields, all_names=None, is_root=True):
         return conds
     names = tokens[1:] if "as" in tokens else [match[0] for match in tokens if "var" in match] if "and" in tokens else ()
     if names:
-        implied = None if is_root else implied_checks(tokens)
+        # (type checkers don't know which alternatives of an or pattern could have matched, even if it's the whole pattern)
+        implied = None if is_root and not has_alternatives(tokens) else implied_checks(tokens)
         excluded = usable_checks(excluded_checks(tokens, data_type_fields, all_names), all_names)
         for name in names:
             name_conds = [

@@ -2245,6 +2245,25 @@ def no_match(num: int, plain: Plain, unknown: Any) -> int:
         viewed.upper()
     return ""  # ERR
 
+# a name for what matched any of several alternatives
+union Option:
+    data Flag(name: str)
+    data Setting(name: str, value: str)
+    data Argument(value: str)
+def alternatives(option: Option, num: int | str | None) -> int:
+    match option:
+        case Flag(_) | Setting(_, _) as named:
+            reveal_type(named)  # TYPE Flag | Setting
+            return len(named.name)
+        case Argument(_) and argument:
+            reveal_type(argument)  # TYPE Argument
+    match num:
+        case (int() or None) as i:
+            reveal_type(i)  # TYPE None | int
+        case s:
+            return len(s)
+    return 0
+
 # other scopes see just what the patterns bind too
 def captured(tree: Tree[int]) -> Callable[[], str]:
     match tree:
