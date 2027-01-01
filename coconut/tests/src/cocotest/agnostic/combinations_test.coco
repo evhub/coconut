@@ -2,11 +2,8 @@
 
 from contextlib import contextmanager
 
-if TYPE_CHECKING:
-    from typing import Any
 
-
-log: list[Any] = []
+log: list = []
 
 
 def logged(x):
@@ -48,9 +45,9 @@ def lazy_chain_assign_test() -> bool:
     # (and in a class, whose variables a lambda can't see)
     class Chained:
         xs: int$[] = [1]
-        ys: Any = [2]
+        ys = [2]
         xs ::= ys
-        ys = None
+        ys = []
         for _ in range(2):
             xs ::= [3]
     assert Chained.xs |> list == [1, 2, 3, 3]
