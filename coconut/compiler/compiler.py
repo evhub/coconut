@@ -17908,7 +17908,7 @@ if TYPE_CHECKING:
         binds it, gets matched. See check_unsure_stmt_names for failed_case_spans and loop; not_in is the span of the pattern."""
         return not (
             self.might_be_bound_before(name, scope, loc, failed_case_spans, loop, not_in)
-            or self.declares_nonlocal(outer_text(original, loc)[0], name)
+            or self.might_be_declared(outer_text(original, loc)[0], name)
             or in_try_for_name_error(*outer_text(original, loc))
         )
 
@@ -17999,7 +17999,7 @@ if TYPE_CHECKING:
         return [
             name for name in names if (
                 self.might_be_bound_before(name, scope, loc, failed_case_spans, loop, own_span)
-                or self.declares_nonlocal(text, name)
+                or self.might_be_declared(text, name)
                 or loop is not None and self.is_bound_in_rest_of_loop(text, outer_loc, loop, name)
             )
         ]
