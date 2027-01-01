@@ -1023,6 +1023,9 @@ def closest_keywords(name):
         # (nearly any short name is similar to these)
         if rank is None or len(kwd) == 2 and rank and sorted(name) != sorted(kwd) and set(name) != set(kwd):
             continue
+        # (words like 'field' and 'white' are only one letter away from 'yield' and 'while', but not because of a slip on the keyboard)
+        if rank == 2 and not any(are_near_keys(char, kwd_char) for char, kwd_char in zip(name, kwd) if char != kwd_char):
+            continue
         ranked.append((rank, i, kwd))
     return [kwd for _, _, kwd in sorted(ranked)]
 

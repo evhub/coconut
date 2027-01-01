@@ -261,7 +261,7 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     fmappables = list, tuple, dict, set, frozenset, bytes, bytearray, UserDict, UserList
 {set_mappings_from_dicts}
     abc.Sequence.register(collections.deque)
-    Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, min, max, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, super, tuple, vars, zip, repr, ascii, print, bytearray, StopAsyncIteration, __import__ = Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, {lstatic}min{rstatic}, {lstatic}max{rstatic}, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, {lstatic}sum{rstatic}, {lstatic}super{rstatic}, tuple, vars, zip, {lstatic}repr{rstatic}, {lstatic}ascii{rstatic}, {lstatic}print{rstatic}, bytearray, StopAsyncIteration, __import__
+    Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, compile, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, min, max, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, sum, super, tuple, vars, zip, repr, ascii, print, bytearray, StopAsyncIteration, __import__ = Ellipsis, NotImplemented, NotImplementedError, BaseException, Exception, AttributeError, ImportError, IndexError, KeyError, NameError, TypeError, ValueError, StopIteration, GeneratorExit, RuntimeError, TimeoutError, all, any, bool, bytes, callable, chr, classmethod, compile, complex, dict, dir, enumerate, eval, filter, float, frozenset, getattr, hasattr, hash, id, int, isinstance, issubclass, iter, len, list, locals, globals, map, {lstatic}min{rstatic}, {lstatic}max{rstatic}, next, object, ord, property, range, reversed, set, setattr, slice, sorted, str, {lstatic}sum{rstatic}, {lstatic}super{rstatic}, tuple, vars, zip, {lstatic}repr{rstatic}, {lstatic}ascii{rstatic}, {lstatic}print{rstatic}, bytearray, StopAsyncIteration, __import__
     str_like_types = str, bytes, bytearray
     missing_item = object(){COMMENT.what_a_dictionary_pattern_gets_for_a_key_that_isnt_there__which_unlike_with_coconut_sentinel_type_checkers_know_the_type_of_so_that_they_can_narrow_it_away}
     at_runtime = True{COMMENT.which_type_checkers_see_as_False}
@@ -4263,7 +4263,37 @@ class _coconut_annotation_scope{object}:
             if name.startswith("."):
                 import re
                 source = re.sub(r"\.\s*" + name[1:] + r"\b", "." + thunk.__code__.co_names[-1], source)
-        return _coconut.eval("[" + source + "][0]" if source.startswith("*") else source, globals, self){COMMENT.what_args_with_a_starred_annotation_compile_to_from_target_3_11_on}
+        if source.startswith("*"):{COMMENT.what_args_with_a_starred_annotation_compile_to_from_target_3_11_on}
+            source = "[" + source + "][0]"
+        code = _coconut.compile(source.strip(), "<string>", "eval")
+        # (the functions in what's given to eval can't see the names in its locals, so the ones of the functions around the
+        #  annotation that they use have to be parameters of a function around them, and the ones that only the annotation itself can
+        #  see, like those of the class that it's in, have to be in the body of a class)
+        inner_names = _coconut.set()
+        inner_codes = [const for const in code.co_consts if _coconut.hasattr(const, "co_names")]
+        for inner_code in inner_codes:
+            inner_names.update(inner_code.co_names)
+            inner_codes += [const for const in inner_code.co_consts if _coconut.hasattr(const, "co_names")]
+        inner_scope = _coconut_annotation_scope(None, self.closure, self.type_params)
+        params = {empty_dict}
+        for name in inner_names:
+            if name in self.closure or name in self.type_params:
+                try:
+                    params[name] = inner_scope[name]
+                except _coconut.KeyError:
+                    pass
+        if not params:
+            return _coconut.eval(code, globals, self)
+        names = {empty_dict}
+        for name in code.co_names:
+            try:
+                names[name] = self[name]
+            except _coconut.KeyError:
+                pass
+        namespace = {empty_dict}
+        # (a class named this doesn't mangle private names)
+        _coconut_exec("def evaluate(" + ", ".join(params) + ", _coconut_locals=None, _coconut_names=None):\n    class _________:\n        _coconut_locals().update(_coconut_names)\n        _coconut_value = (" + source + ")\n    return _________", globals, namespace)
+        return namespace["evaluate"](_coconut_locals=_coconut.locals, _coconut_names=names, **params).__dict__["_coconut_value"]
 class _coconut_lazy_annotations(_coconut_py_dict):
     # (this has to be the builtin dict, since Coconut's dict on older Pythons treats all dicts as instances of it)
     """The __annotations__ of a function, class, or module, which (as in Python 3.14) are only evaluated when they're accessed.

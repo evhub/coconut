@@ -259,6 +259,15 @@ max_narrowing_tries_in_loop = 12
 max_nested_call_checks = 200
 max_nested_call_checks_in_loop = 50
 
+# how many method calls with lambdas can be in each other's lambdas before MyPy gets shown something else for them, since it checks
+#  what's in each one once for each type in the union that it's called on, if it is one
+max_nested_method_calls = 1
+
+# how many variants a union, and a generic one, has to have for MyPy not to see those whose fields refer to a union as the tuple of
+#  their fields, which it would take too long to check (see Compiler.data_mypy_item_type)
+min_mypy_nominal_variants = 10
+min_mypy_nominal_generic_variants = 6
+
 # how long the repr of a value shown in the error message of a failed assert can be
 max_assert_msg_repr_len = 1000
 

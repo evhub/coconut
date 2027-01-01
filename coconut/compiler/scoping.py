@@ -98,6 +98,9 @@ assign_ops = frozenset(("=", "+=", "-=", "*=", "/=", "%=", "@=", "&=", "|=", "^=
 #  default of a pattern-matching function's argument, and of the functions that build functions
 made_func_name_regex = lazy_regex(reserved_prefix + r"_(?:matches|matches_section|match_(?:comp|default|outer|temp)|\w+_builder)_[0-9]+\Z")
 
+# what the builder of a statement lambda gets the locals of where it's called as (see Compiler.handle_expr_scope_closure)
+lambda_locals_regex = lazy_regex(reserved_prefix + r"_lambda_locals_[0-9]+\Z")
+
 # (is not and not in only count once)
 comparison_ops = frozenset(("<", ">", "<=", ">=", "==", "!=", "in", "is"))
 
@@ -287,8 +290,11 @@ class Renamer(object):
         # what refers to other code, as (token, [(the code, all of its tokens) for each piece of it], function from the new
         #  pieces to the new text of the token), where what's in other code comes after what refers to that code
         self.nested_code = []
-        # (string, name) tokens for each entry like '"name": lambda: name' in what lazy annotations look names up in
+        # (string, name) tokens for each entry like '"name": lambda: name' in what lazy annotations look names up in, and for what
+        #  the builders of statement lambdas look up in the locals of where they're called
         self.closure_entries = []
+        # {the name of each builder: {each variable that it looks up, in order: the tokens of the strings that it does that with}}
+        self.builder_lookups = {}
         # (the scope it's in, its tokens) for each global or nonlocal statement
         self.declaration_stmts = []
 
@@ -1561,6 +1567,8 @@ class CodeWalker(object):
                     self.renamer.add_binding(tok, target_scope)
                 else:
                     self.renamer.add_use(tok, scope, kind="annotation" if in_annotation else "name")
+                    if next_text == "(" and tok.text in self.renamer.builder_lookups:
+                        self.builder_call(i)
             elif tok.text in open_brackets and tok.close is not None:
                 uses_start = len(self.renamer.uses)
                 self.brackets(i, scope, in_annotation)
@@ -1572,6 +1580,18 @@ class CodeWalker(object):
                 self.nested_exprs(tok, [self.comp.passthrough_exprs[tok.ref]], scope, self.comp.wrap_passthrough_expr)
             i = self.after(i)
         return min(i, end)
+
+    def builder_call(self, i):
+        """Note which names the call at i of the builder of a statement lambda gives it for what it looks up in the locals there
+        (see Compiler.handle_expr_scope_closure)."""
+        toks = self.toks
+        end = self.after(i + 1)
+        for str_toks in self.renamer.builder_lookups[toks[i].text].values():
+            i += 1
+            while i < end and not (toks[i].text == "lambda" and toks[i + 2].kind == NAME):
+                i += 1
+            if i < end:
+                self.renamer.closure_entries += [(str_tok, toks[i + 2]) for str_tok in str_toks]
 
     def brackets(self, i, scope, in_annotation=False):
         """Go through what's in the brackets that open at i."""
@@ -1656,6 +1676,9 @@ class CodeWalker(object):
                 before = "".join(prev_tok.text for prev_tok in toks[max(0, i - 8):i])
                 if before == "_coconut.locals().get(" or before.endswith("=_coconut.TypeAliasType("):
                     self.renamer.add_use(tok, scope, kind="string", name=tok.text[1:-1])
+                # (what the builder of a statement lambda looks up in the locals of where it's called; see builder_call)
+                elif scope.is_made and lambda_locals_regex.match(scope.first_param or "") and scope.first_param in (toks[i - 2].text, toks[i + 2].text):
+                    self.renamer.builder_lookups.setdefault(scope.name, OrderedDict()).setdefault(tok.text, []).append(tok)
                 # (an entry in what lazy annotations or the code of a copyclosure method look names up in; see closure_dict_str
                 #  and proc_funcdef)
                 value_toks = toks[i + 2:i + 5]

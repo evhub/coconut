@@ -198,9 +198,12 @@ class data_fields(data_items):
     @property
     def _coconut_matched_any(self) -> _Self: ...
 _Tco_data_fields = _t.TypeVar("_Tco_data_fields", covariant=True)
-class data_fields_of(data_fields, _t.Generic[_Tco_data_fields]):
+class data_items_of(data_items, _t.Generic[_Tco_data_fields]):
+    """The same as data_fields_of, but for those data types that also have a data_pattern."""
+class data_fields_of(data_fields, data_items_of[_Tco_data_fields]):
     """What those classes have for data types with sequence methods of their own, which type checkers see as tuples of what those
-    methods give instead of as the tuple of their fields, which is what this is generic in, for data patterns to use.
+    methods give instead of as the tuple of their fields, which is what this is generic in, for data patterns to use
+    (MyPy also sees some of the variants of unions with a lot of them that way; see Compiler.data_mypy_item_type).
 
     Only used in code that only type checkers see, so it doesn't exist at runtime."""
 _Tco_pattern_class = _t.TypeVar("_Tco_pattern_class", covariant=True)
@@ -254,7 +257,7 @@ _T_tuple = _t.TypeVar("_T_tuple", bound=_t.Tuple[_t.Any, ...])
 # (it's Any for a class that MyPy only sees as a data_fields_of since it has a base class that MyPy doesn't know anything about)
 _T_fields_tuple = _TypeVar("_T_fields_tuple", default=_t.Any)
 @_t.overload
-def data_fields_tuple(item: data_fields_of[_T_fields_tuple]) -> _T_fields_tuple:
+def data_fields_tuple(item: data_items_of[_T_fields_tuple]) -> _T_fields_tuple:
     """What type checkers see a data pattern as getting the fields from, which, for most data types, is the data type itself."""
 @_t.overload
 def data_fields_tuple(item: _DataTypeWithPatternFields[_T_pattern]) -> _T_pattern: ...
@@ -745,6 +748,7 @@ TimeoutError = _builtins.TimeoutError
 callable = _builtins.callable
 chr = _builtins.chr
 classmethod = _builtins.classmethod
+compile = _builtins.compile
 complex = _builtins.complex
 all = _builtins.all
 any = _builtins.any

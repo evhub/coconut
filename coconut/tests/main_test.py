@@ -3619,6 +3619,103 @@ def bad_box_down(b: Box[int]) -> Box[bool] = b  # ERR
 def bad_handler_up(h: Handler[bool]) -> Handler[int] = h  # ERR
 '''
 
+# (with enough variants that MyPy would never finish if it compared the fields of each one with those of all of the others)
+large_unions_snip = '''
+union Doc[T]:
+    data Leaf(x: T)
+    data Leaf2(x: T, name: str)
+{doc_variants}    with:
+        def chain[U](self, func: T -> Doc[U]) -> Doc[U] = bind(self, func)
+        def transform[U](self, func: T -> U) -> Doc[U] = bind(self, x => Leaf(func(x)))
+def bind[T, U](doc: Doc[T], func: T -> Doc[U]) -> Doc[U]:
+    match doc:
+        case Leaf(x):
+            return func(x)
+        case _:
+            return Many0(())
+def all_of[T](doc: Doc[T]) -> Doc[T]:
+    match doc:
+        case Leaf(x):
+            return Leaf(x)
+        case Leaf2(x, name):
+            return Leaf2(x, name)
+{doc_cases}case def leaves:
+    type(doc: Doc[int]) -> int
+    case(Leaf(x)) = x
+    case(Leaf2(_, name)) = name  # ERR
+    case(Same0(Leaf(x))) = x
+    case(Same0(doc)) = leaves(doc)
+    case(Pair0((doc, x))) = leaves(doc) + x
+    case(Many0(docs)) = sum(map(leaves, docs))
+    case(Func0(func)) = func("a") |> leaves  # ERR
+    case(Two0(left, right)) = leaves(left) + right  # ERR
+    case(_) = 0
+def unhandled(doc: Doc[int]) -> int:  # ERR
+    match doc:  # ERR
+        case Leaf(x):
+            return x
+        case Same0(Leaf(x)):
+            return x
+nested: Doc[int] = Two0(Same0(Same1(Two1(Leaf(1), Same0(Leaf(2))))), Two0(Leaf(3), Same1(Leaf(4))))
+nested_err: Doc[int] = Two0(Same0(Same1(Two1(Leaf(1), Same0(Leaf("a"))))), Leaf(3))  # ERR
+def chained(a: Doc[int], b: Doc[str], c: Doc[int]) -> Doc[str] =
+    a.chain(x => b.chain(y => c.chain(z => b.transform(_ => y + str(x + z)))))
+def chained_err(a: Doc[int], b: Doc[str], c: Doc[int]) -> Doc[str] =
+    a.chain(x => b.chain(y => c.chain(z => a)))  # ERR
+union Expr:
+    data Num(n: int)
+    data Name(name: str)
+{expr_variants}case def value:
+    type(expr: Expr) -> int
+    case(Num(n)) = n
+    case(Name(name)) = name  # ERR
+{expr_cases}def fields(two: Two0[int], many: Many0[int], add: Add0) -> Doc[int]:
+    left, right = two
+    add.left.nope  # ERR
+    many.docs[0].nope  # ERR
+    left.nope  # ERR
+    return left
+'''.format(
+    doc_variants="".join(
+        """
+    data Same{i}(doc: Doc[T])
+    data Many{i}(docs: tuple[Doc[T], ...])
+    data Pair{i}(pair: (Doc[T]; T))
+    data Func{i}(func: T -> Doc[T])
+    data Two{i}(left: Doc[T], right: Doc[T])
+""".format(i=i)[1:] for i in range(4)
+    ),
+    doc_cases="".join(
+        """
+        case Same{i}(doc):
+            return Same{i}(doc)
+        case Many{i}(docs):
+            return Many{i}(docs)
+        case Pair{i}(pair):
+            return Pair{i}(pair)
+        case Func{i}(func):
+            return Func{i}(func)
+        case Two{i}(left, right):
+            return Two{i}(left, right)
+""".format(i=i)[1:] for i in range(4)
+    ),
+    expr_variants="".join(
+        """
+    data Add{i}(left: Expr, right: Expr)
+    data Neg{i}(expr: Expr)
+    data Call{i}(name: str, args: tuple[Expr, ...])
+""".format(i=i)[1:] for i in range(6)
+    ),
+    expr_cases="".join(
+        """
+    case(Add{i}(Num(n), Num(m))) = n + m
+    case(Add{i}(left, right)) = value(left) + value(right)
+    case(Neg{i}(expr)) = -value(expr)
+    case(Call{i}(_, args)) = sum(map(value, args))
+""".format(i=i)[1:] for i in range(6)
+    ),
+)
+
 # (FIRST is replaced with the type that Pyright looks at before any of the unions, since what it makes of them can depend on that;
 #  this is just for Pyright, since to MyPy, the type parameters of anything that inherits from a tuple of them are invariant, as for
 #  any generic NamedTuple, which is because of what it thinks of tuple.__lt__ and NamedTuple._replace)
@@ -8779,6 +8876,34 @@ print('{"generalDiagnostics": ["no threads"]}')
                         assert error_lines == expected_errors, (target_args, checker_args, error_lines, expected_errors, output)
             finally:
                 shutil.rmtree(lazy_lists_dir)
+
+        def test_mypy_large_unions(self):
+            import threading
+            import time
+            timeout = 180  # seconds
+            large_unions_dir = tempfile.mkdtemp()
+            try:
+                large_unions_coco = os.path.join(large_unions_dir, "large_unions_test.coco")
+                with open(large_unions_coco, "w") as large_unions_file:
+                    large_unions_file.write(large_unions_snip)
+                expected_errors = set(i + 1 for i, line in enumerate(large_unions_snip.splitlines()) if "# ERR" in line)
+                for target_args in ([], ["--target", "sys"]):
+                    killer = threading.Timer(timeout, kill_children)
+                    start_time = time.time()
+                    killer.start()
+                    try:
+                        stdout, stderr, retcode = call_output(
+                            ["coconut", large_unions_coco, "--force", "--no-cache"] + target_args + ["--mypy", "--cache-dir", os.path.join(large_unions_dir, ".mypy_cache")],
+                            color=False,
+                        )
+                    finally:
+                        killer.cancel()
+                    assert time.time() - start_time < timeout, (target_args, "timed out")
+                    output = "".join(stdout + stderr)
+                    error_lines = set(int(ln) for ln in re.findall(r"large_unions_test\.coco:([0-9]+): error:", output))
+                    assert error_lines == expected_errors, (target_args, error_lines, expected_errors, output)
+            finally:
+                shutil.rmtree(large_unions_dir)
 
         def test_class_kwargs_type_checks(self):
             class_kwargs_dir = tempfile.mkdtemp()

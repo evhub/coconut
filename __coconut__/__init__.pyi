@@ -3590,7 +3590,7 @@ def _coconut_match_fields(
 _T_fields_tuple = _TypeVar("_T_fields_tuple", default=_t.Any)
 @_t.overload
 def _coconut_match_data_fields(
-    item: __coconut.data_fields_of[_T_fields_tuple],
+    item: __coconut.data_items_of[_T_fields_tuple],
     cls: _t.Any,
     cls_name: _t.Text,
     num_pos: int,

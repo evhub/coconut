@@ -1,0 +1,216 @@
+"""Tests for kinds of syntax inside of other kinds of syntax, where each of them works on its own."""
+
+from contextlib import contextmanager
+
+
+log: list = []
+
+
+def logged(x):
+    """Record that x was evaluated."""
+    log.append(x)
+    return x
+
+
+def log_of(func):
+    """Get what func returns, and everything that was logged while it ran."""
+    del log[:]
+    return func(), log[:]
+
+
+@contextmanager
+def entering(x):
+    yield x
+
+
+class Config:
+    size = 3
+
+
+def lazy_chain_assign_test() -> bool:
+    """Test that ::= chains onto what its target was, wherever it is."""
+    # (in a loop, where it's assigned to again)
+    chained: int$[] = []
+    for i in range(3):
+        items = [i]
+        chained ::= items
+    assert chained |> list == [0, 1, 2]
+    chained ::= chained
+    assert chained |> list == [0, 1, 2, 0, 1, 2]
+    for _ in range(2):
+        chained ::= [logged(5)]
+    (got, chain_log) = log_of(=> chained$[:6] |> list)
+    assert got == [0, 1, 2, 0, 1, 2] and chain_log == []
+
+    # (and in a class, whose variables a lambda can't see)
+    class Chained:
+        xs: int$[] = [1]
+        ys = [2]
+        xs ::= ys
+        ys = []
+        for _ in range(2):
+            xs ::= [3]
+    assert Chained.xs |> list == [1, 2, 3, 3]
+    Chained.xs ::= [4]
+    Chained.xs ::= [5]
+    assert Chained.xs |> list == [1, 2, 3, 3, 4, 5]
+    return True
+
+
+def statement_lambda_test() -> bool:
+    """Test that a statement lambda in a larger expression is only defined once that gets to it."""
+    # (so that its defaults are evaluated in order, if at all)
+    def maybe_add(config) = None if config is None else (def (x, y=config.size) => x + y)(1)
+    assert maybe_add(None) is None
+    assert maybe_add(Config()) == 4
+    assert log_of(=> (logged(1), (def (x=logged(2), *args, y=logged(3), **kwargs) => x + y)(), logged(4))) == ((1, 5, 4), [1, 2, 3, 4])
+    def ordered() = (logged(1), (def (f=(x, y=logged(2)) => x + y, z: int=logged(3)) => f(z))(), logged(4))
+    assert log_of(ordered) == ((1, 5, 4), [1, 2, 3, 4])
+    def skipped() = logged(0) and (def (x=logged(1)) => x)()
+    assert log_of(skipped) == (0, [0])
+    def nested() = logged(0) or (def (f=(def (x=logged(1)) => x + 1)) => f())()
+    assert log_of(nested) == (2, [0, 1])
+
+    class Defaults:
+        config = None
+        size = config is not None and (def (x=config.size) => x)()
+        base = 2
+        three = logged(1) + (def (x=base) => x)()
+    assert Defaults.size is False and Defaults.three == 3
+    del log[:]
+    assert ((def (x=logged(1)) => x)() if logged(0) else 2) == 2
+    lazy = (| (def (x=logged(1)) => x)(), 0 |) :: [(def (x=logged(1)) => x)()]
+    assert log == [0]
+    assert list(lazy) == [1, 0, 1] and log == [0, 1, 1]
+    if logged(0):
+        pass
+    elif (def (x=logged(1)) => x)():
+        assert log[-2:] == [0, 1]
+    i = 0
+    while (def (x=i) => x)() < 3:
+        i += 1
+    while (copyclosure def () => i)() < 6:
+        i += 1
+    assert i == 6
+    try:
+        assert logged(i), (def (x=logged(7)) => x)()
+        raise ValueError
+    except (def (x=log[-1]) => ValueError if x == 6 else ())():
+        pass
+
+    # (the names in the patterns of two functions don't have anything to do with each other)
+    match def nested_match([w], z=(match def ([w], z=5) => w + z)([1])) = w + z
+    assert nested_match([1]) == 7
+    (def () => x = `logged` i; x)() |> logged
+    assert log[-2:] == [6, 6]
+
+    # (and so that what a copyclosure one copies includes what was bound earlier in the same statement)
+    x = 100
+    with entering(5) as x, entering((copyclosure def (y) => x + y)(1)) as got:
+        assert got == 6
+    with entering([6, 7]) as [x, _], entering((copyclosure match def ([y]) => x + y)([1])) as got:
+        assert got == 7
+    z = 100
+    class Copied:
+        z = 1
+        with entering(5) as z, entering((copyclosure def (y) => y + z + len([y]))(1)) as got:
+            pass
+        with entering(5) as z, entering((copyclosure match def ([x], y=z) => x + y + z)([1])) as got_match:
+            pass
+    assert Copied.got == 7 and Copied.got_match == 11, Copied.got_match
+    return True
+
+
+def copyclosure_test() -> bool:
+    """Test that a copyclosure function can have anything in it that another function can."""
+    offset = 10
+    copyclosure def destructures(x):
+        {"a": a, **_} = x
+        [b, *_] = a
+        data Pair(first, second)
+        Pair(c, _) = Pair(b, 0)
+        return c + offset
+    offset = 0
+    assert destructures({"a": [1, 2], "b": 3}) == 11
+    return True
+
+
+def none_aware_test() -> bool:
+    """Test None-aware operators in and around code that compiles to functions."""
+    # (functions defined before the statement that it's in)
+    pairs = [(1, 2), (3, 4)]
+    firsts = [x for (x, int()) in pairs] ?? []
+    assert firsts == [1, 3]
+    adders = [(def (y) => x + y) for (x, _) in pairs] ?? []
+    assert [add(1) for add in adders] == [2, 4]
+    # (functions that can't see the variables of the class that they're in)
+    class Lazy:
+        items = (| logged(5) |?> (. + 1), logged(5)?.real, logged(None) ?? 2 |)
+        chained = [0] :: [logged(5) |?> (. + 1)]
+        chained ::= [logged(None)?.real, (| logged(1)?.real |)$[0]]
+        func = () => (| logged(5) |?> (. + 1) |)$[0]
+    assert list(Lazy.items) == [6, 5, 2]
+    assert list(Lazy.chained) == [0, 6, None, 1]
+    assert Lazy.__dict__["func"]() == 6
+    return True
+
+
+def class_comp_test() -> bool:
+    """Test functions in comprehensions in classes in functions, which have to be compiled differently (see breaks_names_in_class_body)."""
+    def make(v):
+        class Comp:
+            opt = [(def () => ident(. + v)?(1))() for v in [5]]
+            opt_lam = {1: (x => ident(. + v)?(x))(2) for v in [5]}[1]
+            def get_v(self) = v
+        return Comp
+    assert make(1).opt == [6] and make(1).opt_lam == 7 and make(1)().get_v() == 1
+    return True
+
+
+def type_expr_test() -> bool:
+    """Test type expressions in code that can't see the variables of the class that it's in."""
+    class InClass:
+        chained: bool$[]
+        lazy = (| isinstance(1, type int | str), isinstance("", type int) |)
+        comp = (| x for x in [1, "a", None] if isinstance(x, type int | None) |)
+        chained = [False] :: [isinstance(1, type str | None)]
+        chained ::= [isinstance(None, type str | None)]
+        nones = [None ?? isinstance(x, type str) for x in ["a", 1]]
+        in_lazy = [res for _ in [1] for res in (| [isinstance(x, type str) for x in ["a", 1]] |)]
+    assert list(InClass.lazy) == [True, False]
+    assert list(InClass.comp) == [1, None]
+    assert list(InClass.chained) == [False, False, True]
+    assert InClass.nones == [True, False]
+    assert InClass.in_lazy == [[True, False]]
+    return True
+
+
+def where_test() -> bool:
+    """Test where after expressions that can end in different ways."""
+    inc = (. + 1)
+    after_infix = x `inc` where:
+        x = 1
+    assert after_infix == 2
+    def infixed() = x `inc` where:  # (inc isn't called with where)
+        x = 2
+    assert infixed() == 3
+    where = 5
+    if 1 `max` where:
+        after_infix = 2 `max` where
+    assert after_infix == 5
+    # (Python 2 gives the variable of a list comprehension to the function that it's in, which has one of the same name here)
+    def shadowed(v) = [(def (x) => x + v)(1) for v in [5]] where:
+        v = 7
+    assert shadowed(99) == [6]
+    return True
+
+
+def combinations_test() -> bool:
+    assert lazy_chain_assign_test() is True
+    assert statement_lambda_test() is True
+    assert copyclosure_test() is True
+    assert none_aware_test() is True
+    assert class_comp_test() is True
+    assert type_expr_test() is True
+    assert where_test() is True
+    return True

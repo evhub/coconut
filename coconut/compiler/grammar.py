@@ -100,6 +100,7 @@ from coconut.compiler.util import (
     combine,
     has_assignment_expr,
     has_none_aware_temp_var,
+    none_aware_list_regex,
     async_or_await_regex,
     own_yield_or_await,
     find_comp_clauses,
@@ -133,6 +134,7 @@ from coconut.compiler.util import (
     CompAhead,
     DestructuringAhead,
     InStatementAhead,
+    WhereAhead,
     NamedTupleAhead,
     PythonNameAhead,
     stores_loc_item,
@@ -676,18 +678,29 @@ def disallow_yield_and_await(code, loc, where, reason):
 stmt_lambda_name_regex = lazy_regex(r"\b" + reserved_prefix + r"_lambda_[0-9]+\b")
 
 
-def make_lambda(body, params=""):
+type_expr_name_regex = lazy_regex(r"\b" + reserved_prefix + r"_type_expr_[0-9]+\b")
+
+
+def make_lambda(body, params="", in_class=False):
     """Get the code for a lambda with the given compiled body that Coconut makes for code that isn't in one.
 
     The functions of the statement lambdas in the body are defaults, as they're defined outside of the lambda, which
-    couldn't see them in a class body, and could only see the ones of the last iteration in a loop."""
-    for name in OrderedDict.fromkeys(stmt_lambda_name_regex.findall(body)):
+    couldn't see them in a class body, and could only see the ones of the last iteration in a loop. So are the lists that
+    None-aware operators in the body put values in below Python 3.8 (see Compiler.none_aware_code), and, if what's defined
+    outside of the lambda is in a class body (in_class), the type expressions in the body."""
+    for name in OrderedDict.fromkeys(
+        stmt_lambda_name_regex.findall(body)
+        + none_aware_list_regex.findall(body)
+        + (type_expr_name_regex.findall(body) if in_class else []),
+    ):
         params += (", " if params else "") + name + "=" + name
     return "lambda" + (" " + params if params else "") + ": " + body
 
 
-def make_lazy_list(loc, tokens, show_code, eager_names=False, class_vars=None, unpack=False):
+def make_lazy_list(loc, tokens, show_code, in_class=False, eager_names=False, class_vars=None, unpack=False):
     """Make a lazy list, where show_code (Compiler.with_f_str_exprs) gets the code to check for what can't be in one.
+
+    If in_class, code added before the statement that it's in goes in a class body (see make_lambda).
 
     If unpack, tokens are iterables of the lazy list's items, rather than the items themselves.
 
@@ -710,7 +723,7 @@ def make_lazy_list(loc, tokens, show_code, eager_names=False, class_vars=None, u
                 if eager_names and tok in (class_vars or ())
                 else "_coconut_eager_thunk(lambda: " + tok + ("" if class_vars is None else ", _coconut.locals()") + ")"
                 if eager_names and plain_name_regex.match(tok) and tok not in keyword_vars
-                else make_lambda(tok)
+                else make_lambda(tok, in_class=in_class)
             ) for tok in tokens
         )
         shown_exprs = show_code(lambda_exprs)
@@ -736,8 +749,8 @@ def make_lazy_list(loc, tokens, show_code, eager_names=False, class_vars=None, u
         return "_coconut_lazy_list(" + items + ")"
 
 
-def make_lazy_comp(loc, comp, show_code):
-    """Make a lazy list from a comprehension (see make_lazy_list for show_code)."""
+def make_lazy_comp(loc, comp, show_code, in_class=False):
+    """Make a lazy list from a comprehension (see make_lazy_list for show_code and in_class)."""
     shown_comp = show_code(comp)
     comp_kwd = own_yield_or_await(shown_comp)
     if async_or_await_regex.search(shown_comp) or comp_kwd == "await":
@@ -755,7 +768,7 @@ def make_lazy_comp(loc, comp, show_code):
         func_var=func_var,
         elem=comp[:first_for],
         target=comp[first_for:start],
-        iterable_lambda=make_lambda(comp[start:end].strip()),
+        iterable_lambda=make_lambda(comp[start:end].strip(), in_class=in_class),
         rest=" " + comp[end:] if comp[end:] else "",
     )
 
@@ -2475,7 +2488,8 @@ class Grammar(object):
         )
 
         await_expr = Forward()
-        await_expr_ref = keyword("await").suppress() + atom_item
+        # (not in 'y = x |> await where:')
+        await_expr_ref = keyword("await").suppress() + ~WhereAhead() + atom_item
         type_expr = Forward()
         await_item = (
             # (await or type, or the colon that can come before them, is checked first since this is tried at every operand)
@@ -2583,10 +2597,11 @@ class Grammar(object):
         infix_item_ref = (
             Group(Optional(compose_expr))
             + OneOrMore(
-                infix_op + Group(Optional(
+                # (as in 'y = x `f` where:')
+                infix_op + Group(Optional(~WhereAhead() + (
                     # lambdef must come first
                     lambdef | compose_expr
-                ))
+                )))
             )
         )
         infix_expr <<= (
@@ -2831,6 +2846,10 @@ class Grammar(object):
         stmt_lambdef_ref = trace(
             general_stmt_lambdef
             | match_stmt_lambdef
+        ) + (
+            # (where the rest of an assignment can't be parsed, as in '(def () => x = `f` y) |> g' when trying to parse the parentheses
+            #  as a section with an infix function, this would only be its target)
+            ~regex_item(r"=(?![=>])")
         ) + (
             fixto(FollowedBy(comma), ",")
             | fixto(always_match, "")
@@ -4561,7 +4580,8 @@ class Grammar(object):
         match_expr_where_regex = lazy_compile_regex(r"where\s*:\s*(?:#|$)")
         type_ignore_regex = lazy_compile_regex(r"\btype:\s*ignore\b")
         word_regex = lazy_compile_regex(r"\w+")
-        temp_var_num_regex = lazy_compile_regex(r"\b(" + reserved_prefix + r"_\w+?)_\d+\b")
+        # (temporary variables can have dunder names; see renumber_temp_vars_proc)
+        temp_var_num_regex = lazy_compile_regex(r"\b(_?" + reserved_prefix + r"_\w*?)_\d+(?:__)?\b")
         method_kind_decorator_regex = lazy_compile_regex(r"^@\s*(staticmethod|classmethod)\b(?![.(])", options=re.M)
         # (in the source of a function definition's decorators, where the decorators after the first are indented)
         classmethod_decorator_regex = lazy_compile_regex(r"^[^\S\n]*@[^\S\n]*classmethod\b(?![.(])", options=re.M)
@@ -4579,7 +4599,7 @@ class Grammar(object):
         #  after a comma if there is one
         comma_then_marker_regex = lazy_compile_regex(r"([^\S\n]*,)?[ ]*(\w+)[ ]*")
         # the global statements that tail-recursive methods' store of themselves is declared with (see Compiler.proc_funcdef)
-        method_tre_store_regex = lazy_compile_regex(r"^[ \t]*global[ \t]+(" + reserved_prefix + r"_recursive_func_[0-9]+)\b", options=re.M)
+        method_tre_store_regex = lazy_compile_regex(r"\n[ \t]*global[ \t]+(" + reserved_prefix + r"_recursive_func_[0-9]+)\b")
         # the keywords before a typed case def's function definition (see Compiler.base_case_funcdef_handle), with the
         #  reference to its type signatures and exhaustiveness checks
         case_def_prefix_regex = lazy_compile_regex(r"((?:(?:copyclosure|recursive)[ ])*)case[ ]([0-9]+)" + re.escape(unwrapper))
@@ -4781,6 +4801,8 @@ class Grammar(object):
             - parameters_tokens
             - rparen.suppress()
         )
+        # what split_func parses for a function with an undotted name and without any brackets, comments, or line breaks in its parameters
+        simple_def_regex = lazy_compile_regex(r"def (" + base_name_regex + r")(\([^()\[\]{}#\\\n" + non_syntactic_newline + r"]*\))")
 
         # (for each parameter, any stars before it, its name, its type, its default (after an equals sign), and its type comment,
         #  which can come after the comma)

@@ -6806,6 +6806,8 @@ Coconut also has built-in MyPy support. Simply pass `--mypy` to `coconut` to ena
 
 If you run MyPy on compiled code yourself, compile with `--use-mypy-types` (which `--mypy` implies, and which was called `--no-infer-variance` before), since MyPy doesn't support the `TypeVar(..., infer_variance=True)` that [type parameters](#type-parameter-syntax) compile to on targets below 3.12, or the conditional base classes that classes with keyword arguments (e.g. `class A(B, metaclass=M)`) compile to on Python 2 targets (including the default universal target). On targets 3.10 and up, it also shows MyPy the types of the names that [patterns capture](#exhaustiveness-checking), which MyPy otherwise sees as `Any` wherever more than one assignment could have bound them.
 
+Checking a [`union`](#union) whose variants have fields that refer to it takes MyPy a lot longer the more variants it has. So in a union with at least 10 variants, or 6 if it has type parameters, MyPy only knows the types of what's in such a variant when it's used as a tuple, as in `name, body = lam` or `lam[0]`, if all of its fields have the same type, and otherwise sees those as `Any`. Its fields, its constructor, and patterns still have all of their types.
+
 ##### Syntax
 
 To explicitly annotate your code with types to be checked, Coconut supports (on all Python versions):

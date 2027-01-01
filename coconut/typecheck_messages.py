@@ -296,7 +296,7 @@ tuple_method_hints = {
 # what Pyright says about a __contains__ of a data type that doesn't return a bool (which it gets from _coconut.data_own.contains)
 own_contains_regex = re.compile(r'^(Method "__contains__" overrides class ")contains"')
 # how type checkers show the fields of a data type with its own __iter__ or __getitem__, which are just a tuple in the Coconut code
-data_fields_of_regex = re.compile(r'"(?:_coconut\.)?data_fields_of\[([^"]*)\]"')
+data_fields_of_regex = re.compile(r'"(?:_coconut\.)?data_(?:fields|items)_of\[([^"]*)\]"')
 # how Pyright shows the Never that the type of a field that's just a generic union is in a Union with (see
 #  Compiler.recursive_union_types), which adds nothing to the type (unless Coconut puts it there, Pyright leaves it out itself)
 union_never_type = r"(?:(?:\w+\.)*_coconut_never_type_\w+|NoReturn|Never)"

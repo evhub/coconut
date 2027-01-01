@@ -136,7 +136,7 @@ infix_ops_for_none = {
 
 # lazy lists and chains (see make_lazy_list), what comes before and after one that's only iterated over once, and the start of
 #  what gives one its items, of one of those, and of a lazy list of just one
-lazy_regex = lazy_compile_regex(r"(?<![\w.])_coconut_(chain\(_coconut_)?lazy_list\(")
+lazy_regex = lazy_compile_regex(r"_coconut_(?<![\w.]_coconut_)(chain\(_coconut_)?lazy_list\(")
 before_loop_iterable_regex = lazy_compile_regex(r"(?<![\w.])(async\s+)?for\b(?:(?!\b(?:in|if|else|for|lambda)\b)[\w\s.,*()\[\]])+\bin\s*(\(*)\Z", re.U)
 after_loop_iterable_regex = lazy_compile_regex(r"\s*(?:[:)\]}]|(?:for|if)\b)")
 before_eager_arg_regex = lazy_compile_regex(r"(\()?(?:(?<![\w.])(" + "|".join(eager_func_ends[:-1]) + r")|" + str_pattern + r"\.join)(?(1)\))\((\(*)\Z")
