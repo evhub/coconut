@@ -5197,7 +5197,9 @@ def reveal(obj):
     """Everything that a function can tell about obj."""
     if type(obj) in (type(()), type([]), type(frozenset()), OneField):
         return (type(obj), [reveal(x) for x in obj])
-    elif callable(obj) or type(obj) in (type(1), type(10 ** 30), type(1.0), type(1j), type(""), type(b""), type(slice(1)), type(range(1)), type(fd{})):
+    elif type(obj) is type(slice(1)):
+        return (type(obj), reveal((obj.start, obj.stop, obj.step)))
+    elif callable(obj) or type(obj) in (type(1), type(10 ** 30), type(1.0), type(1j), type(""), type(b""), type(range(1)), type(fd{})):
         return (type(obj), repr(obj))
     else:
         return (type(obj), id(obj))
