@@ -752,12 +752,17 @@ def share_data_fields(matchers):
                 shared_vars.append(first.fields)
             fields_def = call.fields + " = " + call.code
             fields_replacements.append((fields_def, fields_def + " if TYPE_CHECKING or " + first.fields + " is not " + call.item + " else " + call.item))
-            check_replacements[call.isinstance_check] = "(not TYPE_CHECKING and " + first.fields + " is " + call.item + " or " + call.isinstance_check + ")"
+            shared_check = "(not TYPE_CHECKING and " + first.fields + " is " + call.item + " or " + call.isinstance_check + ")"
+            check_replacements[call.isinstance_check] = first.fields + " = ", shared_check
         if fields_replacements:
             matcher.replace_code(fields_replacements)
             for child in matcher.get_tree():
-                for checks, _ in child.checkdefs:
-                    checks[:] = [check_replacements.get(check, check) for check in checks]
+                for checks, defs in child.checkdefs:
+                    for i, check in enumerate(checks):
+                        first_def_start, shared_check = check_replacements.get(check, (None, None))
+                        # (not the check for the first call itself, which another alternative of the same pattern can share)
+                        if shared_check is not None and not any(def_item.startswith(first_def_start) for def_item in defs):
+                            checks[i] = shared_check
     return "if not TYPE_CHECKING:\n" + openindent + " = ".join(shared_vars) + " = _coconut_sentinel\n" + closeindent if shared_vars else ""
 
 
