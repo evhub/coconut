@@ -740,6 +740,13 @@ class Output(object):
         pass
 
 
+def in_async_def(code):
+    """Put the given code in an async function if it awaits something at the top level."""
+    if re.search(r"(?m)^(async (with|for)|(\w+ = )?await)\b", code):
+        return "async def _example():\n" + "".join(("    " + line).rstrip() + "\n" for line in code.splitlines())
+    return code
+
+
 def to_run(example):
     """Get the code to run for the given example, which checks that lines whose comment says that they raise an error do."""
     # (a string at the start of an interpreter session is an expression, but at the start of a file it's a docstring)
@@ -752,8 +759,9 @@ def to_run(example):
         else:
             lines.append(line)
     code = "\n".join(lines) + "\n"
-    if re.search(r"(?m)^(async (with|for)|await)\b", code):
-        code = "import asyncio\nasync def _example():\n" + "".join("    " + line + "\n" for line in code.splitlines()) + "asyncio.run(_example())\n"
+    async_code = in_async_def(code)
+    if async_code != code:
+        code = "import asyncio\n" + async_code + "asyncio.run(_example())\n"
     return code
 
 
@@ -824,7 +832,8 @@ class Checker(object):
 
         with collect_warnings(strict_errors=True) as problems:
             try:
-                self.compile(example.code)
+                # (only Python 3.8+ can compile an await at the top level)
+                self.compile(example.code if hasattr(ast, "PyCF_ALLOW_TOP_LEVEL_AWAIT") else in_async_def(example.code))
             except CoconutTargetError:
                 self.counts["too new"] += 1
                 return False
