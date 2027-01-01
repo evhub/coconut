@@ -2729,7 +2729,10 @@ class Grammar(object):
             expr
             # (checked first since this is tried after every comparison operand, and the keywords are rarely there)
             # (in 'match matches:', it's match that's the keyword)
-            + FollowedBy(regex_item(r"(?!(?<=\bmatch )matches[ \t\f]*(?:[:,.]|(?:and|or|if|is)\b))(?::|(?:not|matches)\b)"))
+            + FollowedBy(regex_item(
+                r"(?=:|(?:not|matches)\b)(?!(?:" + "|".join(r"(?<=\bmatch[ \t]{" + str(i) + r"})" for i in range(1, 5))
+                + r")matches[ \t\f]*(?:[:,.]|(?:and|or|if|is)\b))"
+            ))
             + ~PythonNameAhead(r":matches\b", after_colon=True)
             + addspace(Optional(keyword("not")) + keyword("matches"))
             # (where the pattern starts and ends is used to tell what's inside of it; see is_bound_by_matches_pattern_around)
@@ -4496,7 +4499,7 @@ class Grammar(object):
         spaced_dot_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d]\w*|[)\]}])([ \t]+\.[ \t]+)([^\W\d]\w*)", re.U)
         # '++' between two expressions, as in 'xs ++ ys'
         double_plus_regex = lazy_compile_regex(
-            r"((?<![\w.])[^\W\d]\w*|(?<![\w.])\d[\w.]*|[)\]}]|" + unwrapper + r")([ \t]*\+\+[ \t]*)(?=[\w(\[{" + strwrapper + r"])",
+            r"((?<![\w.])[^\W\d]\w*|(?<![\w.])\d[\w.]*|[)\]}]|" + unwrapper + r")([ \t\f]*\+\+[ \t\f]*)(?=[\w(\[{" + strwrapper + r"])",
             re.U,
         )
         # Haskell's operator sections '(+ 1)' and '(* 2)', which are unary '+' and unpacking into a tuple here (in
@@ -4507,14 +4510,14 @@ class Grammar(object):
             r"(?<![\w.])(?:map|filter|fmap|starmap|takewhile|dropwhile|thread_map|process_map)[ \t]*\$?[ \t]*\([ \t]*([+*][ \t]*\d[\w.]*)[ \t]*(?=[,)])",
         )
         # '<-' with spaces around it between two names, as in Haskell's '[x * 2 | x <- xs]', or before a list, which can't be negated
-        left_arrow_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d]\w*)([ \t]+<-[ \t]+)([^\W\d]\w*|(?=\[))", re.U)
+        left_arrow_regex = lazy_compile_regex(r"((?<![\w.])[^\W\d]\w*)([ \t\f]+<-[ \t\f]+)([^\W\d]\w*|(?=\[))", re.U)
         # (or after the name that a statement starts with, as in 'x <- 5')
         left_arrow_assign_regex = lazy_compile_regex(r"(?:^|(?<=[;" + openindent + closeindent + r"]))[ \t]*([^\W\d]\w*)([ \t]+<-[ \t]+)(?=\S)", re.U | re.M)
         # a one-line function that starts with an assignment to a type with arguments, as in 'def f(x: T): list[T] = [x]' (these can't
         #  be what's really being assigned to, since classes don't support item assignment)
         def_with_colon_generic_regex = lazy_compile_regex(
             r"(?<![\w.])def[ \t]+([^\W\d][\w.]*)[ \t]*(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\][ \t]*)?\((?:[^()\n]|\([^()\n]*\))*\)[ \t]*:[ \t]*"
-            + r"((?:list|dict|set|frozenset|tuple|type)\[(?:[^\[\]\n]|\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])*\])[ \t]*=(?!=)",
+            + r"((?:list|dict|set|frozenset|tuple|type)[ \t]*\[(?:[^\[\]\n]|\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])*\])[ \t]*=(?!=)",
             re.U,
         )
         # '$' with spaces around it before something other than a call's '(' or an index's '[', as in Haskell's 'f $ x'

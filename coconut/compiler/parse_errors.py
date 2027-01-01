@@ -41,7 +41,7 @@ from coconut.constants import (
     custom_op_var,
 )
 from coconut.util import lazy_regex
-from coconut.compiler.util import lineno, split_at_top_level, close_char_for, find_top_level_assign
+from coconut.compiler.util import lineno, split_at_top_level, close_char_for, find_top_level_assign, on_one_line
 
 # -----------------------------------------------------------------------------------------------------------------------
 # CONSTANTS:
@@ -723,7 +723,7 @@ def piped_placeholder(original, loc):
 # a definition of a type as several others, as in Haskell and F#'s 'type Shape = Circle of float | Square of float'
 type_variants_re = lazy_regex(r"type[ \t]+([^\W\d]\w*)[ \t]*=(?!=)[ \t]*(.+)", re.U)
 # a lambda with more than one parameter without parentheses around them, as in 'x, y => x + y'
-unparenthesized_lambda_re = lazy_regex(r"(?:^|[(=,\[{]|\|>)[ \t\x0c]*((?:[^\W\d]\w*[ \t]*,[ \t]*)+[^\W\d]\w*)[ \t]*(=>|->)", re.U)
+unparenthesized_lambda_re = lazy_regex(r"(?:^|[(=,\[{]|\|>)[ \t\x0c]*((?:[^\W\d]\w*[ \t\x0c]*,[ \t\x0c]*)+[^\W\d]\w*)[ \t\x0c]*(=>|->)", re.U)
 
 
 def misread_names_message(original, loc, name, is_undefined):
@@ -741,7 +741,7 @@ def misread_names_message(original, loc, name, is_undefined):
     # Haskell's '[x | x <- xs]', whose '<-' gets a warning
     if open_index is not None and before[open_index] == "[" and "<-" in code:
         close_index = closing_bracket(code, loc - code_start, len(code))
-        if re.search(r"(?<!\|)\|(?!\|).*[\w)\]][ \t]*<-[ \t]*[\w(\[]", top_level_text(code[open_index + 1:close_index]), re.U):
+        if re.search(r"(?<!\|)\|(?!\|).*[\w)\]][ \t\x0c]*<-[ \t\x0c]*[\w(\[]", top_level_text(code[open_index + 1:close_index]), re.U):
             return (("comprehension", code_start + open_index), None, None, None, ())
 
     # variants of a type
@@ -769,14 +769,14 @@ def misread_names_message(original, loc, name, is_undefined):
         if name in names[:-1] and code_start + found.start(1) <= loc <= code_start + found.end() + len(body) and re.search(r"(?<![\w.])" + name + r"(?!\w)", body, re.U):
             return (
                 ("params", code_start + found.start(1)),
-                "a lambda with more than one parameter needs parentheses around them, as in '(" + params.strip() + ") " + arrow + " ...'",
+                "a lambda with more than one parameter needs parentheses around them, as in '(" + ", ".join(names) + ") " + arrow + " ...'",
                 (code[found.start(1):found.end()], "(" + params + ") " + arrow),
                 code_start + found.start(1),
                 (),
             )
 
     # the fields of a class
-    found = re.match(r"class[ \t]+([^\W\d]\w*)(?:[ \t]*\[[^\[\]]*\])?[ \t]*\(([ \t]*[^\W\d]\w*[ \t]*(?:,[ \t]*[^\W\d]\w*[ \t]*)*),?[ \t]*\)", code, re.U)
+    found = re.match(r"class[ \t]+([^\W\d]\w*)(?:[ \t]*\[[^\[\]]*\])?[ \t]*\(([ \t\x0c]*[^\W\d]\w*[ \t\x0c]*(?:,[ \t\x0c]*[^\W\d]\w*[ \t\x0c]*)*),?[ \t\x0c]*\)", code, re.U)
     if found and loc < code_start + found.end():
         fields = [field.strip() for field in found.group(2).split(",")]
         if all(not field[0].isupper() and is_undefined(field) for field in fields):
@@ -790,14 +790,14 @@ def misread_names_message(original, loc, name, is_undefined):
 
     # a pattern after an 'is'
     #  (which could be a call of a function if it isn't of a class)
-    found = re.search(r"(?<![\w.])(is[ \t]+(?:not[ \t]+)?)((?:(?:" + "|".join(builtin_type_names) + r"|(?:\w+\.)*[A-Z]\w*)\(|[\[(]).*)", code[:loc - code_start], re.U)
+    found = re.search(r"(?<![\w.])(is(?:[ \t]+|(?=[\[(]))(?:not(?:[ \t]+|(?=[\[(])))?)((?:(?:" + "|".join(builtin_type_names) + r"|(?:\w+\.)*[A-Z]\w*)[ \t]*\(|[\[(]).*)", code[:loc - code_start], re.U)
     #  (not just something in parentheses, as in 'x is (y)')
     if found and open_index is not None and not (found.group(2).startswith("(") and "," not in code[found.start(2):]):
         pattern_loc = found.start(2)
         pattern_open = code.index(found.group(2)[re.search(r"[\[(]", found.group(2)).start()], pattern_loc)
         pattern_end = closing_bracket(code, pattern_open + 1, len(code))
         if pattern_end is not None and loc - code_start < pattern_end:
-            pattern = code[pattern_loc:pattern_end + 1]
+            pattern = on_one_line(code[pattern_loc:pattern_end + 1])
             can_quote = len(pattern) <= max_quoted_params_len and not any(c in pattern for c in unquotable_chars)
             names = [found_name for found_name in re.findall(r"(?<![\w.])[^\W\d]\w*(?!\w|[ \t]*[.(])", pattern[pattern_open - pattern_loc:], re.U) if is_undefined(found_name)]
             return (
@@ -849,7 +849,7 @@ def misread_type_message(original, loc, name, data_type_fields={}):
             None,
             ("return type", code_start),
         )
-    if (is_builtin or name in data_type_fields) and re.match(r"case\b", code) and in_pattern(original, loc) and re.search(r"(?:case|[(\[,|])[ \t]*\Z", code_before) and re.match(r"[ \t]*(?:[:,)\]=|]|if\b)", original[loc + len(name):]):
+    if (is_builtin or name in data_type_fields) and re.match(r"case\b", code) and in_pattern(original, loc) and re.search(r"(?:case|[(\[,|])[ \t\x0c]*\Z", code_before) and re.match(r"[ \t\x0c]*(?:[:,)\]=|]|if\b)", original[loc + len(name):]):
         # (a data pattern has to match all of the data type's fields)
         pattern = name + "(" + ", ".join(data_type_fields.get(name) or ()) + ")"
         return (
