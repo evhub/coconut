@@ -633,10 +633,11 @@ def case_prefilters(matchers, get_fact_var):
     TYPE_CHECKING, and the condition is only checked if not TYPE_CHECKING, as in 'if TYPE_CHECKING or <condition>:'), so
     moving checks into them doesn't stop type checkers from narrowing anything.
 
-    Since a case that matches still checks everything itself, and what it does before its checks is quick, a fact is only
-    worth checking first if at least three cases check it (and the first of them just checks it itself), and only if it's
-    about what's being matched (rather than about how many arguments a function got, which is only checked before the facts
-    about its arguments to make them safe to check)."""
+    What a case does before its checks is quick, so a fact is only worth checking first if at least two cases check it (or three,
+    if a guard can run between them), and only if it's about what's being matched (rather than about how many arguments a
+    function got, which is only checked before the facts about its arguments to make them safe to check). The case doesn't
+    check it again itself if it's about a class (see Matcher.skip_check), and if the guard of a case fails, which could have
+    changed what the facts are, the case checks the ones that later cases still need again (see Matcher.facts_after_guards)."""
     # facts that aren't stable can only be shared between cases from one case that may change them to the next, and
     #  a fact can only be computed once what a case checks before it holds (as the argument of a function that it's
     #  about only exists once the function's arguments have been checked), so it's shared as unknown otherwise, and only
@@ -656,12 +657,14 @@ def case_prefilters(matchers, get_fact_var):
         runs.append(run)
         for j, fact in enumerate(all_leading_facts[i]):
             users.setdefault(use_key(fact, i, j), []).append(i)
-        if matcher.may_change_facts():
+        if matcher.may_change_facts(other_than_guards=True):
             run += 1
 
     prefilters = []
     fact_vars = {}
-    for i in range(len(matchers)):
+    # (the definition of each fact's variable, in order, with the last case that uses it)
+    fact_defs = []
+    for i, matcher in enumerate(matchers):
         defs = []
         cond = None
         # (what makes it safe to compute the next fact)
@@ -669,7 +672,7 @@ def case_prefilters(matchers, get_fact_var):
         for j, fact in enumerate(all_leading_facts[i]):
             fact_key = use_key(fact, i, j)
             fact_users = users[fact_key]
-            if len(fact_users) < 3 or i == fact_users[0]:
+            if len(fact_users) < 2 or len(fact_users) == 2 and not fact.stable and any(other.guards for other in matchers[fact_users[0]:fact_users[1]]):
                 # (what comes after it might not be safe to check without it)
                 break
             if fact.key[0] == "arity":
@@ -683,8 +686,13 @@ def case_prefilters(matchers, get_fact_var):
                     + (fact.def_expr if earlier_cond is None else "(" + fact.def_expr + ") if " + earlier_cond + " else " + fact.unknown)
                     + "\n"
                 )
+                fact_defs.append((defs[-1], None if fact.stable else runs[i], fact_users[-1]))
             # (which implies all of the ones before it, since it's shared as unknown if they don't hold)
             cond = earlier_cond = fact.use_fmt.format(fact=fact_var)
+            if fact.key[0] == "isinstance":
+                matcher.skip_check(fact)
+        if matcher.guards:
+            matcher.facts_after_guards = [fact_def for fact_def, run, last_user in fact_defs if run == runs[i] and last_user > i]
         prefilters.append((None, None) if cond is None else (
             "if not TYPE_CHECKING:\n" + openindent + "".join(defs) + closeindent if defs else "",
             cond,
@@ -1061,6 +1069,7 @@ class Matcher(object):
         "pure_defs",
         "fact_aliases",
         "fact_roots",
+        "facts_after_guards",
         "runs_other_code",
         "parent",
         "used_code",
@@ -1241,6 +1250,8 @@ class Matcher(object):
         self.pure_defs = set()
         self.fact_aliases = {}
         self.fact_roots = set()
+        # (the definitions of the facts that have to be gotten again if the guards fail; see case_prefilters)
+        self.facts_after_guards = ()
         # (for the top-level matcher, the functions that evaluate the defaults that it uses, and what to call each of them as; see
         #  get_default_func)
         self.default_defs = []
@@ -1349,11 +1360,19 @@ class Matcher(object):
                     return facts
         return facts
 
-    def may_change_facts(self):
+    def may_change_facts(self, other_than_guards=False):
         """Whether this matcher (or any of its children) might change any case facts that aren't stable (by consuming an
-        iterator or running code that isn't a check of what's being matched, such as a guard or a view pattern's function),
-        which can then no longer be shared with later cases."""
-        return self.runs_other_code or bool(self.guards) or any(child.may_change_facts() for child in self.iter_children())
+        iterator or running code that isn't a check of what's being matched, such as a guard (unless other_than_guards, which
+        is only about its own) or a view pattern's function), which can then no longer be shared with later cases."""
+        return self.runs_other_code or bool(self.guards) and not other_than_guards or any(child.may_change_facts() for child in self.iter_children())
+
+    def skip_check(self, fact):
+        """Don't do the check that the given one of leading_facts is at runtime, since the case's prefilter already does."""
+        for checks, _ in self.checkdefs:
+            for i, check in enumerate(checks):
+                if self.case_facts.get(check) is fact:
+                    checks[i] = "(not TYPE_CHECKING or " + check + ")"
+                    return
 
     def make_child(self):
         """Get an unregistered child matcher object."""
@@ -1378,6 +1397,7 @@ class Matcher(object):
         child.or_branches = self.or_branches
         child.item_locations = self.item_locations
         child.iterator_looks = self.iterator_looks
+        child.fields_calls = self.fields_calls
         return child
 
     def all_names(self):
@@ -5093,6 +5113,7 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
             out.append(self.type_checking_shadow())
 
         # handle guards
+        facts_code = "if not TYPE_CHECKING:\n" + openindent + "".join(self.facts_after_guards) + closeindent if self.facts_after_guards else ""
         if self.names_to_view:
             out.append(self.shared_iterators.view_code(
                 self.names_to_view,
@@ -5117,11 +5138,13 @@ if not {check_var} and not TYPE_CHECKING and {old_var} is not _coconut_sentinel:
                     """
 if {check_var} and not ({guards}):
     {check_var} = False
+    {facts_code}
                     """,
                     add_newline=True,
                 ).format(
                     check_var=self.check_var,
                     guards=guards,
+                    facts_code=facts_code,
                 )
             )
 
@@ -5199,7 +5222,7 @@ if {matched}{old_rules_used}:
         if body is not None:
             out.append(body + "\n" + closeindent)
             if self.guards:
-                out.append("else:\n" + openindent + self.check_var + " = False\n" + closeindent * 2)
+                out.append("else:\n" + openindent + self.check_var + " = False\n" + facts_code + closeindent * 2)
 
         if not self.is_child and not self.hidden_from_all_type_checkers:
             type_checking_lines = self.type_checking_setup + (text_checks if check_text_first else []) + self.all_type_checking_decls()
