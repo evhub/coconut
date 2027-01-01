@@ -877,7 +877,7 @@ def comes_after_defined_name(tokens, i):
 
 def is_atom_end(tok):
     """Whether tok can end an operand, making an operator after it binary."""
-    if tok is None:
+    if tok is None or tok.role == "soft keyword":
         return False
     return (
         tok.kind in (NAME, NUMBER, STRING, PASSTHROUGH, CLOSE)
@@ -1165,8 +1165,6 @@ class Formatter(object):
         frames = [Frame("statement")]
         in_from_import = bool(tokens) and tokens[0].text == "from"
         closes = self.matching_closes(tokens)
-        if self.starts_with_soft_keyword(tokens, closes):
-            tokens[0].kind = KEYWORD
         # the next token that isn't a comment or backslash after each token
         nexts = [None] * len(tokens)
         nxt = None
@@ -1183,7 +1181,10 @@ class Formatter(object):
                 continue
             nxt = nexts[i]
             frame = frames[-1]
-            tok.role = self.role_of(tok, prev, nxt, frame, in_from_import, tokens, i)
+            if tok.kind == NAME and self.is_soft_keyword(tokens, i, prevs, nxt, frame, closes):
+                tok.role = "soft keyword"
+            else:
+                tok.role = self.role_of(tok, prev, nxt, frame, in_from_import, tokens, i)
             tok.sep = self.spacing(prev, tok)
 
             # update the brackets
@@ -1209,20 +1210,52 @@ class Formatter(object):
             prevs.append(tok)
             prev = tok
 
-    @staticmethod
-    def starts_with_soft_keyword(tokens, closes):
-        """Whether the statement starts with a soft keyword followed by a pattern that starts with an operator,
-        as in case -1: or match +1 in x:, where the operator is unary rather than binary."""
-        if len(tokens) < 2 or tokens[0].kind != NAME or tokens[0].text not in pattern_soft_keywords:
+    @classmethod
+    def is_soft_keyword(cls, tokens, i, prevs, nxt, frame, closes):
+        """Whether the name at tokens[i] has to be a soft keyword (rather than a variable with the same name) that what's after it
+        depends on, so that an operator after it is unary rather than binary, as in case -1:, match *xs, x = ys, x matches -1, or
+        if x then -1 else 1, given the tokens before it (prevs), the one after it, and the brackets that it's in."""
+        text = tokens[i].text
+        prev = prevs[-1] if prevs else None
+        if nxt is None:
             return False
-        if tokens[1].text not in maybe_unary_ops and tokens[1].text not in unary_only_ops and tokens[1].text != "==":
+        if text == "then":
+            # (the one of the last if, unless that already has one)
+            last = next((tok for tok in reversed(frame.items) if tok.text == "if" or tok.text == "then" and tok.role == "soft keyword"), None)
+            return is_atom_end(prev) and last is not None and last.text == "if"
+        if text == "where":
+            return is_atom_end(prev) and nxt.kind == COLON and frame.kind == "statement"
+        if text == "matches":
+            if not (nxt.kind in (NAME, NUMBER, STRING, PASSTHROUGH, OPEN, KEYWORD) or nxt.text in maybe_unary_ops or nxt.text in ("==", "~")):
+                return False
+            before = prevs[:-1]
+            if prev is not None and prev.role == "keyword prefix":
+                # (the : can also be Python's, as in {x:matches(y)} or x :matches == y, where matches is a variable)
+                is_python = frame.in_lambda_params or frame.kind in ("braces", "subscript") or frame.kind == "statement" and not (
+                    before[0].text in ("assert", "return", "yield") or any(tok.text == "=" for tok in before)
+                )
+                prev = None if is_python else before.pop()
+            elif prev is not None and prev.text == "not" and before:
+                prev = before.pop()
+            elif prev is not None and prev.kind == DOT:
+                # (the space is what makes (. matches x) an operator section)
+                return prev.role == "partial" and bool(tokens[i].ws)
+            return is_atom_end(prev) or prev is not None and prev.role == "placeholder"
+        if text not in pattern_soft_keywords or nxt.text not in maybe_unary_ops and nxt.text not in unary_only_ops and nxt.text != "==":
             return False
-        # (the statement has to open a block, since otherwise it could be an expression like case - 1)
-        i = 1
-        while i < len(tokens):
-            if tokens[i].kind == COLON:
-                return True
-            i = closes[i] + 1 if i in closes else i + 1
+        # what it starts has to be a statement or match expression, since otherwise it could be an expression like case - 1
+        starts_statement = prev is None or prev.kind in (SEMI, COLON) or prev.text in ("=>", "\u21d2")
+        starts_match_expr = frame.kind == "statement" and not frame.in_lambda_params and prev is not None and prev.text in ("=", "return", "yield")
+        if not starts_statement and not starts_match_expr:
+            return False
+        j = i + 1
+        while j < len(tokens) and tokens[j].kind not in (SEMI, CLOSE):
+            if tokens[j].kind == COLON:
+                return prev is None or starts_match_expr or len(prevs) == 1 and prev.role == "keyword prefix"
+            # (in brackets, what's after a comma isn't part of a pattern, but another item)
+            if starts_statement and tokens[j].kind == OP and tokens[j].text == "=" or tokens[j].kind == COMMA and frame.kind != "statement":
+                return tokens[j].kind == OP
+            j = closes[j] + 1 if j in closes else j + 1
         return False
 
     @staticmethod
@@ -1345,7 +1378,8 @@ class Formatter(object):
             return "binary"
         if text in unary_only_ops:
             return "unary"
-        if text == "==" and self.is_equality_pattern(tokens, i, prev):
+        # (an equality check pattern, like case ==x or Point(==x, _))
+        if text == "==" and not is_atom_end(prev):
             return "unary"
         if text in maybe_unary_ops:
             if prev is None:
@@ -1511,7 +1545,7 @@ class Formatter(object):
             return ""
         if a.role == "binary" or b.role == "binary":
             return " "
-        if a.kind == KEYWORD or b.kind == KEYWORD:
+        if a.kind == KEYWORD or b.kind == KEYWORD or a.role == "soft keyword" or b.role == "soft keyword":
             return " "
         return PRESERVE
 
@@ -2861,7 +2895,8 @@ class LineWrapper(object):
         prev = tokens[start - 1] if start else None
         if prev is not None and tokens[start].text != "{" and (
             is_atom_end(prev) and not (start == 1 and prev.text in ("match", "case") and tokens[start].ws)
-            or prev.text in ("$", "?") or prev.role == "partial"
+            # (the patterns after matches are split like the arguments of a call)
+            or prev.text in ("$", "?") or prev.role in ("partial", "soft keyword")
         ):
             return False
         body = tokens[start + 1:end]

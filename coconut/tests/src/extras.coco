@@ -18487,6 +18487,16 @@ def test_formatter() -> bool:
         ("x=lambda x: x  # fmt: skip\ny=lambda x: x\n", "x=lambda x: x  # fmt: skip\ny = x => x\n"),
         # (whitespace at the end of a line doesn't keep what's after it from being fixed)
         ("x = 1  \n   \ny = lambda x: x\nz = (  \n  lambda x: x)\n", "x = 1\n\ny = x => x\nz = (\n    x => x)\n"),
+        # (operators after soft keywords are unary)
+        ("y = match x:\n    case -1=2\n    case *_,-2=3\n    case ==a=4\n", "y = match x:\n    case -1 = 2\n    case *_, -2 = 3\n    case ==a = 4\n"),
+        ("y = match -x:\n    case _ = 1\ndef f(x) = match -x:\n    case _ = 1\n", "y = match -x:\n    case _ = 1\n\n\ndef f(x) = match -x:\n    case _ = 1\n"),
+        ("match *a,b=x\nmatch -1=x\n:match ==a=x\nx=1; match ==x=y\nif x: match -1=x\nf = (def (x)=>match -1=x; x)\n", "match *a, b = x\nmatch -1 = x\n:match ==a = x\nx = 1; match ==x = y\nif x: match -1 = x\nf = (def (x) => match -1 = x; x)\n"),
+        ("y = if x then-1 else-2\nz = (if a then(b)else if c then+d else~e)\n", "y = if x then -1 else -2\nz = (if a then (b) else if c then +d else ~e)\n"),
+        ("y = x matches -1 and(x)matches(1,2)\nf = (. matches -1)\ng = (. not matches -1)\nz = (x :matches ==y)\n", "y = x matches -1 and (x) matches (1, 2)\nf = (. matches -1)\ng = (. not matches -1)\nz = (x :matches ==y)\n"),
+        ("y = (1)where:\n    x = 1\n", "y = (1) where:\n    x = 1\n"),
+        #  (but not after variables with the same names)
+        ("y = then-1\nmatch-1\ncase*2\nmatch==x\ncase==x\nif match-1: pass\n", "y = then - 1\nmatch - 1\ncase * 2\nmatch == x\ncase == x\nif match - 1: pass\n"),
+        ("y = a.matches==1\nf = (.matches==1)\nz = not matches==1 or matches(1,2)\nw = {x:matches(1,2)}\n", "y = a.matches == 1\nf = (.matches == 1)\nz = not matches == 1 or matches(1, 2)\nw = {x:matches(1, 2)}\n"),
         # (every operator can be used in place, including Unicode ones)
         ("x∪={1}\nx ×=2\nx÷/= 3\nx ↦=f\nx ∘>= g\n", "x ∪= {1}\nx ×= 2\nx ÷/= 3\nx ↦= f\nx ∘>= g\n"),
         #  (but what's before an equality pattern isn't)
