@@ -7037,6 +7037,10 @@ class C(B):
     tre_no_args_out = parse("def f():\n    return f(1)\n", "block")
     assert "_coconut_mock_0(1)" in tre_no_args_out and "= _coconut_mock_0" not in tre_no_args_out and "def _coconut_mock_0():" in tre_no_args_out, tre_no_args_out
     assert "_coconut_mock" not in parse("def f():\n    return f()\n", "block")
+    # (a pattern-matching function binds them itself)
+    tre_match_def = "case def f:\n    case(0, _) = 0\n    case(a, b) = f("
+    assert "(_coconut_match_args, _coconut_match_kwargs,) = (a - 1, b,), {}" in parse(tre_match_def + "a - 1, b)", "block")
+    assert "(_coconut_match_args, _coconut_match_kwargs,) = _coconut_mock_0(a - 1, b=b)" in parse(tre_match_def + "a - 1, b=b)", "block")
     # (type checkers only see the ordinary call, since Pyright can take forever to work out the types of variables in a loop)
     for tre_args in ("a", "a, b, c, d", "a, b=1"):
         tre_loop_out = parse("def f(" + tre_args + "):\n    return f(" + tre_args.replace("=1", "=b") + ")\n", "block")
@@ -8871,6 +8875,24 @@ class U(_coconut_data_fields_U, _coconut.typing.Generic[_coconut_typevar_A_0]):
     #  also see the matched object narrowed to the data type, whose isinstance check comes first)
     starred_match_src = "data D(a: int, *rest: str)\nmatch D(a, b, *c) in x:\n    pass\n"
     assert "if _coconut.isinstance(_coconut_match_to_0, D):\n    _coconut_match_temp_0 = _coconut_match_fields(_coconut_match_to_0, D, 'D', 2, star=True)\n    if _coconut_match_temp_0 is not None:\n        _coconut_match_set_name_a = _coconut_match_temp_0[0]\n" in parse(starred_match_src, "lenient")
+    # once a case has gotten the fields of what's being matched, later ones only do it again if it isn't just what's being matched itself
+    #  (unless they need something else from it, or its class could be different once they're checked)
+    def num_shared(cases: str) -> int:
+        """Get how many of the given cases can use the fields that the ones before them got."""
+        with collect_warnings():
+            compiled = parse("from types_mod import D\ndef f(obj, n):\n    match obj:\n" + "".join("        case " + case + ":\n            pass\n" for case in cases.split("; ")), "lenient")
+        num_calls = compiled.count(" = _coconut_match_fields(obj") + compiled.count(" = _coconut_match_fields(_coconut_case_match_to_0")
+        assert num_calls == len(cases.split("; ")), compiled
+        return compiled.count(" if TYPE_CHECKING or _coconut_match_temp_0 is not _coconut_case_match_to_0 else _coconut_case_match_to_0")
+    for fields_cases, expected_shared in (
+        ("D(a, 1); D(1, b); D(a, b)", 2),
+        ("D(a, 1); D(1, *_); D(**_); class D(a)", 2),
+        ("D(a, 1) if n; D(1, b) if a; D(a, b)", 2),
+        ("D(1, *_); D(a, b); D(a); D(b=b)", 0),
+        ("D(D, 1) if n; D(a, b)", 0),
+        ("D(a, 1) if (D := n); D(a, b)", 0),
+    ):
+        assert num_shared(fields_cases) == expected_shared, fields_cases
     # on targets that may be Python 2, the types are in type comments
     setup(line_numbers=False, target="")
     assert """        __match_args__ = ('cls',)
@@ -15446,11 +15468,31 @@ changed = 5
             "[0] is 1, but cases 1 and 3 need 0 or 2",
             "[1] is empty, but case 2 (line 3) needs 1 item",
         ]),
+        # (several cases that start with the same check only do it once)
+        ("data P(x, y)\ncase def f:\n    case(P(0, _)) = 0\n    case(P(1, _)) = 1\n    case(P(_, 2)) = 2", "f(3)", ["the argument is an int, but the cases need a P"]),
+        ("data P(x, y)\ncase def f:\n    case(P(0, _)) = 0\n    case(P(1, _)) = 1", "f(P(2, 3))", ["x is 2, but the cases need 0 or 1"]),
+        ("case def f:\n    case([0]) = 0\n    case([1]) = 1\n    case([_, 2]) = 2", "f([])", ["the argument is empty, but the cases need 1 item or 2 items"]),
+        ("case def f:\n    case([0]) = 0\n    case([1]) = 1", "f('ab')", ["the argument has 2 characters, but the cases need 1"]),
+        ("case def f:\n    case([0]) = 0\n    case([1]) = 1", "f(2)", ["the argument is an int, but the cases need a sequence"]),
+        ("case def f:\n    case([0], _) = 0\n    case([1], _) = 1", "f([1])", ["the call has 1 positional argument, but the cases need 2"]),
+        ("class C:\n    x = 1\ncase def f:\n    case(C(x=0), 1 as y) = 0\n    case(C(x=1), 2 as y) = 1", "f(C(), 1)", [
+            "in argument 1, x is 1, but case 1 (line 4) needs 0",
+            "y is 1, but case 2 (line 5) needs 2",
+        ]),
+        ("data P(x, y)\ncase def f:\n    case(P(x, _) if not x) = 0\n    case(P(x, _) if x < 0) = 1\n    case(P(_, 0) as p) = 1", "f(P(1, 2))", [
+            "case 1 (line 3) matches, but its 'if' guard failed with x = 1",
+            "case 2 (line 4) matches, but its 'if' guard failed with x = 1",
+            "p.y is 2, but case 3 (line 5) needs 0",
+        ]),
+        # (including for what might be a type alias or a data type from another file)
+        ("data P(x, y)\nPs: type = P\ncase def f:\n    case(Ps(0, _)) = 0\n    case(Ps(1, _)) = 1", "f(3)", ["the argument is an int, but the cases need a Ps"]),
+        ("data P(x, y)\nPs: type = P\ncase def f:\n    case(Ps(0, _)) = 0\n    case(Ps(1, _)) = 1", "f(P(2, 3))", ["x is 2, but the cases need 0 or 1"]),
         # (names that could be something else now aren't used)
         ("changed = 5\ndef f([1, ==changed]) = 0\nchanged = 6", "f([2, 5])", ["[0] is 2, but the pattern needs 1"]),
         ("changed = 5\ndef f([1, ==changed]) = 0\nchanged = 6", "f([1, 5])", []),
         # (nor is anything said if what was matched has changed such that it would match now)
         ("def f(xs):\n    try:\n        [1, 2] = xs\n    finally:\n        xs[1] = 2", "f([1, 3])", []),
+        ("def f(xs):\n    try:\n        [1, *_, 2] = xs\n    finally:\n        xs[1] = 2", "f([1, 3])", []),
     ]
     try:
         for is_cell in (False, True):
