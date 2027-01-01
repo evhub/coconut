@@ -1584,11 +1584,13 @@ class Formatter(object):
         operator sections, as in '(. > 1)' after 'operator .>', they get those instead."""
         if not any(tok.kind in custom_op_kinds or tok.kind == NAME and tok.text == "operator" for tok in self.tokens):
             return
-        for line in self.lines_with_other_custom_ops():
+        changed_lines = self.lines_with_other_custom_ops()
+        for line in changed_lines:
             for k, tok in enumerate(line.tokens):
                 if k > 0 and "section" in (tok.role, line.tokens[k - 1].role):
                     tok.sep = " "
-        for line in self.lines_with_other_custom_ops():
+        # (checking takes a while in a big file, and there's usually nothing that changed)
+        for line in changed_lines and self.lines_with_other_custom_ops():
             for tok in line.tokens:
                 tok.sep = tok.ws
 
