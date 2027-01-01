@@ -932,6 +932,31 @@ def before_last_pair(pairs: List[(int; str)]) -> List[(int; str)] = match pairs:
     case rest + [(n, _)] if n > 0 = rest
     case _ = []
 
+# (type checkers can narrow a part of what's matched that isn't one specific type, which they only do for a name)
+data Wrapped(item: object, other: int | str | str$[] = 0)
+def shown_wrapped(wrapped: Wrapped) -> str = match wrapped:
+    case Wrapped(name + ".coco", 0) = name
+    case Wrapped(_, "a" + rest + "z") = rest
+    case Wrapped((||), 0) = "empty"
+    case Wrapped((|"one"|), _) = "one"
+    case Wrapped((|1, 2|) :: _, _) = "one, two"
+    case Wrapped([(|first|), *_], _) = str(first)
+    case Wrapped(s{1, *_}, _) = "has one"
+    case Wrapped([*_, 3, last, *_], _) = str(last)
+    case Wrapped(1, (|x, *_|)) = x.upper()
+    case _ = "unknown"
+#  (MyPy has to see these with one case and no names to bind, since those come with an 'if TYPE_CHECKING:', after which it narrows more)
+def has_no_items(items: object) -> bool:
+    match items:
+        case (||):
+            return True
+    return False
+def ends_with_one(items: object) -> bool:
+    match items:
+        case (|*_, 1|):
+            return True
+    return False
+
 # what a pattern for a generic data type binds the fields to has the type that they have in what's matched, including for unions,
 #  recursive types, inside of other patterns, and with keywords
 #  (on 3.10+, for MyPy, which sees matching a generic NamedTuple in Python as giving Any for whatever uses its type parameters)
@@ -2028,6 +2053,13 @@ def match_narrowing_test() -> bool:
     assert not_pattern_nums(Dot(), "ab", MaybeNum(None), (None, "a")) == [12, 1, -1, 0]
     assert not_pattern_nums(Circ(4), 1, MaybeNum(None), (1, "a")) == [11, 4, -1, 0]
     assert bound_types("#a=b", b"abc", [Circ(1), Dot(), Dot()], [1, 0, -1, 2], (1, 2, 3)) == ["a", "b", b"bc", 1, Dot(), [Dot()], [1], -1, 1, (2, 3)]
+    wrappeds = [
+        Wrapped("a.coco"), Wrapped(None, "abz"), Wrapped(()), Wrapped(["one"]), Wrapped([1, 2, 3]), Wrapped([[5], 6]), Wrapped(s{1}),
+        Wrapped((3, 3, 4)), Wrapped(1, ["a"]), Wrapped(1, 1),
+    ]
+    assert wrappeds |> map$(shown_wrapped) |> list == ["a", "b", "empty", "one", "one, two", "5", "has one", "3", "A", "unknown"]
+    assert [has_no_items(items) for items in (0, [], [1], ())] == [False, True, False, True]
+    assert [ends_with_one(items) for items in (0, [], [1], (2, 1), (1, 2))] == [False, False, True, True, False]
     rect_and_dot: List[Fig] = [Rect(1, 2), Dot()]
     assert bound_types("2.", b"", iter(rect_and_dot), None, (1, 2, 3)) == [".", 1, [Dot()], None, 1, (2, 3)]
     assert bound_types("", b"", [Dot(), Dot(), Dot()], [0, 1], (1, 2, 3)) == [(Dot(),), 1, (2, 3)]

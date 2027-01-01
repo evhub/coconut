@@ -220,10 +220,11 @@ def is_sequence_check(item):
     return "(" + is_tuple_or_list_check(item) + " or _coconut.isinstance(" + item + ", _coconut.abc.Sequence) and " + has_items_check(item) + ")"
 
 
-def is_iterable_check(item):
+def is_iterable_check(item, for_mypy=False):
     """Check whether item is a collections.abc.Iterable, quickly for the most common ones (which type checkers don't see,
     since they'd see anything that they don't know isn't one of those as one afterwards)."""
-    return "(not TYPE_CHECKING and _coconut_type(" + item + ") in _coconut_iterable_types or _coconut.isinstance(" + item + ", _coconut.abc.Iterable) and " + has_items_check(item) + ")"
+    # (MyPy only knows that the first part is false from the type of _coconut.at_runtime)
+    return "(" + ("_coconut.at_runtime and " if for_mypy else "") + "not TYPE_CHECKING and _coconut_type(" + item + ") in _coconut_iterable_types or _coconut.isinstance(" + item + ", _coconut.abc.Iterable) and " + has_items_check(item) + ")"
 
 
 def len_check(min_len, max_len, item_len):
@@ -2277,10 +2278,10 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         """Check that item is iterable, before matching what it iterates over (which might consume it)."""
         self.runs_other_code = True
         fact_item = self.resolve_fact_item(item)
-        check = is_iterable_check(item)
+        for_mypy = self.comp.use_mypy_types
         self.add_fact_check(
-            check,
-            None if fact_item is None else CaseFact(key=("iter", fact_item), def_expr=is_iterable_check(fact_item)),
+            is_iterable_check(item, for_mypy),
+            None if fact_item is None else CaseFact(key=("iter", fact_item), def_expr=is_iterable_check(fact_item, for_mypy)),
         )
 
     def match_all_in(self, matches, item):
@@ -3200,14 +3201,15 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         (seq_type, matches), = tokens
         internal_assert(seq_type == "(|", "invalid lazy list match tokens", tokens)
 
-        # abc check
-        self.add_iterable_check(item)
+        with self.narrowed_item(item) as item:
+            # abc check
+            self.add_iterable_check(item)
 
-        # match sequence
-        temp_item_var = self.get_temp_var()
-        self.take_items_from(item, temp_item_var, "tuple", len(matches))
-        with self.down_a_level():
-            self.handle_sequence(False, [["elem_matches", matches]], temp_item_var)
+            # match sequence
+            temp_item_var = self.get_temp_var()
+            self.take_items_from(item, temp_item_var, "tuple", len(matches))
+            with self.down_a_level():
+                self.handle_sequence(False, [["elem_matches", matches]], temp_item_var)
 
     def take_items_from(self, item, var, seq_type, match_len=None, deprecated=False, reads_items=False):
         """Assign var to a tuple or list (whichever seq_type is) of the items of an iterable, without, if it's only matched if there
@@ -3251,21 +3253,23 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         """Matches starred assignment."""
         internal_assert(len(tokens) >= 1, "invalid star match tokens", tokens)
 
-        # abc check
-        self.add_iterable_check(item)
-        # TODO: in Coconut v4, switch to PEP 634 rules and only match non-string sequences here
-        self.add_old_rule_check(item, allow_non_sequences=True)
+        with self.narrowed_item(item) as item:
+            # abc check
+            self.add_iterable_check(item)
+            # TODO: in Coconut v4, switch to PEP 634 rules and only match non-string sequences here
+            self.add_old_rule_check(item, allow_non_sequences=True)
 
-        self.handle_star_sequence(tokens, item, deprecated=True)
+            self.handle_star_sequence(tokens, item, deprecated=True)
 
     def match_lazy_star(self, tokens, item):
         """Matches starred lazy list patterns."""
         internal_assert(len(tokens) >= 1, "invalid lazy star match tokens", tokens)
 
-        # abc check
-        self.add_iterable_check(item)
+        with self.narrowed_item(item) as item:
+            # abc check
+            self.add_iterable_check(item)
 
-        self.handle_star_sequence(tokens, item)
+            self.handle_star_sequence(tokens, item)
 
     def handle_star_sequence(self, tokens, item, deprecated=False):
         """Match the contents of a starred pattern against any iterable."""
@@ -3288,33 +3292,35 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         """Match string sequence patterns."""
         seq_type, seq_groups = self.proc_sequence_match(tokens)
 
-        # type check
-        if seq_type == '"':
-            self.add_check("_coconut.isinstance(" + item + ", _coconut.str)")
-        elif seq_type == 'b"':
-            self.add_check("_coconut.isinstance(" + item + ", _coconut.bytes)")
-        else:
-            raise CoconutInternalException("invalid string match type", seq_type)
+        with self.narrowed_item(item) as item:
+            # type check
+            if seq_type == '"':
+                self.add_check("_coconut.isinstance(" + item + ", _coconut.str)")
+            elif seq_type == 'b"':
+                self.add_check("_coconut.isinstance(" + item + ", _coconut.bytes)")
+            else:
+                raise CoconutInternalException("invalid string match type", seq_type)
 
-        # match sequence
-        self.handle_sequence(seq_type, seq_groups, item)
+            # match sequence
+            self.handle_sequence(seq_type, seq_groups, item)
 
     def match_iter(self, tokens, item):
         """Matches a chain."""
         internal_assert(len(tokens) >= 1, "invalid iterable match tokens", tokens)
 
-        # abc check
-        self.add_iterable_check(item)
+        with self.narrowed_item(item) as item:
+            # abc check
+            self.add_iterable_check(item)
 
-        # match iterable
-        _, seq_groups = self.proc_sequence_match(tokens, iter_match=True)
-        if seq_groups[-1][0] == "elem_matches":  # tail pattern
-            temp_item_var = self.get_temp_var()
-            self.take_items_from(item, temp_item_var, "tuple", len(seq_groups[0][1]) if len(seq_groups) == 1 else None)
-            with self.down_a_level():
-                self.handle_sequence(None, seq_groups, temp_item_var)
-        else:
-            self.handle_sequence(None, seq_groups, item, iter_match=True)
+            # match iterable
+            _, seq_groups = self.proc_sequence_match(tokens, iter_match=True)
+            if seq_groups[-1][0] == "elem_matches":  # tail pattern
+                temp_item_var = self.get_temp_var()
+                self.take_items_from(item, temp_item_var, "tuple", len(seq_groups[0][1]) if len(seq_groups) == 1 else None)
+                with self.down_a_level():
+                    self.handle_sequence(None, seq_groups, temp_item_var)
+            else:
+                self.handle_sequence(None, seq_groups, item, iter_match=True)
 
     def match_const(self, tokens, item):
         """Matches an equality check."""
@@ -3404,29 +3410,30 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 suggestion=("f{}", "fs{}"),
                 endpoint=None if letter_match is None else letter_match.end(),
             )
-        if letter == "s":
-            self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Set)")
-        elif letter in ("f", "fs"):
-            self.add_check("_coconut.isinstance(" + item + ", _coconut.frozenset)")
-        elif letter == "m":
-            self.add_check("_coconut.isinstance(" + item + ", _coconut.collections.Counter)")
-        else:
-            raise CoconutInternalException("invalid set match letter", letter)
-
-        # match set contents
-        items = match
-        match = [self.get_item_to_run(item_toks) for item_toks in items]
-        if letter == "m":
-            self.add_check("_coconut_multiset(" + tuple_str_of(match) + ") " + ("== " if strict_len else "<= ") + item)
-        else:
-            if strict_len and self.might_be_equal(items):
-                # (so how many of them there are might not be the length to check for)
-                self.add_check(item + " == _coconut.set(" + tuple_str_of(match) + ")")
+        with self.narrowed_item(item) as item:
+            if letter == "s":
+                self.add_check("_coconut.isinstance(" + item + ", _coconut.abc.Set)")
+            elif letter in ("f", "fs"):
+                self.add_check("_coconut.isinstance(" + item + ", _coconut.frozenset)")
+            elif letter == "m":
+                self.add_check("_coconut.isinstance(" + item + ", _coconut.collections.Counter)")
             else:
-                if strict_len:
-                    self.add_check("_coconut.len(" + item + ") == " + str(len(match)))
-                for const in match:
-                    self.add_check(const + " in " + item)
+                raise CoconutInternalException("invalid set match letter", letter)
+
+            # match set contents
+            items = match
+            match = [self.get_item_to_run(item_toks) for item_toks in items]
+            if letter == "m":
+                self.add_check("_coconut_multiset(" + tuple_str_of(match) + ") " + ("== " if strict_len else "<= ") + item)
+            else:
+                if strict_len and self.might_be_equal(items):
+                    # (so how many of them there are might not be the length to check for)
+                    self.add_check(item + " == _coconut.set(" + tuple_str_of(match) + ")")
+                else:
+                    if strict_len:
+                        self.add_check("_coconut.len(" + item + ") == " + str(len(match)))
+                    for const in match:
+                        self.add_check(const + " in " + item)
 
     def split_data_or_class_matches(self, matches):
         """Split data/class match tokens into pos_matches, name_matches, star_match, dubstar_match."""
@@ -3538,6 +3545,16 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         else:
             with self.item_as_new_name(item) as item_var:
                 yield item_var
+
+    @contextmanager
+    def narrowed_item(self, item):
+        """Version of item_as_name for patterns that only need it so that type checkers can narrow item, which leaves the arguments of
+        a pattern-matching function as they are, since type checkers see those as an Any."""
+        if item.startswith(match_to_args_var + "[") and item.find("]") == len(item) - 1:
+            yield item
+        else:
+            with self.item_as_name(item) as item:
+                yield item
 
     @contextmanager
     def item_as_new_name(self, item):
