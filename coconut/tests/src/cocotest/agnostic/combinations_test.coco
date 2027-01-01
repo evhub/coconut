@@ -84,6 +84,7 @@ def statement_lambda_test() -> bool:
         assert got == 6
     with entering([6, 7]) as [x, _], entering((copyclosure match def ([y]) => x + y)([1])) as got:
         assert got == 7
+    z = 100
     class Copied:
         z = 1
         with entering(5) as z, entering((copyclosure def (y) => y + z + len([y]))(1)) as got:
@@ -126,6 +127,22 @@ def none_aware_test() -> bool:
     return True
 
 
+def type_expr_test() -> bool:
+    """Test type expressions in code that can't see the variables of the class that it's in."""
+    class InClass:
+        chained: bool$[]
+        lazy = (| isinstance(1, type int | str), isinstance("", type int) |)
+        comp = (| x for x in [1, "a", None] if isinstance(x, type int | None) |)
+        chained = [False] :: [isinstance(1, type str | None)]
+        chained ::= [isinstance(None, type str | None)]
+        nones = [None ?? isinstance(x, type str) for x in ["a", 1]]
+    assert list(InClass.lazy) == [True, False]
+    assert list(InClass.comp) == [1, None]
+    assert list(InClass.chained) == [False, False, True]
+    assert InClass.nones == [True, False]
+    return True
+
+
 def where_test() -> bool:
     """Test where after expressions that can end in different ways."""
     inc = (. + 1)
@@ -147,5 +164,6 @@ def combinations_test() -> bool:
     assert statement_lambda_test() is True
     assert copyclosure_test() is True
     assert none_aware_test() is True
+    assert type_expr_test() is True
     assert where_test() is True
     return True

@@ -9719,7 +9719,7 @@ if TYPE_CHECKING:
     header_class_regex = lazy_compile_regex(r"_coconut(?:\.\w+)+\Z")
     name_in_code_regex = lazy_compile_regex(r"(?<![\w.])(?!\d)\w+", re.U)
     dotted_class_name_regex = lazy_compile_regex(r"(?!\d)\w+(?:\.\w+)*(?:\[[\w\s.,|\[\]()]*\])?\Z", re.U)
-    type_expr_ref_regex = lazy_compile_regex(r"_coconut\.Annotated\[[^\[\]]*, *(?P<name>_coconut_type_expr_\w+)\]\Z", re.U)
+    type_expr_ref_regex = lazy_compile_regex(r"_coconut\.Annotated\[[^\[\]]*, *(?P<name>_coconut_type_expr_\w+)(?:\[0\])?\]\Z", re.U)
 
     def isinstance_calls_proc(self, inputstring, **kwargs):
         """Have both the isinstance checks of class patterns (_coconut_isinstance) and the user's own calls of isinstance and
@@ -12775,6 +12775,7 @@ for {item} in {delegator}:
             return name + " = " + op_name + "(" + name + ", (" + item + "))"
         elif op == "::=":
             ichain_var = self.get_temp_var("lazy_chain", loc)
+            class_vars = self.class_vars_before(original, loc)
             # this is necessary to prevent a segfault caused by self-reference
             return (
                 ichain_var + " = " + name + "\n"
@@ -12784,8 +12785,9 @@ for {item} in {delegator}:
                     loc,
                     [ichain_var, item if plain_name_regex.match(item) else "(" + item + ")"],
                     self.with_f_str_exprs,
+                    in_class=self.hoisted_scope_kind() == "class",
                     eager_names=True,
-                    class_vars=self.class_vars_before(original, loc),
+                    class_vars=None if class_vars is None else class_vars + [ichain_var],
                 ) + ")"
             )
         elif op == "@=" and self.target_info < (3, 5):
@@ -12920,7 +12922,7 @@ else:
                 ),
                 loc,
             )
-        return "(" + make_lambda(lambda_body, none_coalesce_var) + ")(" + value + ")"
+        return "(" + make_lambda(lambda_body, none_coalesce_var, in_class=self.hoisted_scope_kind() == "class") + ")(" + value + ")"
 
     def none_coalesce_handle(self, original, loc, tokens):
         """Process the None-coalescing operator."""
@@ -19665,7 +19667,7 @@ if TYPE_CHECKING:
         """Process lazy lists."""
         groups, has_star, _ = split_star_expr_tokens(tokens)
         if not has_star:
-            return make_lazy_list(loc, groups[0] if groups else [], self.with_f_str_exprs)
+            return make_lazy_list(loc, groups[0] if groups else [], self.with_f_str_exprs, in_class=self.hoisted_scope_kind() == "class")
         # (each item gets a tuple of its own, since it shouldn't be evaluated before it's needed)
         iterables = []
         for g in groups:
@@ -19673,19 +19675,19 @@ if TYPE_CHECKING:
                 iterables += [tuple_str_of([item]) for item in g]
             else:
                 iterables.append(g)
-        return make_lazy_list(loc, iterables, self.with_f_str_exprs, unpack=True)
+        return make_lazy_list(loc, iterables, self.with_f_str_exprs, in_class=self.hoisted_scope_kind() == "class", unpack=True)
 
     def lazy_comp_handle(self, loc, tokens):
         """Process lazy list comprehensions."""
         comp, = tokens
-        return make_lazy_comp(loc, comp, self.with_f_str_exprs)
+        return make_lazy_comp(loc, comp, self.with_f_str_exprs, in_class=self.hoisted_scope_kind() == "class")
 
     def chain_handle(self, original, loc, tokens):
         """Process chain calls."""
         if len(tokens) == 1:
             return tokens[0]
         else:
-            return "_coconut_chain(" + make_lazy_list(loc, tokens, self.with_f_str_exprs, eager_names=True, class_vars=self.class_vars_before(original, loc)) + ")"
+            return "_coconut_chain(" + make_lazy_list(loc, tokens, self.with_f_str_exprs, in_class=self.hoisted_scope_kind() == "class", eager_names=True, class_vars=self.class_vars_before(original, loc)) + ")"
 
     def class_vars_before(self, original, loc):
         """Get the names that the class body that the expression at loc is evaluated directly in is known to bind before the statement
@@ -24931,6 +24933,7 @@ else:
                 # (in_function since MyPy only allows what looks like a type in the first argument to cast, which something from
                 #  _coconut.globals() doesn't)
                 code, ref = self.def_for_class_lambda("type_expr", name, code, loc_in_context, in_function=True, class_ind=-2 if in_class_bases else -1)
+                self.checked_types[ref.partition("[")[0]] = typedef_code
             self.add_code_before[name] = needed_code + code
             ref = ", ".join([ref + subscript] + args)
             if ref == name:
