@@ -480,6 +480,9 @@ class expected_own_methods:
 
 def code_contents(code):
     """Get what the given code object does, without where it's from."""
+    # (PyPy's own functions have a __code__, but one without any bytecode)
+    if not hasattr(code, "co_code"):
+        return code
     return (code.co_code, code.co_names, code.co_varnames, code.co_freevars, [
         code_contents(const) if isinstance(const, types.CodeType) else repr(const) for const in code.co_consts
     ])
