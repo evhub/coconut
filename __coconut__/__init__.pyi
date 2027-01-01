@@ -1397,7 +1397,19 @@ class Expected(
     that may or may not be an error, similar to Haskell's Either.
 
     Effectively equivalent to:
+        NOT_GIVEN = sentinel("NOT_GIVEN")
+
         data Expected[T, E <: BaseException = BaseException](result: T? = None, error: E? = None):
+            def __new__(cls, result: T? | NOT_GIVEN = NOT_GIVEN, error: E? = None):
+                if result is NOT_GIVEN and error is None:
+                    raise TypeError("Expected must have either a result or an error")
+                if result is not NOT_GIVEN and error is not None:
+                    raise TypeError("Expected cannot have both a result and an error")
+                return makedata(cls, None if result is NOT_GIVEN else result, error)
+            def __repr__(self) -> str:
+                if self.result is None and self.error is not None:
+                    return f"{self.__class__.__name__}(error={self.error!r})"
+                return super().__repr__()
             def __bool__(self) -> bool:
                 return self.error is None
             def __fmap__[U](self, func: T -> U) -> Expected[U, E]:
@@ -1437,7 +1449,12 @@ class Expected(
                 return self.result
             def or_else[U, F <: BaseException](self, func: E -> Expected[U, F]) -> Expected[T | U, F]:
                 """Return self if no error, otherwise return the result of evaluating func on the error."""
-                return self if self else func(self.error)
+                if self:
+                    return self
+                got = func(self.error)
+                if not got `isinstance` Expected:
+                    raise TypeError("Expected.or_else() requires a function that returns an Expected")
+                return got
             def result_or_else[U](self, func: E -> U) -> T | U:
                 """Return the result if it exists, otherwise return the result of evaluating func on the error."""
                 return self.result if self else func(self.error)

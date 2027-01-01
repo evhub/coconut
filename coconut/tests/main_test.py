@@ -10012,6 +10012,10 @@ assert not imported, imported
             # Pyodide's setuptools depends on Pyodide's pyparsing, which is pyparsing 3
             assert "setuptools" not in pyodide_packages, pyodide_packages
 
+        def test_docs_examples(self):
+            # all the examples in DOCS.md should compile with --strict, run, and do what it says they do
+            call_python([os.path.join(tests_dir, "docs_examples.py")], assert_output=True, check_errors=False)
+
     def test_ai_docs(self):
         # the guide says which Python is the newest whose syntax Coconut supports, which is filled in from supported_py3_vers
         with univ_open(ai_docs_file, "r") as ai_docs:

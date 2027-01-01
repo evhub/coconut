@@ -24,8 +24,10 @@ from coconut.root import *  # NOQA
 import os
 import re
 import ast
+import inspect
 import sys
 import subprocess
+import textwrap
 import types
 import collections
 import unittest
@@ -44,6 +46,7 @@ from coconut.constants import (
     type_checked_builtins,
 )
 from coconut.compiler.header import getheader
+from coconut.util import univ_open
 
 # -----------------------------------------------------------------------------------------------------------------------
 # UTILITIES:
@@ -265,6 +268,7 @@ determinism_script = """
 import hashlib
 from coconut.constants import specific_targets
 from coconut.compiler.header import getheader
+from coconut.util import univ_open
 from coconut.api import parse, setup
 outputs = []
 for target in ("",) + specific_targets:
@@ -288,6 +292,7 @@ try:
 except ImportError:
     import collections as abc
 from coconut.compiler.header import getheader
+from coconut.util import univ_open
 
 header = getheader("code", use_hash=None, target="", no_tco=False, strict=False, no_wrap=False)
 
@@ -321,6 +326,226 @@ for cls in vars(abc).values():
 """
 
 
+# what an Expected is compared with the data type that DOCS.md says it's equivalent to by: what each of these gives has to be the
+#  same for both (or raise the same error), so anything that data types can do is worth adding here
+expected_checks = r'''
+import copy, inspect, pickle
+from unittest.mock import ANY
+
+err = ValueError("a")
+
+class Sub(Expected):
+    """A subclass with attributes of its own."""
+
+class SlotsSub(Expected):
+    __slots__ = ()
+    def __bool__(self) = False
+
+data DataSub(result, error) from Expected
+
+def with_dict(obj):
+    obj.extra = 1
+    return obj
+
+def matched(value) = match value:
+    case Expected(1) = "one"
+    case Expected(res) = ("result", res)
+    case Expected(None, err) = ("error", err)
+    case Expected(res, err) = ("both", res, err)
+
+def matched_class(value):
+    match value:
+        case class Expected(result=1, error=None): return "one"
+        case Expected(x, y) and [z, w]: return (x, y, z, w)
+
+def raised(func, *args):
+    try:
+        return func(*args)
+    except Exception as exc:
+        return type(exc)
+
+def params(func) = [(name, str(param.kind), param.default is not param.empty) for name, param in inspect.signature(func).parameters.items()]
+
+values = (=> Expected(1)), (=> Expected(None)), (=> Expected(error=err)), (=> Expected(1)._replace(error=err)), (=> Expected(Expected(2))), (=> Sub("sub")), (=> with_dict(Sub(1))), (=> SlotsSub(1)), (=> DataSub(1, None)), (=> DataSub(1, err))
+
+ops = {
+    "repr": x => x,
+    "str": str,
+    "bool": bool,
+    "list": list,
+    "len": len,
+    "reversed": x => list(reversed(x)),
+    "items": x => (x[0], x[-1], x[:1], x[::-1], x$[0], list(x$[1:])),
+    "bad index": x => x[2],
+    "contains": x => (1 in x, None in x, x.count(1), x.index(None)),
+    "fields": x => (x.result, x.error, x._fields, x._asdict(), type(x._asdict()).__name__),
+    "==": x => (x == x, x == type(x)._make(x), x == Expected(1), Expected(1) == x, x == tuple(x), tuple(x) == x, x == None, x == ANY, ANY == x),
+    "!=": x => (x != x, x != Expected(1), x != tuple(x), x != None, x != ANY),
+    "NotImplemented": x => (x.__eq__(None), x.__eq__((1, None)), x.__ne__((1, None)), x.__add__(()), x.__mul__(2), x.__rmul__(2)),
+    "hash": x => (hash(x) == hash(type(x)._make(x)), hash(x) == hash(tuple(x))),
+    "hash unhashable": x => hash(x._replace(result=[])),
+    "in a set": x => len({x, type(x)._make(x), Expected(1)}),
+    "<": x => x < type(x)(2),
+    "< tuple": x => x < (2, None),
+    "+": x => x + x,
+    "+ tuple": x => x + (1,),
+    "tuple +": x => (1,) + x,
+    "*": x => x * 2,
+    "reversed *": x => 2 * x,
+    "_replace": x => x._replace(result=2),
+    "_replace error": x => x._replace(error=err),
+    "_replace wrong": x => x._replace(wrong=2),
+    "__replace__": x => x.__replace__(result=2),
+    "_make": x => (x._make([1, 2]), type(x._make([1, 2])).__name__),
+    "_make wrong": x => x._make([1]),
+    "update": x => x |> (.result = 3),
+    "update error": x => x |> (.error = err),
+    "update in place": x => x |> (.result += 1),
+    "setattr": x => setattr(x, "other", 1),
+    "set field": x => setattr(x, "result", 1),
+    "dict": x => getattr(x, "__dict__", None),
+    "pickle": x => [(pickled, type(pickled).__name__, getattr(pickled, "__dict__", None)) for protocol in range(pickle.HIGHEST_PROTOCOL + 1) for pickled in [pickle.loads(pickle.dumps(x._replace(error=None), protocol))]],
+    "pickle error": x => [pickle.loads(pickle.dumps(x._replace(error=ValueError), protocol)) for protocol in range(pickle.HIGHEST_PROTOCOL + 1)],
+    "copy": x => [(copied == x, copied, type(copied).__name__, getattr(copied, "__dict__", None)) for copied in [copy.copy(x), copy.deepcopy(x._replace(error=None))]],
+    "fmap": x => x |> fmap$(y => (y, 1)),
+    "fmap wrong": x => x |> fmap$(y => y + ()),
+    "match": matched,
+    "match class": matched_class,
+    "isinstance": x => (isinstance(x, tuple), isinstance(x, Expected), callable(x)),
+    "makedata": x => makedata(type(x), 1, 2),
+    "and_then": x => x.and_then(y => Expected((y, 1))),
+    "and_then error": x => x.and_then(y => Expected(error=err)),
+    "and_then wrong": x => raised(x.and_then, ident),
+    "join": x => x.join(),
+    "map_error": x => x.map_error(repr),
+    "handle": x => x.handle(ValueError, repr),
+    "handle other": x => x.handle((KeyError, TypeError), repr),
+    "expect_error": x => x.expect_error(ValueError, KeyError),
+    "expect_error other": x => x.expect_error(KeyError),
+    "unwrap": x => x.unwrap(),
+    "or_else": x => x.or_else(y => Expected(y.args)),
+    "or_else wrong": x => x.or_else(repr),
+    "result_or_else": x => x.result_or_else(repr),
+    "result_or": x => x.result_or(5),
+}
+
+made = {
+    "no arguments": => Expected(),
+    "no error": => Expected(error=None),
+    "both": => Expected(1, err),
+    "both with None": => Expected(None, err),
+    "no error by position": => Expected(1, None),
+    "by name": => Expected(result=1),
+    "wrong name": => raised(=> Expected(value=1)),
+    "too many": => raised(Expected, 1, 2, 3),
+    "subclass": => (Sub(1), Sub(error=err), DataSub(1, err), SlotsSub(error=err)),
+    "params": => params(Expected),
+    "class": => (Expected.__name__, Expected.__qualname__, Expected._fields, Expected.__match_args__, Expected._field_defaults, list(Expected.__annotations__), Expected.__slots__),
+    "subscript": => (Expected[int, ValueError](1), raised(=> type("Sub", (Expected,), {"__slots__": ()})(1))),
+    "base": => (issubclass(Expected, tuple), type("Sub", (Expected, dict.__base__), {})(1)),
+    "derive_data_methods": => derive_data_methods(type("Sub", (Expected,), {"__slots__": ()}))(1),
+}
+
+def shown(func, *args):
+    try:
+        return repr(func(*args))
+    except Exception as exc:
+        return type(exc).__name__ + ": " + str(exc)
+
+def results() = {
+    **{name: shown(func) for name, func in made.items()},
+    **{name + " " + str(i): shown(op, make()) for name, op in ops.items() for i, make in enumerate(values)},
+}
+'''
+
+# what data types have that Expected doesn't, since it isn't a typing.Generic (so that it doesn't need typing), although
+#  Expected[int, ValueError] still works, and what Expected has that data types don't, for working with the other copies of itself
+expected_only_data_attrs = ("__orig_bases__", "__parameters__", "__type_params__", "__class_getitem__")
+expected_only_own_attrs = ("_coconut_shared_as", "__subclasshook__", "__abstractmethods__", "_abc_impl", "__class_getitem__")
+
+# what's different for every class, or for every version of Python (the "class" check above compares their __annotations__)
+expected_any_attrs = ("__doc__", "__module__", "__firstlineno__", "__annotations__", "__annotate__", "__annotate_func__", "__annotations_cache__", "__classdictcell__")
+
+# the methods that the compiler gives all data types that Expected has its own versions of on purpose, since the Expecteds of all of
+#  the copies of the header are equal and have the same hash; if this is what fails, change Expected's in the same way, then this
+expected_own_methods = """
+class expected_own_methods:
+    def __eq__(self, other):
+        return _coconut_fields_eq(self, other) if self.__class__ is other.__class__ or not _coconut.isinstance(other, _coconut.tuple) else False
+    def __hash__(self):
+        return _coconut.hash((self.__class__, _coconut_fields_hash(self)))
+"""
+
+
+def code_contents(code):
+    """Get what the given code object does, without where it's from."""
+    return (code.co_code, code.co_names, code.co_varnames, code.co_freevars, [
+        code_contents(const) if isinstance(const, types.CodeType) else repr(const) for const in code.co_consts
+    ])
+
+
+def class_attrs(cls):
+    """Get all of the attributes of the given data type, other than the ones of tuple, object, and typing.Generic."""
+    attrs = {}
+    for base in reversed(cls.__mro__):
+        if base not in (tuple, object) and base.__module__ != "typing":
+            attrs.update(vars(base))
+    return attrs
+
+
+def unwrap_method(value):
+    """Get the function of a method in the __dict__ of a class."""
+    return value.__func__ if isinstance(value, (classmethod, staticmethod)) else value
+
+
+def expected_problems(definition, target):
+    """Get how the built-in Expected is different than the given definition of it, compiled for the given target, is."""
+    from coconut.api import collect_warnings, get_state, parse, setup
+    state = get_state(None)
+    setup(target=target, state=state)
+    modules = []
+    for name, code in (("coconut_builtin_expected", ""), ("coconut_data_expected", definition)):
+        # (pickling needs each one to be in a module of its own)
+        module = sys.modules[name] = types.ModuleType(str(name))
+        with collect_warnings():  # (for redefining Expected)
+            code = parse(code + expected_checks, "exec", state=state) + expected_own_methods
+        exec(compile(code, name, "exec", 0, True), module.__dict__)
+        modules.append(module)
+    builtin, data = modules
+
+    data_results = data.results()
+    for check, result in builtin.results().items():
+        if result != data_results[check]:
+            yield "check '{}': Expected gives {}, but the data type gives {}".format(check, result, data_results[check])
+
+    defined = re.findall(r"(?m)^    def (\w+)", definition)
+    builtin_attrs, data_attrs = class_attrs(builtin.Expected), class_attrs(data.Expected)
+    for name in sorted(set(builtin_attrs) - set(data_attrs) - set(expected_only_own_attrs + expected_any_attrs)):
+        yield "data types don't have Expected's " + name
+    for name in sorted(set(data_attrs) - set(expected_only_data_attrs + expected_any_attrs)):
+        if name not in builtin_attrs:
+            yield "Expected doesn't have the " + name + " that data types have"
+            continue
+        value, data_value = builtin_attrs[name], data_attrs[name]
+        if type(value) is not type(data_value):
+            yield "Expected's {} is {!r}, but the data type's is {!r}".format(name, value, data_value)
+            continue
+        value, data_value = unwrap_method(value), unwrap_method(data_value)
+        if not isinstance(value, types.FunctionType):
+            if not callable(value) and not hasattr(value, "__get__") and value != data_value:
+                yield "Expected's {} is {!r}, but the data type's is {!r}".format(name, value, data_value)
+        elif name in defined:
+            params, data_params = builtin.params(value), data.params(data_value)
+            if params != data_params:
+                yield "Expected's {} takes {}, but the data type's takes {}".format(name, params, data_params)
+            if inspect.cleandoc(value.__doc__ or "") != inspect.cleandoc(data_value.__doc__ or ""):
+                yield "the docstrings of Expected's {} and the data type's are different".format(name)
+        elif name in vars(data.expected_own_methods):
+            if code_contents(data_value.__code__) != code_contents(vars(data.expected_own_methods)[name].__code__):
+                yield "data types have a different {} than Expected's was written for (see expected_own_methods)".format(name)
+        elif code_contents(value.__code__) != code_contents(data_value.__code__):
+            yield "Expected's {} does something different than the data type's does".format(name)
+
 # -----------------------------------------------------------------------------------------------------------------------
 # TESTS:
 # -----------------------------------------------------------------------------------------------------------------------
@@ -344,6 +569,23 @@ class TestHeader(unittest.TestCase):
                         "the {which!r} header for target {target!r} looks up these (name, function) pairs at call time, "
                         "which break if user code rebinds the name (use _coconut.<name> or a _coconut_ alias instead): {unexpected}"
                     ).format(which=which, target=target, unexpected=unexpected)
+
+    # (the definition uses what's only in Python 3.7+, such as the order of a dictionary, to be compared with)
+    if sys.version_info >= (3, 7) and os.path.exists(os.path.join(base_dir, os.path.pardir, "DOCS.md")):
+        def test_expected(self):
+            """Expected is a data type that's written by hand in the header, so it has to be changed along with what the compiler
+            does for data types (and along with its definition in DOCS.md)."""
+            with univ_open(os.path.join(base_dir, os.path.pardir, "DOCS.md"), "r") as docs_file:
+                definition, = re.findall(r"(?m)^```coconut\n((?:(?!```).*\n)*data Expected\[(?:(?!```).*\n)*)```", docs_file.read())
+            for target in ("sys", "universal"):
+                problems = list(expected_problems(definition, target))
+                assert not problems, "--target " + target + ":\n" + "\n".join(problems)
+
+            # the same definition is in its docstring and its type stub
+            from coconut.__coconut__ import Expected as builtin_expected
+            assert definition in textwrap.dedent(builtin_expected.__doc__.split("Effectively equivalent to:\n")[1])
+            with univ_open(os.path.join(base_stub_dir, "__coconut__", "__init__.pyi"), "r") as stub_file:
+                assert textwrap.indent(definition, " " * 8) in stub_file.read()
 
     def test_deterministic(self):
         # Coconut's output has to be the same every time for the same version and options, since packages compiled

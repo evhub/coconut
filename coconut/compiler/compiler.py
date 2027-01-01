@@ -10762,17 +10762,24 @@ if TYPE_CHECKING:
             found = set(module + "." + name for module in self.known_star_imports if name in star_importable_modules[module])
         return bool(found) and found <= targets
 
+    def is_typing_form(self, original, code, form):
+        """Whether the given (compiled) expression is certainly the given name from typing, such as typing.cast or an imported cast."""
+        module, _, name = code.rpartition(".")
+        return (
+            self.is_only_imported_as(original, module, set(["typing", "typing_extensions"])) if module and name == form
+            else not module and self.is_only_imported_as(original, code, set(["typing." + form, "typing_extensions." + form]))
+        )
+
     def compile_type_arg(self, original, func, args):
         """Make 'A | B' work as the type in a call of isinstance, issubclass, or typing.cast on targets below Python 3.10, which
         don't have '|' between types, where func is the compiled function and args are its compiled positional arguments, any
         of which could also be the '?' of a partial. Returns the new arguments.
 
-        Everywhere else, other than in type annotations, type aliases, type expressions, and type parameters, '|' could just as
-        well be between, e.g., ints or sets, so it's left alone."""
+        Everywhere else, other than in type annotations, type aliases (including the value of a variable annotated as a
+        TypeAlias), type expressions, and type parameters, '|' could just as well be between, e.g., ints or sets, so it's left alone."""
         if self.target_info >= (3, 10) or not any("|" in arg for arg in args):
             return args
         func = strip_enclosing_parens(func)
-        module, _, name = func.rpartition(".")
         if (
             func in ("isinstance", "issubclass")
             and (
@@ -10781,10 +10788,7 @@ if TYPE_CHECKING:
             )
         ):
             type_ind, compile_type = 1, make_unionable
-        elif (
-            name == "cast" and self.is_only_imported_as(original, module, set(["typing", "typing_extensions"]))
-            or not module and self.is_only_imported_as(original, func, set(["typing.cast", "typing_extensions.cast"]))
-        ):
+        elif self.is_typing_form(original, func, "cast"):
             type_ind, compile_type = 0, compile_type_unions
         else:
             return args
@@ -14955,12 +14959,24 @@ def __hash__(self) -> _coconut.int: ...
                     out += " "
             return out
 
+    def may_use_annotated(self, typedef):
+        """Whether the given compiled type could have a typing.Annotated in it, including one that's imported as something else."""
+        return "[" in typedef and any(
+            name == "Annotated" or any(target.endswith(".Annotated") for names in (self.import_targets, self.earlier_names["import_targets"]) for target in names.get(name, ()))
+            for name in name_regex.findall(typedef)
+        )
+
     def make_namedtuple_call(self, name, namedtuple_args, types=None, of_args=None, duplicate=False):
         """Construct a namedtuple call."""
         if types:
+            # (Pyright only understands an Annotated in the fields of a functional NamedTuple when it's inside of something else, and
+            #  a union with just one type in it is that type)
             wrapped_types = [
-                self.wrap_typedef(types.get(i, "_coconut.typing.Any"), for_py_typedef=False, duplicate=duplicate)
-                for i in range(len(namedtuple_args))
+                self.wrap_typedef(
+                    "_coconut.typing.Union[" + typedef + "]" if name is not None and self.may_use_annotated(typedef) else typedef,
+                    for_py_typedef=False, duplicate=duplicate,
+                )
+                for typedef in (types.get(i, "_coconut.typing.Any") for i in range(len(namedtuple_args)))
             ]
         else:
             wrapped_types = None
@@ -16016,8 +16032,12 @@ __slots__ = (){slots_type}
         if not any(self.data_body_overrides(body_code, shared_code, method_name) for method_name in ("__reduce__", "__reduce_ex__", "__getnewargs__", "__getnewargs_ex__")):
             own_methods.append("__reduce__ = _coconut_data_reduce")
         # (tuple doesn't have these, so any that the data type's other base classes define would otherwise be used, where object's
-        #  __reduce_ex__ goes through __reduce__)
-        for method_name, method_val in (("__reduce_ex__", "_coconut.object.__reduce_ex__"), ("__reversed__", "_coconut.data_reversed")) if has_bases else ():
+        #  __reduce_ex__ goes through __reduce__, and iterator slicing goes through __getitem__ if there's no __iter_getitem__)
+        for method_name, method_val in (
+            ("__reduce_ex__", "_coconut.object.__reduce_ex__"),
+            ("__reversed__", "_coconut.data_reversed"),
+            ("__iter_getitem__", "None"),
+        ) if has_bases else ():
             if not self.data_body_overrides(body_code, shared_code, method_name):
                 own_methods.append(method_name + " = " + method_val)
         # (type checkers already see the methods that these replace as having the types that they have)
@@ -20686,7 +20706,7 @@ if TYPE_CHECKING:
             comment=self.wrap_type_comment(typedef),
         )
 
-    def typed_assign_stmt_handle(self, tokens):
+    def typed_assign_stmt_handle(self, original, loc, tokens):
         """Process Python 3.6 variable type annotations."""
         if len(tokens) == 2:
             name, typedef = tokens
@@ -20695,6 +20715,10 @@ if TYPE_CHECKING:
             name, typedef, value = tokens
         else:
             raise CoconutInternalException("invalid variable type annotation tokens", tokens)
+
+        # (the value of a TypeAlias is a type, so '|' is between types in it)
+        if value is not None and "|" in value and self.target_info < (3, 10) and self.is_typing_form(original, typedef, "TypeAlias"):
+            value = compile_type_unions(value)
 
         # (only annotations of simple names are stored in __annotations__)
         stores_annotation = self.simple_name_regex.match(name) is not None
@@ -21888,7 +21912,7 @@ if not TYPE_CHECKING:
         where = self.split_match_expr_tokens(tokens[2:])[-1]
         put_in = self.put_in_for_class_body(original, typedef, () if where is None else where[0].split())
         # (the assignment itself is on the first line, before what stores its annotation on targets below 3.6)
-        assign_line, newline, after_assign = self.typed_assign_stmt_handle([name, typedef, result_var]).partition("\n")
+        assign_line, newline, after_assign = self.typed_assign_stmt_handle(original, loc, [name, typedef, result_var]).partition("\n")
         if put_in is not None:
             assign_line += self.type_ignore_comment()
 

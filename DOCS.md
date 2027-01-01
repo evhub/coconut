@@ -1099,6 +1099,8 @@ Vec(1, 2) + -Vec(3, 4) |> print
 
 **Python:**
 ```coconut_python
+import collections
+
 class Vec(collections.namedtuple("Vec", "x y")):
     def __add__(self, other):
         return Vec(self.x + other.x, self.y + other.y)
@@ -2131,11 +2133,11 @@ In addition to normal `data` statements, Coconut also supports pattern-matching 
 where `<patterns>` are exactly as in [pattern-matching functions](#pattern-matching-functions). Since patterns can't have type annotations, pattern-matching data types can't have [type parameters](#type-parameter-syntax) either.
 
 It is important to keep in mind that pattern-matching data types vary from normal data types in a variety of ways. First, like pattern-matching functions, they raise [`MatchError`](#matcherror) instead of `TypeError` when passed the wrong arguments. Second, pattern-matching data types will not do any special handling of starred arguments. Thus,
-```
+```coconut
 data vec(*xs)
 ```
 when iterated over will iterate over all the elements of `xs`, but
-```
+```coconut
 match data vec(*xs)
 ```
 when iterated over will only give the single element `xs`.
@@ -2149,7 +2151,7 @@ Pattern-matching data types can also be the variants of a [`union`](#union).
 ##### Example
 
 **Coconut:**
-```
+```coconut
 data namedpt(name `isinstance` str, x `isinstance` int, y `isinstance` int):
     def mag(self) = (self.x**2 + self.y**2)**0.5
 ```
@@ -2296,13 +2298,13 @@ Pattern-matching can also be used in `async for` loops, with both `async match f
 ##### Example
 
 **Coconut:**
-```
+```coconut
 for {"user": uid, **_} in get_data():
     print(uid)
 ```
 
 **Python:**
-```
+```coconut_python
 for user_data in get_data():
     uid = user_data["user"]
     print(uid)
@@ -2332,13 +2334,13 @@ Pattern-matching can also be used in `async with` statements, with both `async m
 ##### Example
 
 **Coconut:**
-```
+```coconut
 with open_connection() as {"host": host, "port": int(port), **_}:
     print(f"connected to {host}:{port}")
 ```
 
 **Python:**
-```
+```coconut_python
 with open_connection() as info:
     host, port = info["host"], info["port"]
     if not isinstance(port, int):
@@ -2507,7 +2509,7 @@ async for value in my_generator():
 This is especially true when using [`trio`](https://github.com/python-trio/trio), which [completely disallows iterating over `async` generators with `async for`](https://discuss.python.org/t/preventing-yield-inside-certain-context-managers/1091), instead requiring the above `async with ... async for` pattern using utilities such as [`trio_util.trio_async_generator`](https://trio-util.readthedocs.io/en/latest/#trio_util.trio_async_generator).
 
 Since this pattern can often be quite syntactically cumbersome, Coconut provides the shortcut syntax
-```
+```coconut
 async with for value in aclosing(my_generator()):
     ...
 ```
@@ -2850,8 +2852,8 @@ A very common thing to do in functional programming is to make use of function v
 (or)        => # boolean or
 (is)        => (operator.is_)
 (is not)    => (operator.is_not)
-(in)        => (operator.contains)
-(not in)    => # negative containment
+(in)        => (x, xs) => x in xs
+(not in)    => (x, xs) => x not in xs
 (assert)    => def (cond, msg=None) => assert cond, msg  # (but a better msg if msg is None)
 (raise)     => def (exc=None, from_exc=None) => raise exc from from_exc  # or just raise if exc is None
 # operator functions for multidimensional array concatenation use brackets:
@@ -2951,6 +2953,8 @@ assert debug_config.debug and not config.debug  # config is unchanged
 
 **Python:**
 ```coconut_python
+import copy
+
 moved = player._replace(pos=player.pos._replace(x=player.pos.x + 1), hp=player.hp - 10)
 heal = lambda p: p._replace(hp=p.hp + 10)
 damaged = [p._replace(hp=p.hp - 1) for p in [player, moved]]
@@ -3171,7 +3175,7 @@ Additionally, many of Coconut's [operator functions](#operator-functions) will c
 
 _Note: The transformation to `Union` is not done on `--target 3.10` and above, as Python 3.10 has native [PEP 604](https://peps.python.org/pep-0604/) support._
 
-Outside of type annotations, `type` statements, [type expressions](#type-expressions), and type parameters, `|` is Python's own operator, since Coconut can't tell whether it's between types or between, e.g., ints or sets. The exception is the type in a call of `isinstance`, `issubclass`, or `typing.cast`, where `A | B` works on every target, as in `isinstance(x, A | B)`, ``x `isinstance` (A | B)``, `xs |> filter$(isinstance$(?, A | B))`, or `cast(A | B, x)`. Anywhere else, `A | B` needs Python 3.10+ at runtime. On targets below 3.10, use a [type alias or type expression](#type-expressions) instead, as in `class ABox(Box[type A | B])`, which [`isinstance` and `issubclass`](#isinstance-and-issubclass) accept too.
+Outside of type annotations, `type` statements, [type expressions](#type-expressions), and type parameters, `|` is Python's own operator, since Coconut can't tell whether it's between types or between, e.g., ints or sets. The exceptions are the type in a call of `isinstance`, `issubclass`, or `typing.cast`, and the value of a variable annotated as a `typing.TypeAlias`, where `A | B` works on every target, as in `isinstance(x, A | B)`, ``x `isinstance` (A | B)``, `xs |> filter$(isinstance$(?, A | B))`, `cast(A | B, x)`, or `AB: TypeAlias = A | B`. Anywhere else, `A | B` needs Python 3.10+ at runtime. On targets below 3.10, use a [type alias or type expression](#type-expressions) instead, as in `class ABox(Box[type A | B])`, which [`isinstance` and `issubclass`](#isinstance-and-issubclass) accept too.
 
 In a type annotation, `|` is still Python's own operator where it might not be between types, namely inside a call, a subscript, or the metadata of an `Annotated`, as in `Annotated[int, re.I | re.M]` (or `Annotated[str, Field(flags=re.I | re.M)]`). `|` between types works there too, on every target.
 
@@ -3361,11 +3365,11 @@ def get_port(config: dict[str, Any]) -> Optional[int]:
 ### Keyword Argument Name Elision
 
 When passing in long variable names as keyword arguments of the same name, Coconut supports the syntax
-```
+```coconut
 f(long_variable_name=)
 ```
 as a shorthand for
-```
+```coconut
 f(long_variable_name=long_variable_name)
 ```
 
@@ -4798,7 +4802,19 @@ Coconut's `Expected` built-in is a Coconut [`data` type](#data) that represents 
 
 `Expected` is effectively equivalent to the following:
 ```coconut
+NOT_GIVEN = sentinel("NOT_GIVEN")
+
 data Expected[T, E <: BaseException = BaseException](result: T? = None, error: E? = None):
+    def __new__(cls, result: T? | NOT_GIVEN = NOT_GIVEN, error: E? = None):
+        if result is NOT_GIVEN and error is None:
+            raise TypeError("Expected must have either a result or an error")
+        if result is not NOT_GIVEN and error is not None:
+            raise TypeError("Expected cannot have both a result and an error")
+        return makedata(cls, None if result is NOT_GIVEN else result, error)
+    def __repr__(self) -> str:
+        if self.result is None and self.error is not None:
+            return f"{self.__class__.__name__}(error={self.error!r})"
+        return super().__repr__()
     def __bool__(self) -> bool:
         return self.error is None
     def __fmap__[U](self, func: T -> U) -> Expected[U, E]:
@@ -4838,7 +4854,12 @@ data Expected[T, E <: BaseException = BaseException](result: T? = None, error: E
         return self.result
     def or_else[U, F <: BaseException](self, func: E -> Expected[U, F]) -> Expected[T | U, F]:
         """Return self if no error, otherwise return the result of evaluating func on the error."""
-        return self if self else func(self.error)
+        if self:
+            return self
+        got = func(self.error)
+        if not got `isinstance` Expected:
+            raise TypeError("Expected.or_else() requires a function that returns an Expected")
+        return got
     def result_or_else[U](self, func: E -> U) -> T | U:
         """Return the result if it exists, otherwise return the result of evaluating func on the error."""
         return self.result if self else func(self.error)
@@ -4854,13 +4875,13 @@ data Expected[T, E <: BaseException = BaseException](result: T? = None, error: E
 `Expected` is primarily used as the return type for [`safe_call`](#safe_call).
 
 Generally, the best way to use `Expected` is with [`fmap`](#fmap), which will apply a function to the result if it exists, or otherwise retain the error. If you want to sequence multiple `Expected`-returning operations, `.and_then` should be used instead of `fmap`. To handle specific errors, the following patterns are equivalent:
-```
+```coconut
 safe_call(might_raise_IOError).handle(IOError, const 10).unwrap()
 safe_call(might_raise_IOError).expect_error(IOError).result_or(10)
 ```
 
 To match against an `Expected`, just:
-```
+```coconut
 match some_expected:
     case Expected(res):
         print("result:", res)
@@ -5151,12 +5172,12 @@ flip(f, 2)(x, y) == f(y, x)
 ```
 such that `flip$(?, 2)` implements the `C` combinator (`flip` in Haskell).
 
-In the general case, `flip` is equivalent to a pickleable version of
+In the general case, `flip` (which raises a `ValueError` if `nargs` is negative) is equivalent to a pickleable version of
 ```coconut
 def flip(f, nargs=None) =
     (*args, **kwargs) => (
         f(*args[::-1], **kwargs) if nargs is None
-        else f(*(args[nargs-1::-1] + args[nargs:]), **kwargs)
+        else f(*(args[:nargs][::-1] + args[nargs:]), **kwargs)
     )
 ```
 
@@ -5992,6 +6013,8 @@ This function is roughly equivalent to the following code, except that the actua
 def cartesian_product(*args, repeat=1):
     # cartesian_product('ABCD', 'xy') --> Ax Ay Bx By Cx Cy Dx Dy
     # cartesian_product(range(2), repeat=3) --> 000 001 010 011 100 101 110 111
+    if repeat < 0:
+        raise ValueError("repeat cannot be negative")
     pools = [tuple(pool) for pool in args] * repeat
     result = [[]]
     for pool in pools:
@@ -6149,7 +6172,10 @@ def tee(iterable, n=2):
     def gen(mydeque):
         while True:
             if not mydeque:             # when the local deque is empty
-                newval = next(it)       # fetch a new value and
+                try:
+                    newval = next(it)   # fetch a new value and
+                except StopIteration:
+                    return
                 for d in deques:        # load it to all the deques
                     d.append(newval)
             yield mydeque.popleft()
@@ -6200,6 +6226,7 @@ range(10) |> map$(. ** 2) |> map$(print) |> consume
 
 **Python:**
 ```coconut_python
+import collections
 collections.deque(map(print, map(lambda x: x**2, range(10))), maxlen=0)
 ```
 
@@ -6648,7 +6675,7 @@ Coconut includes a [language server](https://microsoft.github.io/language-server
 - [formatting](#formatting).
 
 To use it, install `coconut[lsp]` (the server itself runs on Python 3.8+; the extra installs [`jedi`](https://github.com/davidhalter/jedi) and `pyflakes` on Python 3.9+), then configure your editor to run `coconut --lsp` (or `python -m coconut.lsp`) as the language server for `.coco` files; the server communicates over stdio. The [VS Code extension](https://marketplace.visualstudio.com/items?itemName=evhub.coconut) and [Sublime Text package](https://packagecontrol.io/packages/Coconut) use it automatically. In Neovim:
-```coconut_python
+```lua
 vim.lsp.config("coconut", {cmd = {"coconut", "--lsp"}, filetypes = {"coconut"}})
 vim.lsp.enable("coconut")
 ```

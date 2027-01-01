@@ -2077,6 +2077,7 @@ class Command(object):
             # (so MyPy's count of the errors has to wait until we know which of them are shown)
             error_count_match = None
             paths_with_errs = set()
+            paths_with_hidden_errs = set()
             for line, is_err in mypy_lines:
                 line = line.rstrip()
                 if code is None:  # file
@@ -2093,6 +2094,7 @@ class Command(object):
                         logger.log("[MyPy:{std}] (hidden)".format(std="err" if is_err else "out"), line)
                         if ": error: " in line:
                             num_hidden += 1
+                            paths_with_hidden_errs.add(location.group("path"))
                         continue
                     shown_msg = mypy_compiled_location_regex.sub("", line)
                     is_error = ": error: " in line
@@ -2152,7 +2154,7 @@ class Command(object):
             if error_count_match is not None:
                 num_hidden += len(unused_ignore_reports) - len(shown_unused_ignore_reports)
                 num_errors = int(error_count_match.group("errors")) - num_hidden
-                num_files = int(error_count_match.group("files")) - len(set(path for path, _, _ in unused_ignore_reports) - paths_with_errs)
+                num_files = int(error_count_match.group("files")) - len(paths_with_hidden_errs.union(path for path, _, _ in unused_ignore_reports) - paths_with_errs)
                 if num_errors:
                     logger.printerr("Found {errors} in {files}{rest}".format(
                         errors="1 error" if num_errors == 1 else str(num_errors) + " errors",

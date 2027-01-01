@@ -640,6 +640,10 @@ class PickyMeta(type):
 Picky: typing.Any = PickyMeta(py_str("Picky"), (object,), {})
 
 
+if TYPE_CHECKING or sys.version_info >= (3, 5):
+    IntOrStrs: typing.TypeAlias = typing.List[int | str] | None
+
+
 def type_union_test() -> bool:
     """'|' between types as the type in a call of isinstance, issubclass, or cast, which needs compiling below 3.10."""
     square: typing.Any = Square()
@@ -696,6 +700,8 @@ def type_union_test() -> bool:
         assert typing.cast(typing.List[int | None] | (int | str), one) == 1
         assert (square |> typing.cast$(Circle | Square)) is square
         assert typing.cast(typing.Dict[str, typing.Callable[[int | str], None]], one) == 1
+        int_or_strs: IntOrStrs = [1, "a"]
+        assert int_or_strs == [1, "a"]
     return True
 
 
