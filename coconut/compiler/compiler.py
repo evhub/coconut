@@ -6868,11 +6868,13 @@ class Compiler(Grammar, CompilerSettings):
         # (everything before the first wrap_char is kept as it is)
         start = inputstring.index(wrap_char)
         out.append(inputstring[:start])
-        for c in append_it(inputstring[start:], None):
+        # (each c is all of the next digits, a wrap_char, an unwrapper, or everything up to the next of those, or None at the end)
+        next_c_regex = compile_regex("[0-9]+|{wrap}|{unwrap}|[^0-9{wrap}{unwrap}]+".format(wrap=re.escape(wrap_char), unwrap=re.escape(unwrapper)))
+        for c in append_it(next_c_regex.findall(inputstring, start), None):
             try:
 
                 if index is not None:
-                    if c is not None and c in nums:
+                    if c is not None and c[0] in nums:
                         index += c
                     elif c == wrap_char and not index:
                         is_line = True
@@ -10095,7 +10097,6 @@ if TYPE_CHECKING:
             msg += " (give it its arguments, as in " + fix + ")"
         self.strict_err_or_warn_on_ln(msg, ln, "super()", "super(" + cls_name + ", " + method_param + ")" if method_param else None, find_text=find_in_source)
 
-    declaration_stmt_regex = lazy_compile_regex(r"\b(?:global|nonlocal)[ \t]")
     except_regex = lazy_compile_regex(r"\bexcept\b")
 
     def handler_declarations_proc(self, inputstring, **kwargs):
@@ -10127,7 +10128,7 @@ if TYPE_CHECKING:
 
         def needs_changes(block):
             """Whether there might be anything to change in the given top-level block."""
-            return self.use_mypy_types or self.none_aware_test_regex.search(block) is not None or self.loop_regex.search("\n" + block) is not None
+            return self.use_mypy_types or self.none_aware_test_regex.search(block) is not None or ("for" in block or "while" in block) and self.loop_regex.search("\n" + block) is not None
 
         # any code that there's nothing to change in, or (the line, where its code starts and ends, the comments at the end of that,
         #  the outermost Loop that it's in in the same function, if it's in one, whether it can't be split up)
@@ -18473,7 +18474,8 @@ if TYPE_CHECKING:
                         parts += part
         return names
 
-    declaration_stmt_regex = lazy_compile_regex(r"\b(?:global|nonlocal)\b([^\n;]*)", re.U)
+    # (looking for the keywords before looking at what's before them is much faster)
+    declaration_stmt_regex = lazy_compile_regex(r"(?:global(?<!\wglobal)|nonlocal(?<!\wnonlocal))\b([^\n;]*)", re.U)
     for_targets_regex = lazy_compile_regex(r"\bfor\b(.*?)\bin\b", re.U | re.S)
 
     def separate_case_vars(self, loc, case_vars, pattern_vars, case_codes):
@@ -26563,7 +26565,7 @@ else:
                 continue
             self.check_iterator_uses(original, lines, assign_ln, uses, name, builtin, call_loc, call_endpoint)
 
-        for next_match in self.next_reversed_range_regex.finditer(original):
+        for next_match in self.next_reversed_range_regex.finditer(original) if "reversed" in original else ():
             call_loc = next_match.start(1)
             call_end = closing_bracket(original, next_match.end(1), line_bounds(original, call_loc)[1])
             if call_end is not None and not any(self.is_shadowed_builtin(name) for name in ("next", "reversed", "range")):
