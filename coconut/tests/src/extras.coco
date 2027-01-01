@@ -11226,6 +11226,12 @@ def f[T](x):
                 unsure_vars: dict = {}
                 exec(unsure_compiled, unsure_vars)
                 assert_raises(=> eval(f"f({unsure_arg})", unsure_vars), UnboundLocalError)
+        if or_target == "3.8" and sys.version_info >= (3, 8):
+            # (nor when an alternative that binds it matched as part of one that then didn't, other than in code that also has to
+            #  work on Python 2, where the name can't always be deleted again)
+            unsure_vars = {}
+            exec(unsure_name_warnings("match def f([[x, 1] or [_, 2], [3, _] or [4, _]] or [_, [5, _]]) = x")[0], unsure_vars)
+            assert_raises(=> eval("f([[7, 1], [5, 5]])", unsure_vars), UnboundLocalError)
         for unsure_code in (
             "match A():\n    case A() or B() as x:\n        print(x)",
             "def f(x) = x\nclass C:\n    match A():\n        case A() or B() as x:\n            print(x)",

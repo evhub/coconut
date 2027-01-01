@@ -4848,8 +4848,13 @@ elif not TYPE_CHECKING and {failed}:
 
         # remember what the names that might get assigned before this fails were
         old_vars = []
-        if not self.names_are_new and (not self.is_child or self.can_be_retried):
-            old_vars = [(name, self.outer_vars.get(name) or self.get_temp_var()) for name in self.names_to_restore()]
+        if self.can_be_retried or not self.is_child and not self.names_are_new:
+            to_restore = self.names_to_restore()
+            if self.names_are_new and to_restore:
+                # (what's tried next assigns all the others, or else the whole match fails)
+                unsure_names = self.get_top_matcher().get_unsure_names()
+                to_restore = [name for name in to_restore if name in unsure_names]
+            old_vars = [(name, self.outer_vars.get(name) or self.get_temp_var()) for name in to_restore]
         for name, old_var in OrderedDict(old_vars + list(self.outer_vars.items())).items():
             out.append(
                 handle_indentation(
