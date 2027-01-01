@@ -201,6 +201,10 @@ def where_test() -> bool:
     if 1 `max` where:
         after_infix = 2 `max` where
     assert after_infix == 5
+    # (Python 2 gives the variable of a list comprehension to the function that it's in, which has one of the same name here)
+    def shadowed(v) = [(def (x) => x + v)(1) for v in [5]] where:
+        v = 7
+    assert shadowed(99) == [6]
     return True
 
 
