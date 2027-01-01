@@ -492,6 +492,22 @@ class PyMatrix:
             zip(*(arrs |> map$(.rows))) |> starmap$((*rows) => sum(rows, [])) |> list
         )
 
+# (something like a pandas.DataFrame's .loc, where an update can set a whole row to a single value)
+class MatrixIndexer:
+    """Sets all of the items in a row of a matrix."""
+    def __init__(self, rows: List[List[int]]) -> None:
+        self.rows = rows
+    @property
+    def ndim(self) -> int = 2
+    def __copy__(self) -> "MatrixIndexer" = MatrixIndexer([row[:] for row in self.rows])
+    def __getitem__(self, index: int) -> List[int] = self.rows[index]
+    def __setitem__(self, index: int, value: int) -> None:
+        self.rows[index] = [value] * len(self.rows[index])
+class IndexedMatrix:
+    """A matrix whose rows are set through .loc."""
+    def __init__(self, loc: MatrixIndexer) -> None:
+        self.loc = loc
+
 # a final case of a match that just binds a name gets the type of what the match matched, whatever the cases before it matched
 #  (which MyPy also sees; see test_pyright_match_cases in main_test.py for the types of the names that other cases bind, which
 #  MyPy sees as Any)
@@ -2486,6 +2502,8 @@ def syntax_typing_test() -> bool:
         def is_divisible(n: int, divisor: int) -> Any = n % divisor == 0
         assert_type(filter(is_divisible$(?, 2), [1, 2]) |> list, List[int])
         assert_type([1, 2] |> filter$(is_divisible$(?, 2)) |> list, List[int])
+        # (and of the overload that the argument it has is for)
+        assert_type(["a", "b"] |> map$({"a": 1}.get$(?, 0)) |> list, List[int])
     assert (.*2)(3) == 6 and (.-1)(3) == 2 and (./2)(3) == 1.5 and (.<2)(1)
     assert (.*2.5)(2) == 5.0 and (.+"b")("a") == "ab"
     assert (-)(3, 1) == 2 == flip((-))(1, 3) and (-)(3) == -3 and map((-), [1, 2]) |> list == [-1, -2]
@@ -2564,6 +2582,7 @@ def syntax_typing_test() -> bool:
     grids = {"a": grid}
     if TYPE_CHECKING:
         assert_type(grid |> (.[0] = 5) |> (.[1] = [6, 7]), PyMatrix)
+        assert_type(IndexedMatrix(MatrixIndexer([[1], [2]])) |> (.loc[1] = 5), IndexedMatrix)
         bad_rows = grid |> (.rows = 5)  # type: ignore[arg-type]
         bad_grid = grids |> (.["a"] = 5)  # type: ignore[arg-type]
         # a number times an array could be any array
@@ -2571,6 +2590,7 @@ def syntax_typing_test() -> bool:
         assert_type(scale dmg, float)
         bad_call: str = scale dmg  # type: ignore[assignment]
     assert (grid |> (.[0] = 5) |> (.[1] = [6, 7])).rows == [[5, 5], [6, 7]]
+    assert (IndexedMatrix(MatrixIndexer([[1, 2], [3, 4]])) |> (.loc[1] = 5)).loc.rows == [[1, 2], [5, 5]]
     assert (grids |> (.["a"][1] = 0))["a"].rows == [[1, 2], [0, 0]] and grid.rows == [[1, 2], [3, 4]]
     assert (scale grid).rows == [[2, 4], [6, 8]]
     assert unit |> (.pos.x += 1) |> (.hp -= dmg) == Unit(Vec2(2, 2), 7, "a", None)

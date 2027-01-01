@@ -1972,6 +1972,14 @@ def _coconut_complex_partial(
     *args: _t.Any,
     **kwargs: _t.Any,
 ) -> __coconut.operator._coconut_complex_partial_of[zip[_t.Tuple[_t.Any, ...]]]: ...
+# (so that which overload of a function gets used, such as of a dictionary's get, depends on the argument that it gets)
+@_t.overload
+def _coconut_complex_partial(
+    _coconut_func: _t.Callable[[_t.Any, _T], _U],
+    _coconut_argdict: _t.Dict[_t.Literal[1], _T],
+    _coconut_arglen: _t.Literal[2],
+    _coconut_pos_kwargs: _t.Tuple[()],
+) -> __coconut.operator._coconut_complex_partial_of[_U]: ...
 @_t.overload
 def _coconut_complex_partial(
     _coconut_func: _t.Callable[..., _T],
@@ -2245,10 +2253,14 @@ class _coconut_update_target_t(_t.Generic[_V]):
     def __call__(self, _coconut_new_value: _V, /) -> None: ...
 class _coconut_sets_anything(_t.Protocol):  # (something whose items can be set to a value of any type, such as a pandas.DataFrame)
     def __setitem__(self, key: _t.Any, value: _coconut_unknown, /) -> None: ...
+class _coconut_array_indexer(_t.Protocol):  # (such as the .loc of a pandas.DataFrame)
+    @property
+    def ndim(self) -> int: ...
+    def __setitem__(self, key: _t.Any, value: _t.Any, /) -> None: ...
 # (what an array's items are set to gets broadcast, so it can be a number where they're arrays)
 # (without a / after these parameters, since with one, older versions of jedi fail to complete what's imported from here)
 @_t.overload
-def _coconut_update_target(old: _t.Any, container: _t.Union[_coconut_array, _coconut_sets_anything]) -> _coconut_update_target_t[_t.Any]: ...
+def _coconut_update_target(old: _t.Any, container: _t.Union[_coconut_array, _coconut_array_indexer, _coconut_sets_anything]) -> _coconut_update_target_t[_t.Any]: ...
 @_t.overload
 def _coconut_update_target(old: _V, container: object = ...) -> _coconut_update_target_t[_V]:
     """Get a function that only type checkers see, which takes a value of the type of what an update replaces."""

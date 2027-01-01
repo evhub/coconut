@@ -2245,6 +2245,25 @@ def no_match(num: int, plain: Plain, unknown: Any) -> int:
         viewed.upper()
     return ""  # ERR
 
+# a name for what matched any of several alternatives
+union Option:
+    data Flag(name: str)
+    data Setting(name: str, value: str)
+    data Argument(value: str)
+def alternatives(option: Option, num: int | str | None) -> int:
+    match option:
+        case Flag(_) | Setting(_, _) as named:
+            reveal_type(named)  # TYPE Flag | Setting
+            return len(named.name)
+        case Argument(_) and argument:
+            reveal_type(argument)  # TYPE Argument
+    match num:
+        case (int() or None) as i:
+            reveal_type(i)  # TYPE None | int
+        case s:
+            return len(s)
+    return 0
+
 # other scopes see just what the patterns bind too
 def captured(tree: Tree[int]) -> Callable[[], str]:
     match tree:
@@ -4080,6 +4099,18 @@ case def not_by_other_class_err:
     case(Box(val=_), _) = 1
     case(x, _) = x.val  # ERR
 data Named(name: Optional[str], n: int)
+# (names next to what an infix check or view pattern checks, or that one checks, keep their types if what they're in says what those are)
+def is_even(n: int) -> bool = n % 2 == 0
+def is_text(x: str) -> bool = bool(x)
+def is_no_text(x: Optional[str]) -> bool = not x
+case def beside_checks:
+    type(xs: Sequence[int], x: (int; str), w: List[Named]) -> int
+    case([n `is_even`, *_], _, _) = n.missing  # ERR
+    case(_, (n, s `is_text`), _) = n if n else s  # ERR
+    case(_, (_, s) and (n `is_even`, _), _) = s  # ERR
+    case(_, _, [Named(name, n `is_even`), *_]) = n.missing  # ERR
+    case(_, _, [Named(name `is_no_text`, _), *_]) = name.missing
+    case(_, _, _) = 0
 case def by_named_field:
     type(x: Named) -> int
     case(x if x.name is None) = x.n
