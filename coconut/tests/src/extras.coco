@@ -18519,6 +18519,8 @@ def test_formatter() -> bool:
         ("x = + +i\ny = ++i\nz = a-- - b\n", "x = + +i\ny = ++i\nz = a - - -b\n"),
         ("def f(x):\n    y = x\n    +  g(x)\n    return y\n    - 1\n", "def f(x):\n    y = x\n    + g(x)\n    return y\n    - 1\n"),
         ("y = x\n- 1 |> f |> g\n", "y = x\n(\n    -1\n    |> f\n    |> g\n)\n"),
+        # (fixes to syntax that the spacing keeps from being recognized)
+        ("match x:\n    case a .b: pass\n    case (c|d.e): pass\n    case {1:d.e}: pass\n", "match x:\n    case ==a.b: pass\n    case (c | ==d.e): pass\n    case {1: ==d.e}: pass\n"),
         # (strings that splitting a line puts on lines of their own have a + between them, as they do if they already were)
         (
             "x = \"" + "a" * 40 + " \" \"" + "b" * 40 + " \" \"c\"\n",
@@ -18788,6 +18790,8 @@ def test_formatter() -> bool:
         ("y = (first_argument, second_arg) => first_argument\n", "y = (first_argument, second_arg) => first_argument\n"),
         # (lines that were probably meant to continue the ones before them, which there's a warning about, don't get parentheses)
         ("y = x\n- some_function(x, y) + other_function(x)\n", "y = x\n- some_function(x, y) + other_function(\n    x\n)\n"),
+        # (a line of parameters that gets a comma at the end is split at the same time)
+        ("def f(\n    first:\n    int, second: int, third_arg: int = 1\n):\n    pass\n", "def f(\n    first:\n    int,\n    second: int,\n    third_arg: int = 1,\n):\n    pass\n"),
         ("y = f(first, second, third, fourth_arg_x1)  # type: ignore\n", "y = f(first, second, third, fourth_arg_x1)  # type: ignore\n"),
     ):
         assert format_code(code, line_length=40) == formatted, (code, format_code(code, line_length=40), formatted)

@@ -2208,7 +2208,10 @@ class LineWrapper(object):
         if is_balanced and starts_param:
             self.add_candidate(i, lambda tokens, indent: self.comma_item_lines(tokens, indent, trailing_comma=needs_comma))
         elif needs_comma:
-            self.add_candidate(i, lambda tokens, indent: [indent + render_tokens(tokens) + ","])
+            split = is_balanced and self.too_long(self.lines[i])
+            self.add_candidate(i, lambda tokens, indent: (
+                self.comma_item_lines(tokens, indent, trailing_comma=True) if split else [indent + render_tokens(tokens) + ","]
+            ))
         elif is_balanced and self.too_long(self.lines[i]):
             self.add_candidate(i, lambda tokens, indent: self.continuation_lines(tokens, indent, whole_body=False))
 
@@ -3729,7 +3732,9 @@ def suggested_fixes(formatter):
             # (a semicolon at the end of a notebook cell keeps its value from being shown)
             if old.strip() == ";" and first_token == last:
                 continue
-            fix = [(first_token, None if new else "", new.lstrip() if new[:1] != " " or tokens[first_token].ws else new)]
+            # (with a space if it would make an operator right before it into another one, as in a|==b.c for a|b.c)
+            needs_space = new[:1] == "=" and first_token > 0 and tokens[first_token - 1].kind in (OP, COLON)
+            fix = [(first_token, " " if needs_space and not tokens[first_token].ws else None if new else "", new.lstrip() if new[:1] != " " or tokens[first_token].ws else new)]
             fix += [(i, "", "") for i in range(first_token + 1, last_token + 1)]
         changed = set(i for i, _, _ in fix)
         if not covered & changed:
@@ -4256,9 +4261,10 @@ def format_code(code, verify=True, line_length=None, line_ranges=None):
         code = make_clearer(fix_deprecated_syntax(code, line_length), line_length)
     formatted = lay_out(code, line_length, verify, only_some_lines=runs is not None)
     if verify:
-        # (what make_clearer does can depend on how the code is split onto lines)
+        # (what make_clearer does can depend on how the code is split onto lines, and some of the compiler's suggestions depend on its
+        #  spacing, such as ==a.b for a.b in a pattern, which there aren't any of for a .b)
         for _ in range(max_fallback_attempts):
-            clearer = make_clearer(formatted, line_length) if formatted != code else formatted
+            clearer = make_clearer(fix_deprecated_syntax(formatted, line_length), line_length) if formatted != code else formatted
             if clearer == formatted:
                 break
             code, formatted = clearer, lay_out(clearer, line_length, only_some_lines=runs is not None)
