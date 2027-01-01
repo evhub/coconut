@@ -9706,6 +9706,7 @@ assert not imported, imported
                     ("__init__.coco", ""),
                     ("helper.coco", "def unused(x) = missing\ndef same(x) = x\n"),
                     ("test_in_pkg.coco", "from test_plugin_pkg.helper import same\ndef test_in_pkg():\n    x = 1\n    x\n    assert same(x) == 1\n"),
+                    ("docs.coco", '"""Docs.\n\n>>> 2 |> same |> twice\n5\n"""\nfrom .helper import same\ndef twice(x) = same(x) * 2\n'),
                 ):
                     with open(os.path.join(plugin_dir, "test_plugin_pkg", name), "w") as pkg_file:
                         pkg_file.write(code)
@@ -9745,13 +9746,18 @@ assert not imported, imported
                         "\nFAILED plugin_doctests.coco::plugin_doctests.fact",
                         "1 failed, 2 passed",
                     )),
-                    (None, 1, (
+                    # (given just files, runs coconut.doctest)
+                    ("plugin_doctests.coco", 1, (
                         "plugin_doctests.coco\", line 10, in plugin_doctests.fact\nFailed example:\n    3 |> fact\nExpected:\n    7\nGot:\n    6\n",
+                    )),
+                    # (as part of their package, for the sake of relative imports)
+                    (os.path.join("test_plugin_pkg", "docs.coco"), 1, (
+                        "docs.coco\", line 3, in test_plugin_pkg.docs\nFailed example:\n    2 |> same |> twice\nExpected:\n    5\nGot:\n    4\n",
                     )),
                 ):
                     stdout, stderr, retcode = call_output(
                         [sys.executable, "-m"] + (
-                            ["coconut.doctest", "plugin_doctests.coco"] if extra_args is None
+                            ["coconut.doctest", extra_args] if not isinstance(extra_args, list)
                             else ["pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider"] + extra_args
                         ),
                         color=False,

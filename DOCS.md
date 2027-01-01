@@ -7897,7 +7897,7 @@ from coconut.builtins import process_map
 
 `coconut.doctest` provides the same functions as `doctest` for running doctests: `testmod`, `testfile`, `DocTestSuite`, and `DocFileSuite` (for running doctests with `unittest`, e.g. through a [`load_tests` function](https://docs.python.org/3/library/unittest.html#load-tests-protocol)), along with the `DocTestParser` and `DocTestFinder` they use. They can be used on modules compiled from Coconut whether they were compiled in package mode or not (in which case they skip the doctests of the Coconut built-ins that each such module defines), and the examples always have access to all of Coconut's built-ins.
 
-From the command line, `python -m coconut.doctest [-v] <files>` runs the doctests in the given files, like `python -m doctest`: it imports `.coco` and `.py` files as modules (compiling `.coco` files with [automatic compilation](#automatic-compilation)) and runs their doctests, and runs any other file as a doctest file. To run them with `pytest`, use the [`pytest` plugin](#pytest-support).
+From the command line, `python -m coconut.doctest [-v] <files>` runs the doctests in the given files, like `python -m doctest`: it imports `.coco` and `.py` files as modules (compiling `.coco` files with [automatic compilation](#automatic-compilation)), as part of the package that they're in, if any, so they can use relative imports, and runs their doctests, and runs any other file as a doctest file. To run them with `pytest`, use the [`pytest` plugin](#pytest-support).
 
 ##### Example
 
