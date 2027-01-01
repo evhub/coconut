@@ -9869,6 +9869,10 @@ def f[T](x):
         ('b = 1\nxs = [\n    "a"\n    b,\n]\n', ('"a"', '"a",')),
         #  (where, in a statement lambda, it's a ';' that's missing)
         ("L = [2]\nM = L |> map$(def (x) =>\n    y = 1/x\n    y * 2)\n", ("x", "x;")),
+        #  (and where the next line only looks like a statement because it starts with a bracket)
+        ("f = (def (x) =>\n    y = f(x)  # comment\n    [y, 1])\n", ("y = f(x)", "y = f(x);")),
+        ("f = (def (x) =>\n    x;\n    y = f(\n        x\n    )\n\n    # comment\n    (y, 1))\n", None),
+        ("def g(x) = [x] |> map$(def (x) => z = x;\n    a = x; y = 'a'\n    [a, y, z])\n", ("a = x; y = 'a'", "a = x; y = 'a';")),
     ):
         with collect_warnings() as collected:
             parse(deprecated_code)
@@ -9888,6 +9892,20 @@ def f[T](x):
         with collect_warnings() as collected:
             parse(impl_call_code)
         assert not collected, (impl_call_code, collected)
+    #  (nor for brackets in a statement lambda that aren't on a line of their own with the indentation of a statement)
+    assert "starts with '[', which subscripts" in error_of("# coconut: --strict\nf = (def (x) =>\n    y = f(x)\n    [y, 1])\n").bare_message
+    for lambda_lines_code in (
+        "f = (def (x) =>\n    y = f(x);\n    [y, 1])\n",
+        "f = (def (x) =>\n    y = f(x)\n        [0])\n",
+        "f = (def (x) => f\n     (x))\n",
+        "f = (def (x) =>\n    x in\n    [1, 2])\n",
+        "f = (def (x) =>\n    (x)\n    .index(1))\n",
+        "f = (def (x) =>\n    y = f(x)  # NOQA\n    [1])\n",
+        "f = (def (x) =>\n    y = f(x,\n    [1]);\n    y)\n",
+    ):
+        with collect_warnings() as collected:
+            parse(lambda_lines_code)
+        assert not collected, (lambda_lines_code, collected)
     # (but assigning to a variable named 'match' isn't a pattern, so it gets no such warning)
     for match_var_code in ("match = 1\n", "match = {}\nmatch[1] = 2\n", "# coconut: --strict\nmatch = 1\nprint(match)\n"):
         with collect_warnings() as collected:
@@ -11208,6 +11226,12 @@ def f[T](x):
                 unsure_vars: dict = {}
                 exec(unsure_compiled, unsure_vars)
                 assert_raises(=> eval(f"f({unsure_arg})", unsure_vars), UnboundLocalError)
+        if or_target == "3.8" and sys.version_info >= (3, 8):
+            # (nor when an alternative that binds it matched as part of one that then didn't, other than in code that also has to
+            #  work on Python 2, where the name can't always be deleted again)
+            unsure_vars = {}
+            exec(unsure_name_warnings("match def f([[x, 1] or [_, 2], [3, _] or [4, _]] or [_, [5, _]]) = x")[0], unsure_vars)
+            assert_raises(=> eval("f([[7, 1], [5, 5]])", unsure_vars), UnboundLocalError)
         for unsure_code in (
             "match A():\n    case A() or B() as x:\n        print(x)",
             "def f(x) = x\nclass C:\n    match A():\n        case A() or B() as x:\n            print(x)",
@@ -12884,6 +12908,26 @@ def test_numpy() -> bool:
     # must come at end; checks no modification
     assert A `np.array_equal` np.array([1, 2;; 3, 4])
     assert B `np.array_equal` np.array([5, 6;; 7, 8])
+    # zero-dimensional arrays are iterable Sequences as far as their class knows, but don't have any items to match
+    zero_dim = np.array(5)
+    def match_items(arr) = [
+        arr matches [_, *_],
+        arr matches [_],
+        arr matches [],
+        arr matches [*_, 5, *_],
+        arr matches [5] + _,
+        arr matches (| 5 |) :: _,
+        arr matches (*_,),
+    ]
+    assert not any(match_items(zero_dim))
+    assert match_items(np.array([5])) == [True, True, False, True, True, True, True]
+    assert zero_dim matches 5
+    assert_raises((def ([_, *_]) => None)$(zero_dim), MatchError)
+    case def num_items:
+        case([]) = 0
+        case([_, *rest]) = 1 + len(rest)
+        case(_) = None
+    assert [np.array([]), A, zero_dim] |> map$(num_items) |> list == [0, 2, None]
     return True
 
 
@@ -12981,10 +13025,30 @@ def test_pandas() -> bool:
     assert df["456"] |> list == [4, 5, 6]
     mapreduce(ident, [("789", [7, 8, 9])], collect_in=df, reduce_func=False)
     assert df["789"] |> list == [7, 8, 9]
+    # update sections can set the items of what .loc and the like give, which are those of the object itself
+    old_df = pd.DataFrame({"a": [1, 2], "b": [3, 4]})
+    assert old_df |> (.loc[0, "a"] = 5) |> .values |> .tolist() == [[5, 3], [2, 4]]
+    assert old_df |> (.loc[old_df["a"] > 1, "b"] += 5) |> .values |> .tolist() == [[1, 3], [2, 9]]
+    assert old_df |> (.iloc[0, 0] = 5) |> (.at[1, "a"] = 6) |> (.iat[1, 1] = 7) |> .values |> .tolist() == [[5, 3], [6, 7]]
+    assert old_df |> (.["c"] = old_df["a"]) |> (.loc[0, "c"] = 5) |> .["c"] |> .tolist() == [5, 2]
+    assert old_df |> (.["a"].iloc[0] = 5) |> .["a"] |> .tolist() == [5, 2]
+    assert old_df.values.tolist() == [[1, 3], [2, 4]]
+    pd_arr = pd.array([1, 2])
+    assert pd_arr |> (.[0] = 5) |> list == [5, 2]
+    assert list(pd_arr) == [1, 2]
+    for bad_update in ((.[0, "a"] = 5) <.. .loc, (.loc = 5), (.loc.obj = 5)):
+        try:
+            bad_update(old_df)
+        except (TypeError, AttributeError):
+            pass
+        else:
+            assert False
+    assert old_df.values.tolist() == [[1, 3], [2, 4]]
     return True
 
 
 def test_xarray() -> bool:
+    import pandas as pd
     import xarray as xr
     # use \np to avoid shadowing warning since np is imported elsewhere in this file
     import numpy as \np
@@ -12992,24 +13056,69 @@ def test_xarray() -> bool:
     da = xr.DataArray([10, 11;; 12, 13], dims=["x", "y"])
     ds = xr.Dataset({"a": da, "b": da + 10})
     assert ds$[0] == "a"
-    ds_ = [da; da + 10]
-    assert ds `dataset_equal` ds_
-    ds__ = [da; da |> fmap$(.+10)]
-    assert ds `dataset_equal` ds__
+    ds_ = [xr.Dataset({"a": da}); xr.Dataset({"b": da + 10})]
+    assert ds `dataset_equal` ds_ and list(ds_) == ["a", "b"]
+    ds__ = [xr.Dataset({"a": da}); da.rename("b") |> fmap$(.+10)]
+    assert ds `dataset_equal` ds__ and list(ds__) == ["a", "b"]
     assert ds `dataset_equal` (ds |> fmap$(ident))
     assert da.to_numpy() `np.array_equal` (da |> fmap$(ident) |> .to_numpy())  # pyright: ignore[reportAttributeAccessIssue]
     assert (ds |> fmap$(r => r["a"] + r["b"]) |> .to_numpy()) `np.array_equal` np.array([30; 32;; 34; 36])  # pyright: ignore[reportCallIssue, reportArgumentType, reportAttributeAccessIssue]
+    # DataArrays should be concatenated along the same dimension as numpy arrays would be, keeping everything else about them
+    da2 = xr.DataArray([10, 11;; 12, 13], dims=["x", "y"], name="da2", coords={"x": ["b", "a"], "lat": ("x", [1.5, 2.5])}, attrs={"units": "m"})
+    rows: Any = [da2 ;; da2 + 10 ;; da2.sel(x="a")]
+    assert rows.dims == ("x", "y") and rows.values.tolist() == [[10, 11], [12, 13], [20, 21], [22, 23], [12, 13]]
+    assert rows.x.values.tolist() == ["b", "a", "b", "a", "a"] and rows.lat.values.tolist() == [1.5, 2.5, 1.5, 2.5, 2.5]
+    assert rows.name == "da2" and rows.attrs == {"units": "m"}
+    assert [da ;; da].identical(xr.concat([da, da], dim="x"))
+    assert [da ; da + 10].identical(xr.concat([da, da + 10], dim="y"))
+    assert [da[0] ; da[1]].identical(xr.concat([da[0], da[1]], dim="y"))
+    assert [da ; \np.array([1;; 2])].identical(xr.DataArray([10, 11, 1;; 12, 13, 2], dims=["x", "y"]))
+    assert [1, 2 ;; da].identical(xr.DataArray([1, 2;; 10, 11;; 12, 13], dims=["x", "y"]))
+    da3 = xr.DataArray(\np.arange(8).reshape(2, 2, 2), dims=["x", "y", "z"])
+    assert [da3 ; da3].identical(xr.concat([da3, da3], dim="z"))
+    assert [da3 ;;; da3].identical(xr.concat([da3, da3], dim="x"))
+    ds_rows: Any = [ds ;; ds]
+    assert ds_rows.identical(xr.concat([ds, ds], dim="x"))
+    #  (but not if that would fill it with NaNs or repeat what's in it)
+    for bad_concat in (
+        => [da2 ;; da2.rename(x="z")],
+        => [da3 ; da],
+        => [da2[:, 0] ;; da2],
+        => [da2.assign_coords(y=[1, 2]) ;; da2.assign_coords(y=[3, 4])],
+    ):
+        try:
+            bad_concat()
+        except ValueError:
+            pass
+        else:
+            assert False
+    # and so should fmap
+    da2_plus_1 = da2 |> fmap$(. + 1)
+    assert da2_plus_1.identical((da2 + 1).assign_attrs(da2.attrs))  # type: ignore
+    assert da |> fmap$(. + 1) |> .identical(da + 1)
+    assert da[0, 0] |> fmap$(. + 1) |> .identical(da[0, 0] + 1)
+    assert da2 |> fmap$(x => pd.Series({"p": x, "q": -x})) |> .["q"].values.tolist() == [[-10, -11], [-12, -13]]  # type: ignore
     assert all_equal(da) is False
     assert all_equal(ds) is False
     assert multi_enumerate(da) |> list == [((0, 0), 10), ((0, 1), 11), ((1, 0), 12), ((1, 1), 13)]
     assert multi_enumerate(da)[2] == ((1, 0), 12)
     assert len(multi_enumerate(ds)) == 8
     # update sections don't change the original, though copy.copy shares its items
+    arr = \np.array([1, 2;; 3, 4])
     assert da |> (.[0, 0] = 5) |> (.[1] += 1) |> .values |> .tolist() == [[5, 11], [13, 14]]
     assert da |> (.values[0, 0] = 5) |> .values |> .tolist() == [[5, 11], [12, 13]]
     assert ds |> (.["a"][0, 0] = 5) |> .["a"].values.tolist() == [[5, 11], [12, 13]]
     assert ds |> (.[{"x": 0}] = 5) |> .["b"].values.tolist() == [[5, 5], [22, 23]]
     assert ds |> (.["c"] = da) |> list == ["a", "b", "c"]
+    #  (and neither do ones of the items of its .loc, or of items that an earlier update put there)
+    assert da2 |> (.loc["a"] = 5) |> .values |> .tolist() == [[10, 11], [5, 5]]  # type: ignore
+    assert da2 |> (.loc[{"x": "b"}][1] += 5) |> .identical((da2 |> (.[0, 1] = 16)))  # type: ignore
+    assert ds |> (.loc[{"x": [0]}] = 5) |> .["b"].values.tolist() == [[5, 5], [22, 23]]  # type: ignore
+    assert ds |> (.["a"].loc[{"x": [0]}] = 5) |> .["a"].values.tolist() == [[5, 5], [12, 13]]
+    assert ds |> (.["c"] = da) |> (.[{"x": 0}] = 5) |> (.loc[{"x": [1]}] = 6) |> .["c"].values.tolist() == [[5, 5], [6, 6]]  # type: ignore
+    assert da |> (.values = arr) |> (.[0] = 5) |> .values |> .tolist() == [[5, 5], [3, 4]]  # type: ignore
+    assert arr.tolist() == [[1, 2], [3, 4]]
+    assert da2.values.tolist() == [[10, 11], [12, 13]]
     assert da.values.tolist() == [[10, 11], [12, 13]] == ds["a"].values.tolist()
     assert ds |> list == ["a", "b"]
     assert cartesian_product(da.sel(x=0), da.sel(x=1)) `np.array_equal` np.array([10; 12;; 10; 13;; 11; 12;; 11; 13])  # type: ignore

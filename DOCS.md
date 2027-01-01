@@ -463,6 +463,7 @@ The issues which will cause `--strict` to throw an error are below. Coconut also
 - mixing of tabs and spaces
 - use of `"hello" "world"` implicit string concatenation (use explicit `+` instead)
 - [implicit function application or coefficient syntax](#implicit-function-application-and-coefficients) between items on separate lines in brackets (which is likely a missing `,`)
+- lines of a [statement lambda](#statement-lambdas) that start with a `(` or `[` but continue the line before them (which is likely missing a `;`)
 - use of `from __future__` imports (Coconut does these automatically), other than `from __future__ import annotations`, which [keeps annotations as strings](#enhanced-type-annotation)
 - inheriting from `object` in classes (Coconut does this automatically)
 - use of `u` to denote Unicode strings (all Coconut strings are Unicode strings)
@@ -2656,6 +2657,13 @@ where `arguments` can be standard function arguments or [pattern-matching functi
 
 If the last `statement` (not followed by a semicolon) in a statement lambda is an `expression`, it will automatically be returned.
 
+The statements can be on separate lines if the statement lambda is in brackets, but, since a new line there doesn't end a statement, they still need the `;` between them. Without it, a statement that starts with a `(` or `[` calls or subscripts what the line before it ends with, so Coconut will warn about a line that starts with one and has the same indentation as the statement before it, as in
+```
+f = (def (x) =>
+    y = g(x)  # this should end with a ;
+    [y, 1])
+```
+
 Statement lambdas also support implicit lambda syntax such that `def => _` is equivalent to `def (_=None) => _` as well as explicitly marking them as pattern-matching such that `match def (x) => x` will be a pattern-matching function.
 
 **Scoping.** When a statement lambda is inside of an expression with an expression-local variable, such as a normal lambda or comprehension, it captures the value that the variable has when the statement lambda is defined, where a normal lambda would only look the variable up when it's called. As a result, while `[=> y for y in range(2)] |> map$(call) |> list` is `[1, 1]` (which Coconut warns about, or, with [`--strict`](#strict-mode), raises an error for), `[def => y for y in range(2)] |> map$(call) |> list` is `[0, 1]`. This applies to the variables of all the lambdas and comprehensions that the statement lambda is inside of, though since it only captures the values that they have when it is defined, a statement lambda can't use a comprehension variable that is only bound later (e.g. by a subsequent `for` clause). Note that this only works for expression-local variables: to copy the entire namespace at the time of function definition, use [`copyclosure`](#copyclosure-functions) (which can be used with statement lambdas).
@@ -2907,7 +2915,7 @@ As with [operator implicit partials](#implicit-partial-application) such as `(.+
 How each object along the path gets copied depends on its type:
 - the attributes of [`data` types](#data) and [`namedtuple`s](https://docs.python.org/3/library/collections.html#collections.namedtuple) are replaced using `._replace` (which also lets their fields be updated by their integer indexes), those of [dataclasses](https://docs.python.org/3/library/dataclasses.html) using `dataclasses.replace`, and those of any object that supports Python 3.13's [`copy.replace`](https://docs.python.org/3/library/copy.html#copy.replace) protocol by defining `__replace__` (on any Python version) using `__replace__`;
 - the items of `tuple`s and [`frozendict`s](#frozendict) are updated by making a new tuple or frozendict, and those of `list`s and `dict`s by making a copy of the list or dict (which, for a `dict` or `frozendict`, adds the key if it isn't already there), including slices of `tuple`s and `list`s; and
-- any other object is copied with [`copy.copy`](https://docs.python.org/3/library/copy.html#copy.copy), and then the new values are set on that shallow copy, using `setattr` for attributes (which can also add new attributes) and item assignment for items (and, if that sets any of the items of an [array](#numpy-integration) from a library where a shallow copy shares its items with the original, such as an `xarray.DataArray` or a `pytorch` tensor, then the copy is one that doesn't).
+- any other object is copied with [`copy.copy`](https://docs.python.org/3/library/copy.html#copy.copy), and then the new values are set on that shallow copy, using `setattr` for attributes (which can also add new attributes) and item assignment for items (and, if that sets any of the items of an [array](#numpy-integration) from a library where a shallow copy shares its items with the original, such as an `xarray.DataArray` or a `pytorch` tensor, then the copy is one that doesn't). The exception is that what the `.loc`, `.iloc`, `.at`, and `.iat` of a [`pandas` or `xarray`](#numpy-integration) object give isn't copied, since setting their items is how those of the object itself are set, so `df |> (.loc[0, "a"] = 5)` sets that item of a copy of `df`.
 
 At each step of the path, the object there is copied the way its own type is, such that, if `obj` is a `data` type but `obj.a` is an instance of a normal class, `obj |> (.a.x = 1)` uses `._replace` for `obj` and `copy.copy` for `obj.a`.
 
@@ -5040,7 +5048,7 @@ which allows mapping a synchronous function over an asynchronous iterable, excep
 Some objects from external libraries are also given special support:
 * For [`numpy`](#numpy-integration) objects, `fmap` will use [`np.vectorize`](https://numpy.org/doc/stable/reference/generated/numpy.vectorize.html) to produce the result. That calls the function once for each element, which is much slower than `numpy`'s own operators and functions, and makes the type of the first result that of the whole array, so, when there's a way to write it without `fmap`, as in `arr * 2` rather than `arr |> fmap$(. * 2)`, prefer that.
 * For [`pandas`](https://pandas.pydata.org/) objects, `fmap` will use [`.apply`](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.apply.html) along the last axis (so row-wise for `DataFrame`'s, element-wise for `Series`'s).
-* For [`xarray`](https://docs.xarray.dev/en/stable/) objects, `fmap` will first convert them into `pandas` objects, apply `fmap`, then convert them back.
+* For [`xarray`](https://docs.xarray.dev/en/stable/) objects, `fmap` will first convert them into `pandas` objects, apply `fmap`, then convert them back (a `DataArray` keeps its name, dimensions, coordinates, and attributes).
 * For other arrays that implement the [Python array API standard](#numpy-integration), `fmap` will call the function on each element (as a zero-dimensional array) and put the results in an array of the same shape.
 
 The behavior of `fmap` for a given object can be overridden by defining an `__fmap__(self, func)` magic method that will be called whenever `fmap` is invoked on that object. Note that `__fmap__` implementations should always satisfy the [Functor Laws](https://wiki.haskell.org/Functor).
@@ -6993,11 +7001,11 @@ To allow for better use of [`numpy`](https://numpy.org/) objects in Coconut, all
   * [`multi_enumerate`](#multi_enumerate) allows for easily looping over all the multidimensional indices in a `numpy` array.
   * [`cartesian_product`](#cartesian_product) can compute the Cartesian product of given `numpy` arrays as a `numpy` array.
   * [`all_equal`](#all_equal) allows for easily checking if all the elements in a `numpy` array are the same.
-- [`numpy.ndarray`](https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html) is registered as a [`collections.abc.Sequence`](https://docs.python.org/3/library/collections.abc.html#collections.abc.Sequence), enabling it to be used in [sequence patterns](#semantics-specification).
+- [`numpy.ndarray`](https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html) is registered as a [`collections.abc.Sequence`](https://docs.python.org/3/library/collections.abc.html#collections.abc.Sequence), enabling it to be used in [sequence patterns](#semantics-specification) (which zero-dimensional arrays never match, nor do they match patterns for iterables, since they don't have any items).
 - `numpy` objects are allowed seamlessly in Coconut's [implicit coefficient syntax](#implicit-function-application-and-coefficients), allowing the use of e.g. `A B**2` shorthand for `A * B**2` when `A` and `B` are `numpy` arrays (note: **not** `A @ B**2`).
 - Coconut supports `@` for matrix multiplication of `numpy` arrays on all Python versions, as well as supplying the `(@)` [operator function](#operator-functions).
 
-Additionally, Coconut provides the exact same support for [`pandas`](https://pandas.pydata.org/), [`xarray`](https://docs.xarray.dev/en/stable/), [`pytorch`](https://pytorch.org/), and [`jax.numpy`](https://docs.jax.dev/en/latest/jax.numpy.html) objects.
+Additionally, Coconut provides the exact same support for [`pandas`](https://pandas.pydata.org/), [`xarray`](https://docs.xarray.dev/en/stable/), [`pytorch`](https://pytorch.org/), and [`jax.numpy`](https://docs.jax.dev/en/latest/jax.numpy.html) objects. Since the dimensions of `xarray` objects have names, concatenating `xarray.DataArray`s uses [`xarray.concat`](https://docs.xarray.dev/en/stable/generated/xarray.concat.html) along the dimension that `numpy` would concatenate along, so they have to have the same dimensions and the same coordinates along all the others, or else it's an error (anything else in the literal, such as a `numpy` array or a list, is taken to have the same dimensions in the same order). The rows of a `Dataset` go along its first dimension, so `[ds1 ;; ds2]` concatenates along that one.
 
 Arrays from any other library that implements the [Python array API standard](https://data-apis.org/array-api/latest/) (that is, arrays with an `__array_namespace__` method, such as [CuPy](https://cupy.dev/) arrays) also work with Coconut's multidimensional array literal and concatenation syntax, `fmap`, `multi_enumerate`, `cartesian_product`, `all_equal`, and implicit coefficients, which use the functions in the array's namespace (e.g. `concat`, `reshape`, and `meshgrid`). That also makes the array API standard the way to give your own array types this support.
 

@@ -208,16 +208,21 @@ def is_tuple_or_list_check(item):
     return "_coconut.isinstance(" + item + ", _coconut.tuple) or _coconut.isinstance(" + item + ", _coconut.list)"
 
 
+def has_items_check(item):
+    """Check whether item, if it's an array, isn't a zero-dimensional one, whose class says that it has items when it doesn't."""
+    return "(TYPE_CHECKING or _coconut.getattr(" + item + ", \"ndim\", 1) != 0)"
+
+
 def is_sequence_check(item):
     """Check whether item is a collections.abc.Sequence, quickly for tuples and lists (and their subclasses,
     which are always Sequences), since checking against the ABC itself is slow."""
-    return "(" + is_tuple_or_list_check(item) + " or _coconut.isinstance(" + item + ", _coconut.abc.Sequence))"
+    return "(" + is_tuple_or_list_check(item) + " or _coconut.isinstance(" + item + ", _coconut.abc.Sequence) and " + has_items_check(item) + ")"
 
 
 def is_iterable_check(item):
     """Check whether item is a collections.abc.Iterable, quickly for the most common ones (which type checkers don't see,
     since they'd see anything that they don't know isn't one of those as one afterwards)."""
-    return "(not TYPE_CHECKING and _coconut_type(" + item + ") in _coconut_iterable_types or _coconut.isinstance(" + item + ", _coconut.abc.Iterable))"
+    return "(not TYPE_CHECKING and _coconut_type(" + item + ") in _coconut_iterable_types or _coconut.isinstance(" + item + ", _coconut.abc.Iterable) and " + has_items_check(item) + ")"
 
 
 def len_check(min_len, max_len, item_len):
@@ -4848,8 +4853,13 @@ elif not TYPE_CHECKING and {failed}:
 
         # remember what the names that might get assigned before this fails were
         old_vars = []
-        if not self.names_are_new and (not self.is_child or self.can_be_retried):
-            old_vars = [(name, self.outer_vars.get(name) or self.get_temp_var()) for name in self.names_to_restore()]
+        if self.can_be_retried or not self.is_child and not self.names_are_new:
+            to_restore = self.names_to_restore()
+            if self.names_are_new and to_restore:
+                # (what's tried next assigns all the others, or else the whole match fails)
+                unsure_names = self.get_top_matcher().get_unsure_names()
+                to_restore = [name for name in to_restore if name in unsure_names]
+            old_vars = [(name, self.outer_vars.get(name) or self.get_temp_var()) for name in to_restore]
         for name, old_var in OrderedDict(old_vars + list(self.outer_vars.items())).items():
             out.append(
                 handle_indentation(
