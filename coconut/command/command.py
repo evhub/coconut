@@ -91,7 +91,7 @@ from coconut.constants import (
     mypy_install_arg,
     jupyter_install_arg,
     mypy_builtin_regex,
-    coconut_pth_file,
+    coconut_startup_files,
     error_color_code,
     jupyter_console_commands,
     base_default_jobs,
@@ -177,7 +177,7 @@ from coconut.compiler_settings import (
     gethash,
 )
 from coconut.command.cli import arguments, cli_version
-from coconut.project_config import find_project_config_file, load_project_config
+from coconut.project_config import find_project_config_file, find_project_import_dirs, load_project_config, project_config_turn_off
 
 # matches the location at the start of a MyPy error line (path.py:line: or path.py:line:col:)
 #  (where the path can start with a drive on Windows)
@@ -217,7 +217,12 @@ class LazyCompiler(object):
 
     def get_cli_args(self):
         """Get the Coconut CLI args that can be used to set up an equivalent compiler."""
-        return self.command.settings.get_cli_args()
+        args = self.command.settings.get_cli_args()
+        # (without a --target, what's run with -c while compiling files is compiled for any Python, as they are, but what it imports is only
+        #  compiled to be run by this one)
+        if self.command.default_interpreter_target is not None:
+            args = [arg for arg in args if not arg.startswith("--target=")] + ["--target=" + self.command.default_interpreter_target]
+        return args
 
     def __getattr__(self, attr):
         return getattr(self.command.comp, attr)
@@ -233,7 +238,7 @@ class Command(object):
     unfinished_input = ""  # the lines before the ones that the interpreter is prompting for, if they're part of the same input
     whole_input = ""  # all of the lines of the interpreter's last input
     finished_input = None  # the last input that needs_more_input found to be complete
-    default_interpreter_target = None  # what to compile the interpreter's input for, if not the same as everything else
+    default_interpreter_target = None  # what to compile the interpreter's, -c's, and piped input for, if not the same as everything else
     background_setup = None  # the BackgroundCall setting up the compiler and the Runner, while the interpreter's prompt comes up (see start_running)
     executor = None  # runs --jobs
     unfinished_jobs = ()  # the paths that executor hasn't finished compiling, in the order that it compiles them in
@@ -244,6 +249,7 @@ class Command(object):
     errmsg = None  # error message to display
     output_is_closed = False  # whether we're exiting because what was reading our output has gone away
     stop_watching = None  # stops --watch, while it's running
+    paths_with_pyright_errs = frozenset()  # the compiled files that had errors the last time that --pyright checked them
     pyright_command = None  # how the pyright package last ran Pyright, without the arguments for Pyright itself
 
     display = False  # corresponds to --display flag
@@ -407,10 +413,10 @@ class Command(object):
         else:
             self._comp.warm_up(**kwargs)
 
-    def parse_block(self, code):
-        """Compile a block of code for the interpreter."""
+    def parse_block(self, code, has_more_input=True):
+        """Compile a block of code for the interpreter (or, if not has_more_input, all of the code from -c or a pipe)."""
         self.finish_background_setup()
-        with self.comp.interactive(self.runner.vars if self.runner is not None else {}):
+        with self.comp.interactive(self.runner.vars if self.runner is not None else Runner.build_vars(), has_more_input=has_more_input):
             return self.comp.parse_block(code, keep_state=True, python_check=True)
 
     def exit_on_error(self):
@@ -432,19 +438,23 @@ class Command(object):
 
     def apply_project_config(self, args):
         """Apply the [tool.coconut] configuration in the pyproject.toml that applies to args.source.
-        Explicit command-line arguments take precedence, and boolean options can only turn things on."""
+        Explicit command-line arguments take precedence, and boolean options can only turn things on.
+        Returns the how_to_turn_off for the options that this turned on (see CompilerSettings.setup)."""
+        how_to_turn_off = {}
         config_file = find_project_config_file(args.source)
         if config_file is None:
-            return
+            return how_to_turn_off
         config = load_project_config(config_file)
         if not config:
-            return
+            return how_to_turn_off
         logger.log("Using [tool.coconut] configuration from", config_file + ":", config)
         if args.target is None and "target" in config:
             args.target = config["target"]
         for key in ("strict", "pure", "no_tco", "no_wrap_types", "use_mypy_types"):
-            if config.get(key):
+            if config.get(key) and not getattr(args, key):
                 setattr(args, key, True)
+                how_to_turn_off[key] = project_config_turn_off(key)
+        return how_to_turn_off
 
     def execute_args(self, args, interact=True, original_args=None):
         """Handle command-line arguments."""
@@ -522,7 +532,10 @@ class Command(object):
             if args.standalone and args.package:
                 raise CoconutException("cannot compile as both --package and --standalone")
             if args.no_write and type_checking_arg:
-                raise CoconutException("cannot compile with --no-write when using --{type_checking_arg}".format(type_checking_arg=type_checking_arg))
+                raise CoconutException(
+                    "cannot compile with --no-write when using --{type_checking_arg}".format(type_checking_arg=type_checking_arg),
+                    extra="use 'python -m coconut.lsp check <files or dirs> --{type_checking_arg}' to type check without writing anything".format(type_checking_arg=type_checking_arg),
+                )
             if args.module is not None:
                 if args.source is not None:
                     raise CoconutException(
@@ -601,8 +614,7 @@ class Command(object):
                 args.source = find_module_source(args.module, [os.getcwd()] + [path or os.getcwd() for path in sys.path[1:]])
 
             # apply the project's [tool.coconut] configuration, if any
-            if args.source is not None:
-                self.apply_project_config(args)
+            how_to_turn_off = self.apply_project_config(args) if args.source is not None else {}
 
             # process general compiler args
             if args.no_infer_variance:
@@ -626,6 +638,7 @@ class Command(object):
                 no_wrap=args.no_wrap_types,
                 pure=args.pure,
                 use_mypy_types=args.use_mypy_types or args.no_infer_variance or args.mypy is not None,
+                how_to_turn_off=how_to_turn_off,
             )
             if not self.using_jobs:
                 self.warm_up(
@@ -736,7 +749,9 @@ class Command(object):
             # handle extra cli tasks
             if args.code is not None:
                 self.set_current_dir_first()
-                self.execute(self.parse_block(args.code), filename="<coconut -c>", register_errors=True, source=args.code)
+                if not args.source:
+                    self.use_interpreter_target()
+                self.execute(self.parse_block(args.code, has_more_input=args.interact), filename="<coconut -c>", register_errors=True, source=args.code)
             got_stdin = False
             if args.jupyter is not None:
                 self.start_jupyter(args.jupyter)
@@ -747,7 +762,9 @@ class Command(object):
                 read_stdin = self.read_stdin("<stdin>")[0].replace("\r\n", "\n").replace("\r", "\n")
                 if read_stdin:
                     self.set_current_dir_first()
-                    self.execute(self.parse_block(read_stdin), filename="<stdin>", register_errors=True, source=read_stdin)
+                    if not args.source:
+                        self.use_interpreter_target()
+                    self.execute(self.parse_block(read_stdin, has_more_input=args.interact), filename="<stdin>", register_errors=True, source=read_stdin)
                     got_stdin = True
             if args.interact or (
                 interact and not (
@@ -1300,13 +1317,15 @@ class Command(object):
             if any(os.path.exists(os.path.join(check_dir, "__init__" + ext)) for ext in code_exts):
                 package_level = levels_up
             else:
-                # (in a package that's only partly in Coconut, the __init__ can be a Python file)
+                # (in a package that's only partly in Coconut, the __init__ can be a Python file, and folders of tests for pytest,
+                #  which finds them by these names, usually don't have one)
                 if (
                     levels_up == 0 and self.settings.strict and in_package and check_dir not in self.dirs_missing_init
                     and not os.path.exists(os.path.join(check_dir, "__init__" + comp_ext))
+                    and not re.match(r"test_|.*_test\Z", os.path.splitext(os.path.basename(codepath))[0])
                 ):
                     self.dirs_missing_init |= {check_dir}
-                    logger.warn("missing __init__" + code_exts[0] + " in package", check_dir, extra="remove --strict to dismiss")
+                    logger.warn("missing __init__" + code_exts[0] + " in package", check_dir, extra=self.settings.turn_off("strict") + " to dismiss")
                 if not in_source_dir:
                     break
             parent_dir = os.path.dirname(check_dir)
@@ -1771,7 +1790,7 @@ class Command(object):
         return self.prompt.clear_screen()
 
     def use_interpreter_target(self):
-        """Without a --target, have the interpreter compile its input for the Python it's running on, since nothing else will
+        """Without a --target, compile the input of the interpreter, -c, or a pipe for the Python it's running on, since nothing else will
         run it (unless --display shows what it's compiled to, or earlier code has already been run in the same variables)."""
         if self.default_interpreter_target is not None and (self.runner is None or not self.runner.has_run_header):
             _, args = self.settings.__reduce__()
@@ -2025,6 +2044,8 @@ class Command(object):
         # maps each compiled file to its diagnostics the last time that they were shown, if it had any (see show_pyright_diagnostics),
         #  and, if the PyrightCache was used, to the key for them (see check_dependents)
         self.pyright_msgs = {}
+        # the compiled files that had errors the last time that their diagnostics were shown
+        self.paths_with_pyright_errs = frozenset()
         self.pyright_keys = {}
 
     def run_type_checking(self, paths=(), code=None, project_paths=None):
@@ -2036,7 +2057,7 @@ class Command(object):
         if self.mypy_args is not None:
             set_mypy_path(ensure_stubs=False)
             from coconut.command.mypy import mypy_run
-            from coconut.typecheck_messages import CopiedErrors, is_internal_note, unused_ignore_comment_regex
+            from coconut.typecheck_messages import CopiedErrors, has_internal_notes, is_internal_note, unused_ignore_comment_regex
             args = list(paths) + self.mypy_args
             if code is not None:  # interpreter
                 args += ["-c", code]
@@ -2047,7 +2068,7 @@ class Command(object):
             #  Coconut line, so identical messages, but for where they are in the compiled code, are only shown once)
             shown_msgs = set()
             copied_errors = CopiedErrors()
-            copied_error_location = None
+            hidden_notes_location = None
             num_hidden = 0
             # (so MyPy's count of the errors has to wait until we know which of them are shown)
             error_count_match = None
@@ -2083,10 +2104,10 @@ class Command(object):
                             compiled_lines_cache.get(compiled_path, []),
                             int(compiled_ln) - 1,
                         )
-                        copied_error_location = location.group("path", "ln") if is_copy else None
+                        hidden_notes_location = location.group("path", "ln") if is_copy or has_internal_notes(shown_msg) else None
                     else:
                         # (the notes for an error come after it)
-                        is_copy = location.group("path", "ln") == copied_error_location and "Revealed type" not in line
+                        is_copy = location.group("path", "ln") == hidden_notes_location and "Revealed type" not in line
                     if is_copy:
                         logger.log("[MyPy:{std}] (repeated)".format(std="err" if is_err else "out"), line)
                         if is_error:
@@ -2198,7 +2219,8 @@ class Command(object):
 
     def show_pyright_diagnostics(self, paths, diagnostics, only_new=False):
         """Show Pyright's diagnostics for the given compiled files. If only_new, leaves out any that the same file already had the last
-        time that this was called for it. Returns (the number of errors, the number of errors that were shown)."""
+        time that this was called for it, and otherwise, says so if the errors that a file had then are gone. Returns (the number of
+        errors, the number of errors that were shown)."""
         from coconut.typecheck_messages import CopiedErrors, drop_covered_overload_errors, unused_ignore_comment_regex
         diagnostics = drop_covered_overload_errors(diagnostics)
         compiled_lines_cache = {}
@@ -2209,8 +2231,13 @@ class Command(object):
         ]
         shown_unused_ignore_reports = self.filter_unused_ignore_reports(unused_ignore_reports, compiled_lines_cache)
         old_msgs = set()
+        paths_with_old_errs = {}
         for path in paths:
-            old_msgs |= self.pyright_msgs.pop(os.path.normcase(os.path.abspath(path)), set())
+            norm_path = os.path.normcase(os.path.abspath(path))
+            old_msgs |= self.pyright_msgs.pop(norm_path, set())
+            if norm_path in self.paths_with_pyright_errs:
+                self.paths_with_pyright_errs -= {norm_path}
+                paths_with_old_errs[norm_path] = path
         # (Pyright reports an error in code that the compiled code has twice, such as the body of a statement
         #  lambda passed to a call (see stmt_lambdef_handle), twice, at the same Coconut line, so identical
         #  messages are only shown once)
@@ -2235,8 +2262,11 @@ class Command(object):
                 continue
             # (without the line of source code at the end, which is different if the source has been changed since it last compiled)
             msg_without_source = msg.rsplit("\n    ", 1)[0]
-            self.pyright_msgs.setdefault(os.path.normcase(os.path.normpath(compiled_path)), set()).add(msg_without_source)
-            num_errors += is_error
+            norm_path = os.path.normcase(os.path.normpath(compiled_path))
+            self.pyright_msgs.setdefault(norm_path, set()).add(msg_without_source)
+            if is_error:
+                num_errors += 1
+                self.paths_with_pyright_errs |= {norm_path}
             if only_new and msg_without_source in old_msgs:
                 continue
             if is_error:
@@ -2245,6 +2275,11 @@ class Command(object):
                 num_shown_errors += 1
             else:
                 logger.print(msg)
+        # (check_dependents says how many errors there are itself)
+        if not only_new:
+            for norm_path, path in sorted(paths_with_old_errs.items()):
+                if norm_path not in self.paths_with_pyright_errs:
+                    logger.show_tabulated("Checked", showpath(path), "(no errors).")
         return num_errors, num_shown_errors
 
     def get_pyright_diagnostics(self, paths, project_paths=None):
@@ -2365,7 +2400,9 @@ class Command(object):
 
         Pyright resolves imports from the directory of its configuration file, so, as MyPy does,
         this adds the root of the package that each path is in (or its directory, if it's not
-        in a package) to the extraPaths of the configuration in pyright_config_file."""
+        in a package) to the extraPaths of the configuration in pyright_config_file, and then,
+        so that a project's tests can import its package, wherever Pyright would look for modules
+        in the project that each path is in if that were where its configuration file is."""
         with univ_open(pyright_config_file, "r") as config_file:
             config = json.load(config_file)
         config_dir = os.path.dirname(pyright_config_file)
@@ -2378,6 +2415,10 @@ class Command(object):
                 root = os.path.dirname(root)
             if root not in extra_paths:
                 extra_paths.append(root)
+        for path in paths:
+            for import_dir in find_project_import_dirs(path):
+                if import_dir not in extra_paths:
+                    extra_paths.append(import_dir)
         config["extraPaths"] = extra_paths
         return config
 
@@ -2857,6 +2898,10 @@ class Command(object):
             watchers.append(watcher)
 
         with self.running_jobs():
+            # (start the processes for --jobs before there are any other threads, since one that's forked while the main thread is starting
+            #  the type checker would keep open the pipe that says that the type checker has started, so the main thread would wait forever)
+            if self.executor is not None:
+                self.executor.submit(os.getpid)
             # (with --stack-size, this runs in a thread that doesn't get KeyboardInterrupts, so the main thread passes them
             #  on by calling this)
             self.stop_watching = stop_watching
@@ -2888,19 +2933,21 @@ class Command(object):
                 self.stop_watching = None
 
     def site_install(self):
-        """Add Coconut's pth file to site-packages."""
+        """Add the files that make Python import coconut.api when it starts to site-packages."""
         python_lib = get_python_lib()
 
-        shutil.copy(coconut_pth_file, python_lib)
-        logger.show_sig("Added %s to %s" % (os.path.basename(coconut_pth_file), python_lib))
+        for startup_file in coconut_startup_files:
+            shutil.copy(startup_file, python_lib)
+            logger.show_sig("Added %s to %s" % (os.path.basename(startup_file), python_lib))
 
     def site_uninstall(self):
-        """Remove Coconut's pth file from site-packages."""
+        """Remove what site_install adds from site-packages."""
         python_lib = get_python_lib()
-        pth_file = os.path.join(python_lib, os.path.basename(coconut_pth_file))
 
-        if os.path.isfile(pth_file):
-            os.remove(pth_file)
-            logger.show_sig("Removed %s from %s" % (os.path.basename(coconut_pth_file), python_lib))
-        else:
-            raise CoconutException("failed to find %s file to remove" % (os.path.basename(coconut_pth_file),))
+        # (older versions of Coconut only added some of them)
+        installed_files = [filepath for filepath in (os.path.join(python_lib, os.path.basename(startup_file)) for startup_file in coconut_startup_files) if os.path.isfile(filepath)]
+        if not installed_files:
+            raise CoconutException("failed to find %s file to remove" % (os.path.basename(coconut_startup_files[0]),))
+        for installed_file in installed_files:
+            os.remove(installed_file)
+            logger.show_sig("Removed %s from %s" % (os.path.basename(installed_file), python_lib))

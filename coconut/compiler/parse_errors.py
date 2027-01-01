@@ -33,12 +33,15 @@ from coconut.constants import (
     closeindent,
     strwrapper,
     unwrapper,
+    open_chars,
+    close_chars,
+    tabideal,
     reserved_vars,
     reserved_compiler_symbols,
     custom_op_var,
 )
 from coconut.util import lazy_regex
-from coconut.compiler.util import lineno, split_at_top_level
+from coconut.compiler.util import lineno, split_at_top_level, close_char_for, find_top_level_assign
 
 # -----------------------------------------------------------------------------------------------------------------------
 # CONSTANTS:
@@ -256,6 +259,8 @@ continuation_start_re = lazy_regex(
     r"(" + "|".join(re.escape(op) for op in continuation_ops) + r"|\.(?=[ \t]*[^\W\d])|(?:and|or)\b)",
     re.U,
 )
+# (including the ones that something else could be meant by anywhere but at the start of a line)
+line_start_op_re = lazy_regex(r"(==|!=|<=|>=|\*\*|//)")
 
 continuation_end_re = lazy_regex(
     r"(?:^|[^\w.])(" + "|".join(re.escape(op) for op in continuation_ops) + r"|(?:and|or)\b)\Z",
@@ -458,11 +463,36 @@ def strip_comment(line):
     return (comment_hold_re.sub("", line) if "#" in line else line).rstrip()
 
 
+def code_end(text):
+    """Get where the code in processed text ends, without any comments, blank lines, or indentation markers after it."""
+    end = None
+    while len(text) != end:
+        end = len(text)
+        text = text.rstrip(indent_chars + " \t\n\x0c")
+        comment_match = comment_hold_re.search(text, text.rfind("\n") + 1)
+        if comment_match:
+            text = text[:comment_match.start()]
+    return end
+
+
+def line_start_op_message(op):
+    """The message for a line that starts with the given operator."""
+    return "a line can't start with '" + op + "'; to continue the expression from the line before, put parentheses around the whole expression"
+
+
 def code_line_at(original, loc):
     """Get (where its code starts, its code without any comment) for the line containing loc."""
     start, end = line_bounds(original, loc)
     code = strip_line(original[start:end])
     return end - len(code), strip_comment(code)
+
+
+def nth_line_start(text, ln):
+    """Get where the line with the given number (counting from 1) starts in text."""
+    start = 0
+    for _ in range(ln - 1):
+        start = text.find("\n", start) + 1 or len(text)
+    return start
 
 
 def line_bounds(original, loc):
@@ -502,6 +532,35 @@ def enclosing_header(original, loc):
     for start, line in previous_lines(original, loc):
         if indentation_of(line) < indent_width:
             return start, line
+    return None
+
+
+# the name of the function that a line starts to define
+def_header_name_re = lazy_regex(
+    r"(?:(?:async|match|addpattern|copyclosure|recursive|yield|case)[ \t]+)*def[ \t]+([^\W\d]\w*)[ \t]*[(\[:]",
+    re.U,
+)
+
+
+def block_starts(original, loc):
+    """Get (start index, line) for the line that loc is in, and then for each of the lines whose blocks it's in, innermost first."""
+    line_start, line_end = line_bounds(original, loc)
+    header = line_start, original[line_start:line_end]
+    while header is not None:
+        yield header
+        header = enclosing_header(original, header[0])
+
+
+def other_function_of(original, bind_loc, loc):
+    """Get the name of the function whose body binds what's at bind_loc, if loc isn't in it, otherwise None."""
+    # (not that of one that has it as a parameter, since unrelated functions often have parameters with the same names)
+    for start, line in block_starts(original, bind_loc):
+        stripped = strip_line(line)
+        if re.match(r"(?:match[ \t]+)?(?:class|data|union)\b", stripped):
+            return None
+        header_match = def_header_name_re.match(stripped)
+        if header_match:
+            return None if start + len(line) > bind_loc or any(start == other_start for other_start, _ in block_starts(original, loc)) else header_match.group(1)
     return None
 
 
@@ -1427,10 +1486,36 @@ def pattern_keyword_arg_message(original, endpoint):
     return None
 
 
+# a class pattern joined with a string in a pattern, as in 'int(n) + "px"' or 'str(key) + ":" + int(value)'
+string_split_re = lazy_regex(
+    strwrapper + r"\d+" + unwrapper + r"[ \t]*\+[ \t]*([^\W\d][\w.]*)\(([^\W\d]\w*)?\)(?![\w.(\[{])"
+    r"|(?<![\w.])([^\W\d][\w.]*)\(([^\W\d]\w*)?\)[ \t]*\+[ \t]*" + strwrapper,
+    re.U,
+)
+
+
+def string_split_message(text, start, end, loc):
+    """Get (message, loc) for a string pattern in text[start:end] with a class pattern that starts at or before loc in it, or None."""
+    for split_match in string_split_re.finditer(text[start:end]):
+        cls_group = 1 if split_match.group(1) else 3
+        cls_loc = start + split_match.start(cls_group)
+        cls, name = split_match.group(cls_group), split_match.group(cls_group + 1) or "_"
+        if cls_loc <= loc:
+            return (
+                "what's joined with a string in a pattern has to be a name, which matches a string (as in '" + name + "')"
+                + ("" if cls == "str" else " or, to convert it, a view pattern in parentheses (as in '(" + cls + " -> " + name + ")', which raises any error that '" + cls + "' does, or '(safe_call$(" + cls + ") -> Expected(" + name + "))', which just doesn't match then)"),
+                cls_loc,
+            )
+    return None
+
+
 def bare_split_message(text, start, end, loc):
     """Get (message, loc, suggestion) for a split pattern in text[start:end] with a name on both sides that ends at or
     before loc, as in 'case x :: rest:' or 'def f(h + t)', or with a class pattern that isn't in brackets that starts before
     loc, as in 'Comment(text) + rest = xs', or with a starred name in it, as in '[first, *_] + [last] = xs', or None."""
+    message_and_loc = string_split_message(text, start, end, loc)
+    if message_and_loc is not None:
+        return message_and_loc
     for split_match in bare_split_re.finditer(text[start:end]):
         if start + split_match.end() > loc or split_match.group(1) in reserved_vars or split_match.group(4) in reserved_vars:
             continue
@@ -2125,8 +2210,9 @@ def closing_bracket(text, start, end):
     return None
 
 
-def unclosed_bracket(text, end):
-    """Get the index of the innermost bracket in text[:end] that isn't closed before end, or None."""
+def unclosed_bracket(text, end, stop_at=None):
+    """Get the index of the innermost bracket in text[:end] that isn't closed before end, or None (including, if stop_at is given, if
+    that character comes after it)."""
     depth = 0
     for i in range(end - 1, -1, -1):
         if text[i] in ")]}":
@@ -2135,6 +2221,8 @@ def unclosed_bracket(text, end):
             if depth == 0:
                 return i
             depth -= 1
+        elif text[i] == stop_at:
+            return None
     return None
 
 
@@ -2694,7 +2782,7 @@ def missing_else_message(original, endpoint):
     if guard_match and not after_matches_test_re.search(top_level_text(guard_match.group(2))):
         message += ", or, since the pattern of a 'matches' test can't have a guard, use " + (
             "a lambda and 'and' (as in 'x => x matches int() and x > 0')" if guard_match.group(1) else "'and' (as in 'x matches int() and x > 0')"
-        )
+        ) + ", or an infix check in the pattern (as in 'Point(`. > 0`, _)')"
     else:
         open_index = unclosed_bracket(original, endpoint)
         advice = None if open_index is None else annotated_guard_advice(original, open_index, endpoint)
@@ -3300,6 +3388,31 @@ def named_type_param_loc(original, open_index):
     return None
 
 
+# the start of a line with the types of a function's parameters, as in 'type(x: int) -> str'
+type_signature_re = lazy_regex(r"type[ \t]*(?:\[[^\[\]\n]*\][ \t]*)?\(")
+
+
+def type_signature_message(original, endpoint):
+    """Get (message, where it points) for a 'type(...) -> <type>' signature with names for its parameters that isn't in a
+    'case def', as in 'type(x: int) -> str' above an ordinary function, or None."""
+    code_start, code = code_line_at(original, endpoint)
+    type_match = type_signature_re.match(code)
+    if type_match is None or in_case_def(original, endpoint):
+        return None
+    close_index = closing_bracket(code, type_match.end(), len(code))
+    if (
+        close_index is None
+        or not re.match(r"[ \t]*->", code[close_index + 1:])
+        or not any(named_param_re.match(param) for param in split_top_level(code[type_match.end():close_index], ","))
+    ):
+        return None
+    return (
+        "a 'type(...) -> <type>' signature can only be in a 'case def' (any other function's types go in its definition, as in"
+        + " 'def f(x: int) -> str')",
+        code_start,
+    )
+
+
 def function_type_message(original, endpoint):
     """Get (message, where it points) for a function type with names or defaults for its parameters that parsing stopped in or at
     the end of, as in 'x: (a: int, b: str = "") -> int', or None."""
@@ -3458,6 +3571,10 @@ def diagnose_parse_error(original, endpoint, get_ln):
     wrong. get_ln converts an index into original into a line number for messages.
     """
     line_start, line_end = line_bounds(original, endpoint)
+    # (if the parser stopped at a comment on a line of its own, what's wrong is whatever comes after it, or that nothing does)
+    while line_end < len(original) and not strip_comment(strip_line(original[line_start:line_end])) and "#" in original[line_start:line_end]:
+        endpoint = line_end + 1
+        line_start, line_end = line_bounds(original, endpoint)
     full_line = original[line_start:line_end]
     line_text_start = line_start + len(full_line) - len(full_line.lstrip(indent_chars + " \t"))
     # point at the start of the line for errors about the line as a whole (if it has anything on it)
@@ -3863,6 +3980,15 @@ def case_def_block_message(original, endpoint):
     if re.match(r"type(?:[ \t]*:|[ \t]+)(?![ \t]*(?:[=(]|\w+[ \t]*[=(\[])).*(?:->|=>)", code, re.U) and len(code_before) <= len("type ") + 1:
         return ("a type signature in a 'case def' is written as 'type(...) -> <type>', with its parameters in parentheses", code_start)
 
+    # type parameters after 'type' instead of after the function's name, as in 'type[T](x: T) -> T'
+    if re.match(r"type[ \t]*\[[^=]*\][ \t]*\(", code) and in_case_def(original, endpoint):
+        header = enclosing_header(original, endpoint)
+        name_match = None if header is None else re.search(r"\bdef[ \t]+(\w+)[ \t]*:", header[1], re.U)
+        return (
+            "the type parameters of a 'case def' go after its name" + (" (as in 'case def " + name_match.group(1) + "[T]:')" if name_match else "") + ", not after 'type'",
+            code_start + code.index("["),
+        )
+
     # a type signature with a body, as in 'type(x: int) -> int = x', or without a return type, as in 'type(x: int):'
     type_match = re.match(r"type[ \t]*\((?:[^()]|\([^()]*\))*\)[ \t]*(?:(->)[^=:]*)?(=(?![=>])|=>|:|\Z)", code)
     if type_match and len(code_before) >= len("type("):
@@ -4144,9 +4270,11 @@ def statement_in_expression_message(original, word_start, word):
         arg_start = word_end + len(space_after)
         arg_end = expression_end(original, arg_start)
         arg = original[arg_start:arg_end]
+        if word == "raise" and re.search(r"(?<![\w.])from\b", arg, re.U):
+            return (message + " (use '(raise)(<exception>, <cause>)' instead)", False)
         message += " (use '(" + word + ")(...)', which " + ("raises" if word == "raise" else "asserts") + " its argument, instead)"
-        # (not for 'raise ... from ...' or 'assert cond, msg', whose arguments don't fit '(raise)(exc, from_exc)' as is)
-        if word == "raise" and re.search(r"(?<![\w.])from\b", arg, re.U) or original.startswith(",", arg_end):
+        # (not for 'assert cond, msg', whose arguments don't fit '(assert)(cond, msg)' as is)
+        if original.startswith(",", arg_end):
             return (message, False)
         return (message, False, (original[word_start:arg_end], "(" + word + ")(" + arg + ")"))
     if re.search(r"(?<![\w.])(?:else|or|and)[ \t]*\Z", before_word, re.U):
@@ -4275,7 +4403,8 @@ def unsupported_implicit_partial_message(original, endpoint):
         if steps[supported][0] == "empty index":
             return (
                 "an index of an implicit partial can't be empty" + (", as in '" + chain + "'" if showable else "")
-                + " (only '.[]' and '.$[]' by themselves, which are the functions that get an item, leave it out)",
+                + " (only '.[]' and '.$[]' by themselves, which are the functions that get an item, leave it out"
+                + ("; for the function that gets an item of '" + chain[1:-2] + "', leave out the '.', as in '" + chain[1:] + "'" if re.match(r"\.\w+\[\]\Z", chain, re.U) else "") + ")",
                 line_start + unsupported_start,
             )
         # a '.' with no attribute after it, as in '.a.[0]' or '.m().(x)'
@@ -4669,10 +4798,11 @@ def unparenthesized_infix_in_section_message(original, endpoint):
 
 def multiple_updates_message(original, endpoint):
     """Explain a ',' after the value of an update section, as in '(.x = 1, .y = 2)' or '(.x = 1, 2)' (an update
-    section makes one update, and a tuple value needs its own parentheses), if that's where the parser stopped,
-    as (message, where the ',' is) or (message, that, suggestion), or else None."""
+    section makes one update, and a tuple value needs its own parentheses), or a ';', as in '(.x = 1; .y = 2)',
+    if that's where the parser stopped, as (message, where the ',' is) or (message, that, suggestion), or else None."""
     comma_loc = endpoint + len(original[endpoint:]) - len(original[endpoint:].lstrip(" \t\x0c"))
-    if not original.startswith(",", comma_loc):
+    sep = original[comma_loc:comma_loc + 1]
+    if sep not in (",", ";"):
         return None
     open_loc = unclosed_bracket(original, endpoint)
     if open_loc is None or original[open_loc] != "(" or not looks_like_update(original[open_loc + 1:endpoint]):
@@ -4681,7 +4811,7 @@ def multiple_updates_message(original, endpoint):
     if close_loc is None or original[close_loc] != ")":
         return None
     contents = original[open_loc + 1:close_loc]
-    updates = [part.strip(" \t\x0c") for part in split_top_level(contents, ",")]
+    updates = [part.strip(" \t\x0c") for part in split_top_level(contents, sep)]
     if updates and not updates[-1]:
         updates.pop()
     if len(updates) > 1 and all(looks_like_update(update) for update in updates):
@@ -4694,7 +4824,47 @@ def multiple_updates_message(original, endpoint):
         if strwrapper in contents or unwrapper in contents:
             return (message + ", as in '(.x = 1) ..> (.y = 2)')", comma_loc, (contents, chained))
         return (message + ": '" + chained + "')", comma_loc, (contents, chained))
+    if sep == ";":
+        return None
+    # (the first of several arguments of a call or partial)
+    before = original[:open_loc]
+    if before.endswith("$") or re.search(r"[\w)\]]\Z", before, re.U) and not hard_keyword_at_end_re.search(before):
+        section = updates[0]
+        can_quote = not any(c in section for c in unquotable_chars)
+        return (
+            "an update section needs its own parentheses next to other arguments, as in '" + ("(" + section + ")" if can_quote else "f((.x = 1), y)") + "'",
+            comma_loc,
+        ) + (((section, "(" + section + ")"),) if can_quote else ())
     return ("expected ')' after the update section's value (a tuple as the value needs its own parentheses, as in '(.x = (1, 2))')", comma_loc)
+
+
+call_open_re = lazy_regex(r"(?<=[\w)\]])\$?\(", re.U)
+
+
+def update_next_to_args_message(original, endpoint):
+    """Get the message for the first update section without its own parentheses that's next to other arguments in a call on the line
+    that the parser stopped on, if it's before where it stopped, as in 'map(.x = 1, xs)' at the start of a statement, where the
+    parser gets to the end (since that could have been an assignment to something that's called), or None."""
+    line_start, _ = line_bounds(original, endpoint)
+    for open_match in call_open_re.finditer(original, line_start, endpoint):
+        close_loc = closing_bracket(original, open_match.end(), len(original))
+        if close_loc is None or original[close_loc] != ")" or hard_keyword_at_end_re.search(original, line_start, open_match.start()):
+            continue
+        args = split_top_level(original[open_match.end():close_loc], ",")
+        if len(args) < 2:
+            continue
+        arg_loc = open_match.end()
+        for i, arg in enumerate(args):
+            arg_end = arg_loc + len(arg)
+            if arg_end > endpoint:
+                break
+            if looks_like_update(arg.strip(" \t\x0c")):
+                if i == 0:
+                    return multiple_updates_message(original, arg_end)
+                op_match = assign_eq_re.search(top_level_text(arg))
+                return update_path_message(original, arg_loc + op_match.start())
+            arg_loc = arg_end + 1
+    return None
 
 
 def match_in_pattern_at(original, endpoint):
@@ -4787,6 +4957,27 @@ def pattern_text_at(original, endpoint):
     return None
 
 
+def destructuring_text_at(original, endpoint):
+    """If the parser stopped partway through the pattern of a destructuring assignment or a 'match <pattern> in <value>:', as in
+    'match A(_) as B(y) = x', or at the start of the block of the latter, get (where the pattern starts, its text, 'match', or
+    None if it doesn't start with that), or None."""
+    match_in_pattern = match_in_pattern_at(original, endpoint)
+    if match_in_pattern is not None:
+        start, end = match_in_pattern
+        return start, original[start:end], "match"
+    code_start, code = code_line_at(original, endpoint)
+    first_word = re.match(r"\w*", code, re.U).group(0)
+    if first_word in hard_keywords:
+        return None
+    end_match = plain_assign_eq_re.search(top_level_text(code))
+    if end_match is None and first_word == "match":
+        end_match = re.search(r"(?<![\w.])in\b", top_level_text(code), re.U)
+    if end_match is None or endpoint > code_start + end_match.start():
+        return None
+    pattern_start = len("match") if first_word == "match" else 0
+    return code_start + pattern_start, code[pattern_start:end_match.start()], first_word if pattern_start else None
+
+
 # what ends a pattern: its guard, or the '=' or ':' after it
 pattern_end_re = lazy_regex(r"(?<![\w.])if\b|(?<![=!<>:])=(?!=)|(?<!:):(?![:=])", re.U)
 # what a pattern with an expression in it has: a view pattern's '->', an infix check's '`', or an '==' or 'is' check
@@ -4807,6 +4998,8 @@ math_pattern_re = lazy_regex(
     r"(?:\A|[(\[{,|=]|(?<!:):|(?<![\w.])(?:and|or))[ \t\x0c]*([\w.]+)[ \t]*(\+|-|\*\*?|//?|%)[ \t]*([\w.]+)[ \t\x0c]*(?=[)\]},|]|(?:and|or)\b|\Z)",
     re.U,
 )
+# a field that has to be equal to something, without the space that keeps '= ==' from being '===', as in 'Point(x===y)'
+field_equality_re = lazy_regex(r"[(,][ \t\x0c]*([^\W\d]\w*)[ \t]*(===)(?!=)", re.U)
 # a check that something isn't something else that starts with 'is not', as in 'case is not None:'
 is_not_pattern_re = lazy_regex(r"(?:\A|[(\[{,|:]|(?<![=<>!])=|(?<![\w.])(?:and|or|not))[ \t\x0c]*(is[ \t]+not[ \t]+(\w[\w.]*))", re.U)
 # a negation with a '!', or one with a 'not' that comes after what binds more tightly than it does
@@ -5029,6 +5222,14 @@ def foreign_pattern_message(original, endpoint):
                 return found
         return None
 
+    equality_match = find(field_equality_re, 2)
+    if equality_match:
+        return (
+            "to match a field that's equal to something, put a space before the '==' (as in '" + equality_match.group(1) + "= ==...')",
+            start + equality_match.start(2),
+            ("===", "= =="),
+        )
+
     # (where 'n when' could just be missing a ',' anywhere else)
     when_match = re.search(r"[ \t](when|where)[ \t]+(?=[^\s,])", top_level_text(text)) if header == "case " else None
     if when_match:
@@ -5036,13 +5237,14 @@ def foreign_pattern_message(original, endpoint):
         example = "case n if n > 0" + (" = <result>" if in_match_expr(original, endpoint) else ":")
         return ("use 'if' instead of '" + when + "' for a case's guard (as in '" + example + "')", start + when_match.start(1), (when, "if"))
 
-    joined_match = find(joined_equality_re, 0) if has_guard else None
+    joined_match = find(joined_equality_re, 0) if has_guard or header == "match" else None
     if joined_match:
         is_start = joined_match.group(1) is not None
         value = joined_match.group(2) or joined_match.group(3) if is_start else joined_match.group(5) or joined_match.group(6)
+        guard = "if s." + ("starts" if is_start else "ends") + "with(" + value + ")"
         return (
-            "a '==' pattern can't be joined to others with '+' (to match a string that " + ("starts" if is_start else "ends") + " with the value of '" + value
-            + "', use a guard, as in '" + (header or "case ") + "s if s." + ("starts" if is_start else "ends") + "with(" + value + ")" + close + "')",
+            "a '==' pattern can't be joined to others with '+' (to match a string that " + ("starts" if is_start else "ends") + " with the value of '" + value + "', use "
+            + ("a guard, as in '" + (header or "case ") + "s " + guard + close if has_guard else "a condition, as in '" + guard + ":") + "')",
             start + joined_match.start(1 if is_start else 4),
         )
 
@@ -5134,6 +5336,15 @@ def foreign_pattern_message(original, endpoint):
             )
         field_match = re.search(r"(?<![\w.])([^\W\d][\w.]*)\((?:[^()]*,)?[ \t\x0c]*([^\W\d]\w*)[ \t]*\Z", text[:comparison_match.start()], re.U)
         if op == "==" and field_match and field_match.group(1) not in hard_keywords:
+            #  (where a '=' followed by a name would match anything instead of checking for equality)
+            value_name = re.match(r"[ \t]*(?!(?:None|True|False)\b)([^\W\d]\w*)(?![\w.(\[" + strwrapper + r"])", text[comparison_match.end():], re.U)
+            if value_name:
+                return (
+                    "to check that a field is equal to a variable, use '= ==' instead of '==' (as in '"
+                    + field_match.group(1) + "(" + field_match.group(2) + "= ==" + value_name.group(1) + ")')",
+                    op_loc,
+                    ("==", "= =="),
+                )
             return ("use '=' instead of '==' to match a field by name (as in '" + field_match.group(1) + "(" + field_match.group(2) + "=1)')", op_loc, ("==", "="))
         name_before = re.search(r"(?:\A|[^\w.])([^\W\d]\w*)[ \t]*\Z", text[:comparison_match.start()], re.U)
         value_after = re.match(r"[ \t]*(-?[\w.]+)[ \t)\],]*\Z", text[comparison_match.end():], re.U)
@@ -5397,7 +5608,7 @@ def foreign_code_message(original, endpoint):
 
     # strings
     found = backtick_string_re.search(code) if code.count("`") >= 2 else None
-    if found and found.start() <= stopped_at and not code.count("`", 0, found.start()) % 2:
+    if found and found.start() <= stopped_at <= found.end() and not code.count("`", 0, found.start()) % 2:
         return ("strings go in quotes, while '`'s call a function (to put a value in a string, use an f-string, as in 'f\"hello {name}\"')", code_start + found.start())
     if stripped_before.endswith(".") and re.search(unwrapper + r"[ \t]+\.\Z", stripped_before) and stripped_after.startswith(strwrapper):
         return ("use '+' instead of '.' to join strings", len(stripped_before) - 1, (".", "+"))
@@ -5493,10 +5704,15 @@ def foreign_code_message(original, endpoint):
     message = matches_pattern_kwd_message(original, endpoint)
     if message is not None:
         return message
+    top_code = top_level_text(code)
     for found in as_type_re.finditer(code):
         if (
             abs(stopped_at - found.start(2)) <= 1 or open_index is None and stopped_at >= found.end()
-        ) and not re.match(r"(?:.*[^\w.])?(?:import|with|except|case|match|for)\b", code[:found.start(2)], re.U):
+        ) and not re.match(r"(?:.*[^\w.])?(?:import|with|except|case|match|for)\b", code[:found.start(2)], re.U) and not (
+            # (nor in a pattern on the left-hand side of an assignment, as in 'data A(x) as B(y) = z')
+            (top_code[found.start(2)] == "a" or re.match(r"[ \t]*[(\[{]", code[found.end():]))
+            and plain_assign_eq_re.search(top_code, found.end())
+        ):
             value, _, type_name = found.groups()
             can_quote = value not in ")]"
             if type_name not in builtin_type_names:
@@ -5871,6 +6087,8 @@ def foreign_block_message(original, endpoint):
         body = top_level_text(code[body_start:])
         # (that ends with an 'if' that has a condition)
         if_match = re.search(r"(?<![\w.])if\b(?!.*(?<![\w.])(?:if|else|then|for|lambda)\b)(?=.*[\w)\]}" + unwrapper + r"]\Z)", body, re.U)
+        if if_match and re.search(r"[^\w.]matches[ \t]", body[:if_match.start()]):
+            return missing_else_message(original, code_start + body_start + if_match.end())
         if if_match and not hard_keyword_at_end_re.search(body) and "=>" not in body:
             example = "def f(n if n > 0)" if not code.startswith("case") else "case(n if n > 0)" if value_def else "case n if n > 0"
             return (
@@ -6328,7 +6546,8 @@ def misread_syntax_message(original, endpoint):
             code_start + match_with_match.start(2),
         )
     match_match = match_assign_block_re.match(code)
-    if match_match and code_start + match_match.end() > endpoint - 1:
+    #  (not the '=' of a keyword argument, as in 'match Point(x=y) in z:')
+    if match_match and code_start + match_match.end() > endpoint - 1 and unclosed_bracket(code, match_match.end(1)) is None:
         pattern, value = match_match.groups()
         return (
             "to run a block if a pattern matches, use 'in' instead of '=' (as in 'match "
@@ -6755,6 +6974,18 @@ def other_mistake_message(original, endpoint):
     found = re.match(r"raise[ \t]+(from)\b", code)
     if found and endpoint <= code_start + found.end():
         return ("expected an exception between 'raise' and 'from'", code_start + found.start(1))
+    found = re.match(r"from\b[ \t]*", stripped_after)
+    if found and stripped_before.endswith(")"):
+        args_start = opening_bracket(original, len(stripped_before) - 1)
+        if args_start is not None and re.search(r"\([ \t]*raise[ \t]*\)[ \t]*\Z", original[:args_start]):
+            cause_start = after_loc + found.end()
+            cause = original[cause_start:expression_end(original, cause_start)]
+            args = original[args_start + 1:len(stripped_before) - 1]
+            is_simple = cause.strip() and args.strip() and not re.search(r",[ \t]*\Z", args)
+            return (
+                "'(raise)' takes what caused the exception as its second argument, rather than after a 'from' (as in '(raise)(<exception>, <cause>)')",
+                after_loc,
+            ) + ((((original[len(stripped_before) - 1:cause_start] + cause), ", " + cause + ")"),) if is_simple else ())
     if re.match(r"del\b", code) and open_index is None:
         if has_space_before and re.search(r"[\w)\]]\Z", stripped_before, re.U) and re.match(r"(?!(?:" + "|".join(hard_keywords) + r")\b)[^\W\d]", stripped_after, re.U):
             return ("expected ',' between what to delete", len(stripped_before))
@@ -6904,6 +7135,15 @@ def other_mistake_message(original, endpoint):
             return ("expected a key before ':'", len(stripped_before) - 1)
         if stripped_after.startswith("**") and stripped_before.endswith(",") and not in_pattern_or_params(original, endpoint):
             return (mixed_braces_error, after_loc)
+        # (a '*' after 'key: value' items, where after other items it would be fine)
+        found = re.match(r"\*(?!\*)(?:[ \t]*([^\W\d][\w.]*)[ \t\x0c\n]*(?=[,}]))?", stripped_after, re.U)
+        if found and stripped_before.endswith(","):
+            dict_pattern = destructuring_text_at(original, endpoint)
+            if dict_pattern is not None:
+                message = brace_pattern_message(original, dict_pattern[0], dict_pattern[0] + len(dict_pattern[1]))
+                if message is not None:
+                    return message
+            return ("a dict can't have a '*' in it (to include all the items of another dict, use '**" + (found.group(1) or "...") + "')", after_loc)
         if stripped_after.startswith("**") and stripped_before.endswith(":"):
             return ("'**' can't come after a key (to include all the items of another dict, put it on its own, as in '{**d, \"a\": 1}')", after_loc)
         if stripped_after.startswith(":") and item_before.strip().startswith("*") and not item_before.strip().startswith("**"):
@@ -7028,7 +7268,14 @@ pattern_after_as_re = lazy_regex(
 )
 # an '==' pattern (with its value as group 1) followed by an operator (as group 2) that can't be in a pattern, with the same spaces on both sides of it
 equality_op_re = lazy_regex(
-    pattern_start_re_str + r"==[ \t]*([\w.]+)(?:[ \t]+(\?\?|//?|%|-|<<|>>|\|>)[ \t]+|(\?\?|//?|%|-|<<|>>|\|>))(?=[\w(\[" + strwrapper + r"])",
+    pattern_start_re_str + r"==[ \t]*([\w.]+(?:\([^()\n]*\)|\[[^\[\]\n]*\]|\.\w+)*)(?:[ \t]+(\?\?|//?|%|-|<<|>>|\|>)[ \t]+|(\?\?|//?|%|-|<<|>>|\|>))(?=[\w(\[" + strwrapper + r"])",
+    re.U,
+)
+
+
+# the 'in' (as group 1) after the pattern of a 'matches' test, up to where the parser stopped, as in '(x matches [a] in xs'
+matches_in_re = lazy_regex(
+    r"(?<![\w.])matches[ \t]+(?:(?!(?:and|or|if|else|for|in)\b)[^,:;=]|==)*(?<!\w)(?<!not )(in)\b(?:(?!(?:and|or|if|else|for)\b)[^,:;=])*\Z",
     re.U,
 )
 
@@ -7065,10 +7312,13 @@ def misplaced_pattern_syntax_message(original, endpoint):
             )
     # (what's between the 'matches' and the 'in' has to be just the pattern)
     item_before = top_before if open_index is None else top_level_text(original[open_index + 1:endpoint])
-    if re.match(r"in\b", stripped_after) and re.search(r"(?<![\w.])matches[ \t]+(?:(?!(?:and|or|if|else|for|in)\b)[^,:])*[^\w.]\Z", item_before, re.U) and not re.search(
-        r"(?<![\w.])for\b", item_before, re.U,
-    ):
-        return ("expected just a pattern after 'matches', without an 'in' (use '<value> matches <pattern>', or a 'match <pattern> in <value>:' block)", after_loc)
+    #  (in parentheses, the parser only stops after the value after the 'in')
+    matches_in = matches_in_re.search(item_before + (" " * (after_loc - endpoint) + "in" if re.match(r"in\b", stripped_after) else ""))
+    if matches_in and not re.search(r"(?<![\w.])for\b", item_before, re.U):
+        return (
+            "expected just a pattern after 'matches', without an 'in' (use '<value> matches <pattern>', or a 'match <pattern> in <value>:' block)",
+            endpoint - len(item_before) + matches_in.start(1),
+        )
 
     # assigning to 'f$', which is valid on its own
     if open_index is None and re.match(r"[^\W\d][\w.]*\$[ \t]*\Z", code_before, re.U) and re.match(r"=(?![=>])", stripped_after):
@@ -7093,6 +7343,8 @@ def misplaced_pattern_syntax_message(original, endpoint):
             )
 
     pattern = pattern_text_at(original, endpoint)
+    if pattern is None or pattern[2] is None:
+        pattern = destructuring_text_at(original, endpoint) or pattern
     if pattern is None:
         return None
     start, text, header = pattern
@@ -7109,10 +7361,12 @@ def misplaced_pattern_syntax_message(original, endpoint):
     if header is None:
         return None
     for found in equality_op_re.finditer(text):
-        if found.end(1) <= stopped <= found.end():
+        # (after a 'match', the parser can go on past the pattern, since what's after it could be just a value)
+        if found.end(1) <= stopped and (stopped <= found.end() or header == "match"):
             op = found.group(2) or found.group(3)
             return (
-                "the value of a '==' pattern needs parentheses around it if it has a '" + op + "' in it (as in '==(" + found.group(1) + " " + op + " ...)')",
+                "the value of a '==' pattern needs parentheses around it if it has a '" + op + "' in it (as in '==("
+                + ("..." if any(c in found.group(1) for c in unquotable_chars) else found.group(1)) + " " + op + " ...)')",
                 start + found.start(2 if found.group(2) else 3),
             )
     for found in operator_pattern_re.finditer(text):
@@ -7186,8 +7440,8 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         op = spaced_op_match.group(1) + ">"
         return ("'" + op + "' can't have a space in it", spaced_op_match.start(), (spaced_op_match.group(0), op))
 
-    # names for the parameters of a function type, as in 'x: (a: int) -> int'
-    message_and_loc = function_type_message(original, endpoint)
+    # names for the parameters of a function type, as in 'x: (a: int) -> int', or a 'case def' signature on its own
+    message_and_loc = type_signature_message(original, endpoint) or function_type_message(original, endpoint)
     if message_and_loc is not None:
         return message_and_loc
 
@@ -7430,6 +7684,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             # (';' can go in square brackets, which it makes a multidimensional array literal, as in '[1, 2; 3, 4]',
             #  and a C-style 'for (...; ...; ...)' loop is explained below)
             if original[open_index] == "(" and not re.search(r"(?<![\w.])for[ \t]*\Z", before[:open_index]):
+                message = multiple_updates_message(original, endpoint)
+                if message is not None:
+                    return message
                 message = "';' separates statements, so it can't go inside parentheses"
                 # (a tuple type in an expression, as in 'cast((int; str), x)')
                 close_index = closing_bracket(original, open_index + 1, len(original))
@@ -7483,7 +7740,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     #  rather than with an expression for it to return (where the parser stops at the end of the function, rather than at
     #  the end of a line with a mistake in it, as in 'assert n <')
     if re.match(r"[ \t\n]*(?:" + closeindent + r"|\Z)", after) and re.search(r"[\n" + closeindent + r"][ \t]*\Z", before):
-        last_loc = len(before.rstrip(" \t\n" + closeindent)) - 1
+        last_loc = code_end(before) - 1
         child = None
         header = enclosing_header(original, last_loc) if last_loc >= 0 else None
         while header is not None and not assign_def_header_re.match(strip_comment(strip_line(header[1]))):
@@ -8095,10 +8352,14 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if stripped_before.endswith("`") and stripped_after.startswith("`"):
         return ("expected a function between the '`'s (an infix call looks like 'a `f` b')", len(original) - len(stripped_after))
 
-    # an unmatched '`', as in 'a `f b' (pairing them up from the end of the line, so the unmatched one is the first)
+    # an unmatched '`', as in 'a `f b' (which is the one after the pairs of them that the parser got past)
     line_code = strip_comment(full_line)
-    if line_code.count("`") % 2 == 1:
-        return ("unmatched '`' (an infix call looks like 'a `f` b')", line_start + line_code.index("`"))
+    backticks = [i for i, c in enumerate(line_code) if c == "`"]
+    if len(backticks) % 2 == 1:
+        first_ind = 0
+        while first_ind + 1 < len(backticks) and line_start + backticks[first_ind + 1] < endpoint:
+            first_ind += 2
+        return ("unmatched '`' (an infix call looks like 'a `f` b')", line_start + backticks[first_ind])
 
     # partial application without a function, as in 'x = $(1)', or iterator slicing without an iterable, as in 'x = $[1:]'
     if expression_start_re.search(before):
@@ -8372,7 +8633,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if re.match(r"![\w(]", stripped_after, re.U) and (not line_before.strip() or prefix_position_re.search(stripped_before)):
         return ("use 'not' instead of '!'", False, ("!", "not"))
     if stripped_before.endswith("==") and after.startswith("="):
-        return ("use '==' (or 'is') instead of '==='", False, ("===", "=="))
+        field_match = re.search(r"(?<!\w)[A-Z]\w*\((?:[^()]*,)?[ \t]*([^\W\d]\w*)[ \t]*==\Z", stripped_before, re.U)
+        for_field = " (or, to match a field that's equal to something, '" + field_match.group(1) + "= ==...')" if field_match else ""
+        return ("use '==' (or 'is') instead of '==='" + for_field, False, ("===", "=="))
     if before.endswith("<") and after.startswith(">") and not before.endswith("<<"):
         # (which joins strings and lists in Haskell and Elixir)
         return ("use '!=' instead of '<>' (or, to join strings or lists, '+')", False, ("<>", "!=") if not re.search(r"[" + unwrapper + r"\]][ \t]*<\Z", before) and not re.match(r">[ \t]*[" + strwrapper + r"\[]", after) else ("<>", "+"))
@@ -8645,6 +8908,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
             or missing_pattern_as_message(original, pattern_start, pattern_end)
             or comprehension_pattern_message(original, pattern_start, pattern_end)
         )
+        # (or 'match ==a + b in x:')
+        if message_and_loc is None and joined_equality_re.search(original[pattern_start:pattern_end]):
+            message_and_loc = foreign_pattern_message(original, pattern_end)
         comma_loc = None if message_and_loc is not None else pattern_missing_comma_loc(original, pattern_start, pattern_end)
         if comma_loc is not None:
             message_and_loc = ("expected ',' between patterns", comma_loc)
@@ -8688,7 +8954,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         pattern_start = line_start + matches_match.end()
         if pattern_start <= endpoint:
             message_and_loc = bare_split_message(original, pattern_start, line_end, endpoint)
-            if message_and_loc is not None and message_and_loc[1] == pattern_start:
+            if message_and_loc is not None and (message_and_loc[1] == pattern_start or message_and_loc == string_split_message(original, pattern_start, line_end, endpoint)):
                 return message_and_loc
             pattern_text = top_level_text(original[pattern_start:expression_end(original, pattern_start)])
             pattern_end = pattern_start + len(matches_pattern_end_re.split(pattern_text, maxsplit=1)[0])
@@ -8700,6 +8966,10 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     # two patterns with nothing between them, as in 'case Node(l r):'
     if kwd in ("case", "match") and not is_variant and in_pattern(original, endpoint):
         pattern_start = line_start + len(full_line) - len(full_line.lstrip(" \t" + indent_chars)) + len(kwd)
+        # (which comes after the 'for' in 'match for <pattern> in <value>:')
+        for_match = re.match(r"[ \t]*for\b", original[pattern_start:line_end]) if kwd == "match" else None
+        if for_match:
+            pattern_start += for_match.end()
         # (the pattern ends at the guard or ':' of a case or the 'in' of a match)
         top_pattern = top_level_text(original[pattern_start:line_end])
         end_match = re.search(r"[^\w.](?:if|in)\b|(?<!:):(?![=:])", top_pattern, re.U) if kwd == "case" else re.search(r"[^\w.]in\b", top_pattern, re.U)
@@ -9164,7 +9434,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         rest_of_line = strip_line(original[endpoint:line_end] if line_before else full_line)
         prev = next(previous_lines(original, endpoint), None)
         # (an operator at the start of the first line of a file or block, as in '|> f')
-        first_op_match = continuation_start_re.match(rest_of_line)
+        first_op_match = continuation_start_re.match(rest_of_line) or line_start_op_re.match(rest_of_line)
         if first_op_match and first_op_match.group(1) != "." and (
             prev is None
             or strip_comment(strip_line(prev[1])).endswith(":")
@@ -9180,12 +9450,9 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 prev_kwd = "def"
             opens_block = prev_stripped.endswith(":") or (prev_kwd == "def" and prev_stripped.endswith("="))
             line_indent = full_line[:len(full_line) - len(full_line.lstrip(indent_chars + " \t"))]
-            continuation_match = continuation_start_re.match(rest_of_line)
+            continuation_match = continuation_start_re.match(rest_of_line) or line_start_op_re.match(rest_of_line)
             if continuation_match and not opens_block:
-                return (
-                    "a line can't start with '" + continuation_match.group(1) + "'; to continue the expression from the line before, put parentheses around the whole expression",
-                    True,
-                )
+                return (line_start_op_message(continuation_match.group(1)), True)
             if opens_block and openindent not in line_indent:
                 if re.search(r"\bwhere[ \t]*:\Z", prev_stripped):
                     prev_kwd = "where"
@@ -9207,6 +9474,22 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 ):
                     # (pointing at the last character of the line, since what comes after it can be a comment)
                     return missing_end_colon_message(prev_code, prev_start + len(prev_code))
+                # (or a line before it is what's indented wrong)
+                stmts, starts = [], []
+                stmt_start = 0
+                err_ind = None
+                for stmt_line in original.split("\n"):
+                    code = strip_comment(strip_line(stmt_line))
+                    if code:
+                        if stmt_start == line_start:
+                            err_ind = len(stmts)
+                        stmts.append((indentation_of(stmt_line), code))
+                        starts.append(stmt_start)
+                    stmt_start += len(stmt_line) + 1
+                misindented = None if err_ind is None else misindented_statement(stmts, err_ind, lambda ind: get_ln(starts[ind]))
+                if misindented is not None:
+                    message, ind = misindented
+                    return (message, code_line_at(original, starts[ind])[0])
                 return ("unexpected indent", True)
 
         # blocks that have to come right after another block
@@ -9495,7 +9778,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         )
 
     # more than one update in an update section, as in '(.x = 1, .y = 2)'
-    updates_message = multiple_updates_message(original, endpoint)
+    updates_message = multiple_updates_message(original, endpoint) or update_next_to_args_message(original, endpoint)
     if updates_message is not None:
         return updates_message
 
@@ -9533,7 +9816,429 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return message_and_loc
 
     # anything else that's likely enough to be worth explaining
-    return other_mistake_message(original, endpoint) or misplaced_pattern_syntax_message(original, endpoint)
+    message = other_mistake_message(original, endpoint) or misplaced_pattern_syntax_message(original, endpoint)
+    if message is not None:
+        return message
+
+    # an expression that goes on on the next line without parentheses, where the parser got to the end of the line, since its operator
+    #  could have been being defined, as in 'assert f(x)' followed by '== (1, 2)'
+    code_start, code = code_line_at(original, endpoint)
+    continuation_match = continuation_start_re.match(code) or line_start_op_re.match(code)
+    if continuation_match and next(previous_lines(original, endpoint), None) is not None:
+        return (line_start_op_message(continuation_match.group(1)), code_start)
+    return None
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# BRACKETS AND INDENTATION:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+class Bracket(object):
+    """An opening bracket in some code, and the one that closes it, if any."""
+    __slots__ = ("char", "ln", "col", "indent", "ends_line", "close_ln", "close_col", "close_lines_up")
+
+    def __init__(self, char, ln, col, line):
+        self.char = char
+        # (these all count from 0)
+        self.ln = ln
+        self.col = col
+        self.indent = len(line) - len(line.lstrip())
+        self.ends_line = not strip_comment(line[col + 1:])
+        self.close_ln = self.close_col = None
+        self.close_lines_up = False
+
+    def lines_up_with(self, char, line):
+        """Whether the given line, which starts with the given closing bracket, looks like that's what's supposed to close this."""
+        return self.ends_line and close_char_for(self.char) == char and self.indent == len(line) - len(line.lstrip())
+
+
+line_string_regex = lazy_regex(r"""(?<![^\W\d])([rbfutRBFUT]{0,2})("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|#""")
+keywords_after_string = frozenset(("if", "else", "for", "and", "or", "in", "is", "not", "as", "then", "where", "from", "matches", "async", "with"))
+
+
+def find_unclosed_string(line, open_col):
+    """Get the column of the quote of the string that's likely what isn't closed in the given line, where the string that isn't closed if
+    they're paired up from the start of the line is at open_col, since leaving out a quote makes every quote after it start a string
+    instead of ending one, or the other way around, as in 'f("a, "b")', where what's right after the '"a, "' is a name."""
+    for match in line_string_regex.finditer(line, 0, open_col):
+        if match.group(2) is None:
+            break
+        after_match = re.match(r"\w+", line[match.end():], re.U)
+        if after_match and after_match.group() not in keywords_after_string:
+            return match.start(2)
+        # (as in 'f(a", "b")', where the '"' before the ', ' is what isn't matched)
+        last_match = re.search(r"\w+\Z", line[:match.start(2)], re.U)
+        if last_match and last_match.group() not in keywords_after_string and last_match.group().lower() not in ("return", "yield", "assert", "case", "raise", "await", "import", "lambda"):
+            return match.start(2)
+    return open_col
+
+
+def is_meant_to_close(lines, bracket, ln):
+    """Whether the given line starts with what looks like it's supposed to close the given bracket, with everything in between indented
+    like it's in it."""
+    line = lines[ln]
+    code = line.lstrip()
+    return (
+        code[:1] == close_char_for(bracket.char)
+        and len(line) - len(code) == bracket.indent
+        and not any(line.strip() and len(line) - len(line.lstrip()) <= bracket.indent for line in lines[bracket.ln + 1:ln])
+    )
+
+
+def misplaced_bracket(lines, get_ln, err_ln=None, err_col=None):
+    """Find the bracket that's likely wrong in the given lines of processed source from how the lines are indented, given where there's a
+    closing bracket that doesn't go with the last opening one that isn't closed (or None, for when there's an opening one that never
+    gets closed), since the mistake is often in a line before that, as in
+
+        x = (
+            f(a, b
+        )
+
+    Returns (message, its line, its column), where the line and column count from 0, or None if there's nothing to go by. get_ln converts
+    an index into lines into a line number for messages."""
+    opens = []
+    all_closed = []
+    closed_in = {}  # {how many are still open: the ones closed inside of them}
+    for ln, line in enumerate(lines):
+        code = strip_comment(line)
+        for col, char in enumerate(code):
+            if char in open_chars:
+                opens.append(Bracket(char, ln, col, code))
+            elif char in close_chars:
+                starts_line = not code[:col].strip()
+                if starts_line and opens and not opens[-1].lines_up_with(char, code):
+                    for outer in opens[:-1][::-1]:
+                        if outer.lines_up_with(char, code):
+                            inner = opens[-1]
+                            if inner.ln == ln:
+                                break
+                            return (
+                                "unclosed open '" + inner.char + "' (the '" + char + "' on line " + str(get_ln(ln))
+                                + " looks like it goes with the '" + outer.char + "' on line " + str(get_ln(outer.ln)) + ")",
+                                inner.ln, inner.col,
+                            )
+                if (ln, col) == (err_ln, err_col):
+                    is_shifted = starts_line and any(
+                        closed.lines_up_with(char, code) and is_meant_to_close(lines, closed, ln) for closed in closed_in.get(len(opens), ())
+                    )
+                    # (the first one that closed something too early makes the ones after it do that too)
+                    for closed in all_closed if is_shifted else ():
+                        close_ln = next((i for i in range(closed.close_ln + 1, ln + 1) if is_meant_to_close(lines, closed, i)), None)
+                        if closed.ends_line and not closed.close_lines_up and close_ln is not None:
+                            return (
+                                "unmatched close '" + char + "' (or else the one on line " + str(get_ln(close_ln)) + " is, since this one closes the '"
+                                + closed.char + "' on line " + str(get_ln(closed.ln)) + ")",
+                                closed.close_ln, closed.close_col,
+                            )
+                    return None
+                if opens:
+                    closed = opens.pop()
+                    closed.close_ln, closed.close_col, closed.close_lines_up = ln, col, starts_line and closed.lines_up_with(char, code)
+                    closed_in.setdefault(len(opens), []).append(closed)
+                    all_closed.append(closed)
+    return None
+
+
+def starts_block(code):
+    """Whether the given statement ends in the ':' or '=' that starts a block."""
+    return code.endswith(":") or assign_def_header_re.match(code) is not None
+
+
+def misindented_statement(stmts, err_ind, get_ln):
+    """Find the statement that's likely indented wrong, given the (width of its indentation, code without any comment) of each statement and
+    the index of the one that's indented in a way that it can't be, since the mistake is often in one before that, as in
+
+        if x:
+                y = 1
+            z = 2
+
+    Returns (message, the index of the statement), or None if there's nothing to go by. get_ln converts an index into stmts into a line
+    number for messages."""
+    width = stmts[err_ind][0]
+    prev_ind = err_ind - 1
+
+    def usual_step(first_ind):
+        """How much blocks are usually indented by, going by the ones other than the one that the given statement is the first one in and its own."""
+        steps = {}
+        for ind in range(1, len(stmts)):
+            step = stmts[ind][0] - stmts[ind - 1][0]
+            if step > 0 and ind not in (first_ind, first_ind + 1, err_ind):
+                steps[step] = steps.get(step, 0) + 1
+        return min(steps, key=lambda step: (-steps[step], step)) if steps else tabideal
+
+    if width < stmts[prev_ind][0]:
+        header_ind = prev_ind
+        while header_ind >= 0 and stmts[header_ind][0] >= width:
+            header_ind -= 1
+        if header_ind < 0:
+            return None
+        header_width = stmts[header_ind][0]
+        # (as in a 'match x:' followed by a 'case' that isn't indented, which is in the block that this is supposed to be in)
+        if header_ind and stmts[header_ind - 1][0] == stmts[header_ind][0] and starts_block(stmts[header_ind - 1][1]):
+            code = stmts[header_ind - 1][1]
+            return "expected an indented block after '" + (block_keyword_of(code) or code.split()[0]) + "' on line " + str(get_ln(header_ind - 1)), header_ind
+        # (as in a 'match x:' that's indented by one space less than what comes after it)
+        outer_ind = header_ind - 1
+        while outer_ind >= 0 and stmts[outer_ind][0] >= header_width:
+            outer_ind -= 1
+        if outer_ind >= 0 and width - stmts[outer_ind][0] == usual_step(outer_ind + 1) != header_width - stmts[outer_ind][0]:
+            return "expected more indentation (line " + str(get_ln(err_ind)) + " looks like it's in the same block, but it's indented by more)", header_ind
+        if (
+            width - header_width == usual_step(header_ind + 1) != stmts[header_ind + 1][0] - header_width
+            # (it's the only statement that's indented by that much, except for ones that are supposed to be in its own block)
+            and (
+                all(stmt_width > stmts[header_ind + 1][0] for stmt_width, _ in stmts[header_ind + 2:err_ind])
+                or starts_block(stmts[header_ind + 1][1]) and stmts[header_ind + 2][0] == stmts[header_ind + 1][0]
+            )
+        ):
+            if stmts[header_ind + 1][1].startswith("="):
+                return "expected something to assign to before '='", header_ind + 1
+            return "unexpected indent (line " + str(get_ln(err_ind)) + " looks like it's in the same block, but it's indented by less)", header_ind + 1
+        return None
+
+    prev_width, prev_code = stmts[prev_ind]
+    if starts_block(prev_code) or prev_ind < 1:
+        return None
+    before_width, before_code = stmts[prev_ind - 1]
+    looks_like = "line " + str(get_ln(err_ind)) + " looks like it's in the same block, but it's indented by more"
+    # (as in a 'def f(x):' followed by a line that isn't indented by enough)
+    if before_width < prev_width and starts_block(before_code):
+        if width - before_width == usual_step(prev_ind) != prev_width - before_width:
+            return "expected more indentation (" + looks_like + ")", prev_ind
+        return None
+    # (as in one line that isn't indented in the middle of a block, where everything after it still is)
+    if before_width >= width and not definition_start_re.match(prev_code) and err_ind + 1 < len(stmts) and stmts[err_ind + 1][0] >= width:
+        same_ind = prev_ind - 1
+        while same_ind >= 0 and stmts[same_ind][0] > width:
+            same_ind -= 1
+        if same_ind >= 0 and stmts[same_ind][0] == width:
+            return "expected more indentation (" + looks_like + ", as is line " + str(get_ln(same_ind)) + ")", prev_ind
+    return None
+
+
+definition_start_re = lazy_regex(r"@|(?:(?:async|match|addpattern|copyclosure|recursive|yield|case)[ \t]+)*(?:def|class|data|union)\b")
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# FORMAT STRINGS:
+# -----------------------------------------------------------------------------------------------------------------------
+
+f_str_start_re = lazy_regex(r"[a-zA-Z]{1,3}[\"']")
+# the text of a format string outside of its replacement fields, up to the next character that could end it
+f_str_text_re = lazy_regex(r"""\\N\{[^{}"'\n]*\}|\\[^{}]|[^{}"'\n\\]+|.""", re.S)
+f_str_conversion_re = lazy_regex(r"""!([ \t]*[^\s:{}"'!]*[ \t]*)""")
+f_str_expr_token_re = lazy_regex(r"""(?P<space>[ \t\x0c\n]+)|(?P<comment>#[^\n]*)|(?P<name>\w+)|(?P<quote>["'])|(?P<op>!=|.)""", re.U | re.S)
+unclosed_f_str_field_message = "unclosed open '{' in format string (escape braces by doubling to '{{' and '}}')"
+
+
+def loc_to_line_col(source, loc):
+    """Get the 0-based (line, column) of a location in the source."""
+    return source.count("\n", 0, loc), loc - (source.rfind("\n", 0, loc) + 1)
+
+
+def line_col_to_loc(source, line, col):
+    """Get the location in the source of a 0-based line and column."""
+    loc = 0
+    for _ in range(line):
+        loc = source.index("\n", loc) + 1
+    return loc + col
+
+
+def not_f_str_expr_message(text):
+    """Say why the given code (without any strings or comments), which can be the value of an assignment, can't be a format string's
+    expression, or return None."""
+    if len(split_top_level(text, ";")) > 1:
+        return "';' separates statements, so it can't go in a format string's expression"
+    if find_top_level_assign(text) != -1:
+        return "'=' assigns in a statement, so it can't go in a format string's expression (use '==' to compare, or '(name := value)' to assign)"
+    if text.startswith("*"):
+        return "a starred expression has to be in a tuple, list, or call (for a tuple, add a comma, as in '{*x,}')"
+    return None
+
+
+class FStrScanner(object):
+    """Finds the expressions of the format string whose first quote is at start in source, which is code as it was written, and
+    what's wrong with its text or the brackets in it, if anything, as an error with a message, a loc, and an endpoint. If it has a
+    mistake in it, a quote like its own in an expression can either start a string there, as in f"{d["a"]}", or end the format string
+    because there's a '}' missing, as in f"{x". quoted_string_regex matches a whole string."""
+
+    def __init__(self, source, start, raw, quoted_string_regex, is_valid=False):
+        self.source = source
+        self.start = start
+        self.raw = raw
+        self.quoted_string_regex = quoted_string_regex
+        self.is_valid = is_valid  # whether everything in it is known to be closed
+        self.quote = source[start] * (3 if source.startswith(source[start] * 3, start) else 1)
+        self.exprs = []  # the (start, end) of each expression
+        self.fields = []  # where each replacement field that we're in starts
+        self.message = self.loc = self.endpoint = None
+        self.reached_end = False  # whether it's the end of the source that's the problem
+        self.scan_text(start + len(self.quote))
+
+    def found(self, message, loc, endpoint=None):
+        """Record what's wrong."""
+        self.message = message
+        self.loc = loc
+        self.endpoint = loc + 1 if endpoint is None else endpoint
+
+    def scan_text(self, i):
+        """Scan everything from i, which isn't in an expression, to the end of the format string."""
+        source, quote = self.source, self.quote
+        while i is not None and i < len(source):
+            if source.startswith(quote, i):
+                if self.fields:
+                    self.found(unclosed_f_str_field_message, self.fields[-1])
+                return
+            char = source[i]
+            if char == "\n" and len(quote) == 1:
+                if self.fields:
+                    self.found(unclosed_f_str_field_message, self.fields[-1])
+                return
+            # (as in Python, there aren't any escaped braces in format specs)
+            if char in "{}" and not self.fields and source[i + 1:i + 2] == char:
+                i += 2
+            elif char == "{":
+                self.fields.append(i)
+                if len(self.fields) > 3:
+                    self.found("format specifications can only be nested two deep, as in f'{x:{y:{z}}}'", i)
+                    return
+                i = self.scan_expr(i + 1)
+            elif char == "}":
+                if not self.fields:
+                    self.found("single '}' in format string (escape braces by doubling to '{{' and '}}')", i)
+                    return
+                self.fields.pop()
+                i += 1
+            else:
+                match = f_str_text_re.match(source, i)
+                # (a raw string can't have an escape with braces in it)
+                i = i + 1 if self.raw and match.group().startswith("\\N{") else match.end()
+        if i is not None:
+            self.reached_end = True
+            if self.fields:
+                self.found(unclosed_f_str_field_message, self.fields[-1])
+
+    def scan_expr(self, start):
+        """Scan the expression from start and what comes after it, up to the format spec or the end of the replacement field. Returns
+        where that is, or None if there's something wrong."""
+        source, quote = self.source, self.quote
+        field_start = self.fields[-1]
+        opens = []
+        # (whether something that could be a value was right before this)
+        after_operand = had_newline = False
+        comment = nested_str = None
+        i = start
+        while i < len(source):
+            match = f_str_expr_token_re.match(source, i)
+            kind, text = match.lastgroup, match.group()
+            if kind == "space":
+                had_newline = had_newline or "\n" in text
+            elif kind == "comment":
+                comment = i
+            elif kind == "quote":
+                str_match = self.quoted_string_regex.match(source, i)
+                if str_match is None or source.startswith(quote, i) and (
+                    after_operand and not self.is_valid
+                    # (as in the """ after '{x' that ends the format string and starts another)
+                    or not str_match.group().startswith(quote)
+                ):
+                    if source.startswith(quote, i):
+                        self.found_unclosed(opens)
+                    else:
+                        self.found(
+                            "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)"
+                            if not source.startswith(text * 3, i) else "unclosed string (nothing closes the " + text * 3 + " here)",
+                            i,
+                        )
+                    return None
+                if source.startswith(quote, i) and "}" in str_match.group():
+                    nested_str = i
+                i = str_match.end()
+                after_operand = had_newline = False
+                continue
+            # (as in a triple-quoted string with '{x' on one line of it)
+            elif kind == "name" and had_newline and after_operand and not opens and text not in hard_keywords + ("matches", "then"):
+                break
+            elif text in open_chars:
+                opens.append(i)
+            elif text == "}" and not opens or text in ("!", ":") and not opens:
+                return self.scan_field_end(start, i)
+            elif text in close_chars:
+                if not opens:
+                    self.found("unmatched close '" + text + "'", i)
+                    return None
+                open_loc = opens.pop()
+                if close_char_for(source[open_loc]) != text:
+                    self.found("mismatched open '" + source[open_loc] + "' and close '" + text + "'", open_loc, i + 1)
+                    return None
+            if kind not in ("space", "comment"):
+                # (a prefix is part of the string after it)
+                is_prefix = re.match(r"[a-zA-Z]{1,3}[\"']", source[i:i + 4]) is not None and all(char in "bdfrtuBDFRTU" for char in text)
+                after_operand = text in close_chars or kind == "name" and text not in hard_keywords + ("matches", "then") and not is_prefix
+                had_newline = False
+            i = match.end()
+        else:
+            self.reached_end = True
+        if nested_str is not None and len(quote) == 1:
+            self.found("unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", nested_str)
+        elif comment is not None and quote in source[comment:].split("\n", 1)[0]:
+            self.found("unclosed open '{' in format string (the '#' after it starts a comment, which goes on until the end of the line)", field_start)
+        else:
+            self.found_unclosed(opens)
+        return None
+
+    def found_unclosed(self, opens):
+        """Record that the last of the given brackets, or else the replacement field, isn't closed."""
+        if opens:
+            self.found("unclosed open '" + self.source[opens[-1]] + "'", opens[-1])
+        else:
+            self.found(unclosed_f_str_field_message, self.fields[-1])
+
+    def scan_field_end(self, start, end):
+        """Scan what comes after the expression from start to end. Returns where what's after that is, or None if there's something wrong."""
+        self.exprs.append((start, end))
+        if not self.source[start:end].strip():
+            self.found("empty expression in format string", self.fields[-1], end + 1)
+            return None
+        if self.source[end] == "!":
+            match = f_str_conversion_re.match(self.source, end)
+            if match.group(1).rstrip() not in ("r", "s", "a"):
+                self.found("invalid conversion '" + match.group().strip() + "' in format string (expected '!r', '!s', or '!a')", end, end + len(match.group().rstrip()))
+                return None
+            end = match.end()
+            if self.source[end:end + 1] not in (":", "}"):
+                self.found(unclosed_f_str_field_message, self.fields[-1])
+                return None
+        # (the end of the field is left for scan_text)
+        return end + 1 if self.source[end] == ":" else end
+
+
+# -----------------------------------------------------------------------------------------------------------------------
+# ANYTHING ELSE:
+# -----------------------------------------------------------------------------------------------------------------------
+
+
+unexpected_token_re = lazy_regex(
+    r"[^\W\d]\w*|\d[\w.]*|(?:[^\W\d]\w*)?" + strwrapper + r"\d+" + unwrapper + r"|\\?\\\d+" + unwrapper + r"|[()\[\]{},;`]|[^\s\w()\[\]{},;`" + strwrapper + r"]+",
+    re.U,
+)
+
+
+def unexpected_token(original, endpoint):
+    """Get (a message about what's at endpoint, which is as far as parsing the processed source original got, where that is) for when
+    there's nothing better to say."""
+    # (the parser can stop partway through a name, as when it starts with a keyword)
+    word_start = endpoint - len(re.search(r"\w*\Z", original[line_bounds(original, endpoint)[0]:endpoint], re.U).group(0))
+    if re.match(r"\w", original[endpoint:endpoint + 1], re.U) and re.match(r"[^\W\d]", original[word_start:word_start + 1], re.U):
+        endpoint = word_start
+    # (in brackets, the next token can be on the next line)
+    loc = endpoint + len(original[endpoint:]) - len(original[endpoint:].lstrip(" \t\x0c"))
+    token_match = unexpected_token_re.match(original, loc)
+    token = "" if token_match is None else token_match.group(0).rstrip(indent_chars)
+    if not token or token.startswith("#"):
+        return "unexpected end of the line", code_end(original[:loc])
+    return "unexpected string" if strwrapper in token else "unexpected '" + token + "'", loc
 
 
 def get_ln_func(adjust, original):

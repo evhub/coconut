@@ -27,6 +27,7 @@ import re
 import shutil
 import functools
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
@@ -4655,6 +4656,79 @@ async def main() -> None:
     bad11: int = af(1)  # ERR
 '''
 
+composition_snip = '''
+import typing
+def show(x: int) -> str = str(x)
+def inc(x: int) -> int = x + 1
+def shout(x: str) -> str = x + "!"
+def find(x: int) -> int? = x or None
+def pair(x: int) -> (int; str) = (x, str(x))
+def add_len(x: int, y: str) -> int = x + len(y)
+def words(x: str) -> str[] = x.split()
+def join(xs: list[str]) -> str = " ".join(xs)
+class Num:
+    def __init__(self, x: int):
+        self.x = x
+    def plus(self, y: int) -> int = self.x + y
+class FromAny(typing.Any):
+    def __init__(self, x: int, y: int): ...
+
+# functions that don't go together
+f1 = show ..> inc  # ERR
+f2 = inc <.. show  # ERR
+f3 = show .. show  # ERR
+f4 = inc ..> show ..> inc  # ERR
+f5 = inc .. show .. inc  # ERR
+f6 = inc ..> inc ..> inc ..> shout ..> shout  # ERR
+f7 = inc ..> inc ..> show ..> show ..> shout ..> shout ..> shout ..> shout  # ERR
+f8 = (..>)(show, inc)  # ERR
+f9 = (<..)(inc, show)  # ERR
+f10 = show ..?> inc  # ERR
+f11 = Num ..> shout  # ERR
+f12 = show ..> Num  # ERR
+f13 = Num(1).plus ..> shout  # ERR
+f14 = show ..> (x => x + 1)  # ERR
+f15 = show ..> .no_such_method()  # ERR
+f16 = words ..> inc  # ERR
+f17 = words ..> len ..> shout  # ERR
+f18 = words ..> " ".join ..> inc  # ERR
+f19 = inc ..> shout ..*> add_len  # ERR
+f20 = [1, 2] |> map$(show ..> inc) |> list  # ERR
+f21 = ["a"] |> sorted$(key=(shout ..> inc))  # ERR
+f22 = ["a"] |> filter$(shout ..> inc) |> list  # ERR
+f23 = (
+    inc  # MYPY
+    ..> show
+    ..> words
+    ..> inc  # PYRIGHT
+)
+f24 = max ..> show ..> inc  # ERR
+f25 = 5 ..> inc  # ERR
+
+# functions that do
+g1: int -> str = inc ..> inc ..> show ..> shout
+g2: int -> str = show ..> words ..> map$(shout) ..> list ..> join
+g3: str -> str = words ..> max$(key=len) ..> shout
+g4: str -> str = words ..> sorted$(key=.lower()) ..> .[0] ..> shout
+g5: int -> int? = find ..?> inc
+g6: int -> int = pair ..*> add_len
+g7: str -> int = int ..> abs ..> inc
+g8: int -> int = Num ..> .plus(1) ..> inc
+g9: str -> dict[str, int] = words ..> zip$(?, [1, 2]) ..> dict
+g10: str -> int = words ..> lift(zip)(ident, map$(len)) ..> dict ..> .values() ..> sum
+g11 = [inc, inc] |> reduce$((..), ?, inc)
+g12: int -> str = inc ..> inc ..> inc ..> inc ..> inc ..> inc ..> inc ..> show
+g13 = max ..> inc
+g13(1, 2)
+g14 = min ..> str ..> shout
+g14([1, 2])
+g15: int -> typing.Any = pair ..> (.[1]) ..> words ..*> print ..> print
+g16: int -> int? = inc ..> find ..?> inc ..> ident
+g17: int -> FromAny = FromAny$(?, 1)  # (a class that inherits from an unknown one could be anything)
+g18: int -> str = FromAny$(?, 1) ..> str ..> shout
+g12("a")  # ERR
+'''
+
 data_ops_snip = '''
 data vector(*pts):
     """Immutable n-vector."""
@@ -5350,6 +5424,11 @@ def rm_path(path, allow_keep=False):
         return
     try:
         if os.path.isdir(path):
+            if WINDOWS:
+                # (Windows can't delete read-only files, which Git makes)
+                for dirpath, _, filenames in os.walk(path):
+                    for filename in filenames:
+                        os.chmod(os.path.join(dirpath, filename), stat.S_IREAD | stat.S_IWRITE)
             shutil.rmtree(path)
         elif os.path.isfile(path):
             os.remove(path)
@@ -6575,8 +6654,11 @@ for i in range(20):
             write_files("mixed", {"a.coco": "x = 1"})
             with open(os.path.join(package_dir, "mixed", "__init__.py"), "w"):
                 pass
-            stdout, stderr, retcode = call_output(["coconut", os.path.join(package_dir, "mixed"), "--strict"], color=False)
-            assert retcode == 0 and "missing __init__" not in "".join(stdout + stderr), (stdout, stderr)
+            #  (and neither is one in a folder of tests for pytest)
+            write_files("tests", {"test_a.coco": "x = 1", "b_test.coco": "x = 1"})
+            for directory in ("mixed", "tests"):
+                stdout, stderr, retcode = call_output(["coconut", os.path.join(package_dir, directory), "--strict"], color=False)
+                assert retcode == 0 and "missing __init__" not in "".join(stdout + stderr), (stdout, stderr)
         finally:
             shutil.rmtree(package_dir)
 
@@ -6612,6 +6694,13 @@ for i in range(20):
             ["coconut", "-c", "import inspect\n('__file__' in globals(), inspect.getmodule(compile('1', 'x', 'exec'))) |> print"],
             assert_output="(False, None)",
         )
+        # (what's used without being defined is reported, since, unlike in the interpreter, nothing after the code can define it)
+        undefined_code = "def f(x) = x + undefined_name\nprint(reload is not None)"
+        for args, stdin in ((["-c", undefined_code], None), ([], undefined_code.encode("utf-8"))):
+            stdout, stderr, _ = call_output(["coconut"] + args, stdin=stdin)
+            assert "found undefined name 'undefined_name'" in "".join(stderr), stderr
+            assert "'reload'" not in "".join(stderr), stderr
+            assert "True" in "".join(stdout), stdout
 
     def test_code_path_order(self):
         # as in Python, the current directory comes first when running code that isn't in a file, but not when running a script
@@ -7663,6 +7752,19 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
             finally:
                 shutil.rmtree(pyright_dir)
 
+        def test_pyright_src_layout(self):
+            # a project's tests can import the package in its src folder without it being installed, as when running Pyright in the project
+            with using_temp_files({
+                "pyproject.toml": "[tool.coconut]\ntarget = '3.10'\n",
+                "src/shapes/__init__.py": "",
+                "src/shapes/area.py": "def area(w: int, h: int) -> int:\n    return w * h\n",
+                "tests/helpers/__init__.py": "z: int = 1\n",
+                "tests/test_area.coco": "from shapes.area import area\nfrom tests.helpers import z\ny: str = area(z, 2)\n",
+            }) as temp_dir:
+                stdout, stderr, retcode = call_output(["coconut", os.path.join(temp_dir, "tests"), "--pyright"], color=False)
+                output = "".join(stdout + stderr)
+                assert retcode == 1 and re.findall(r"(\w+\.coco:[0-9]+): error:", output) == ["test_area.coco:3"], output
+
         def test_pyright_threads(self):
             from coconut.command.command import Command
             from coconut.command.util import get_default_pyright_threads
@@ -7914,6 +8016,15 @@ print('{"generalDiagnostics": ["no threads"]}')
                         write(src_dir, "watch_test_pkg/middle.coco", "def g(x: int) = b''\nh = 1\n")
                         output = get_output(1)
                         assert output == ([], ["2 other files (3 errors, none new)."]), (output, watch.read_log())
+                        # when all of a saved file's errors are gone, that's shown, once
+                        write(src_dir, "watch_test_pkg/unrelated.coco", "z: str = ''\n")
+                        errors, checked = get_output(1)
+                        assert errors == [] and len(checked) == 1 and checked[0].endswith("unrelated.py (no errors)."), (checked, watch.read_log())
+                        write(src_dir, "watch_test_pkg/unrelated.coco", "z: str = 'a'\n")
+                        watch.wait_for("a saved file to compile", lambda: "Compiled to" in watch.read_log()[seen[0]:])
+                        write(src_dir, "watch_test_pkg/unrelated.coco", "z: str = 1\n")
+                        watch.wait_for("a saved file's errors", lambda: "unrelated.coco:1: error:" in watch.read_log()[seen[0]:])
+                        assert "Checked" not in watch.read_log()[seen[0]:], watch.read_log()
 
                         watch.stop(retcode=1)
             finally:
@@ -8521,6 +8632,11 @@ from .missing import *
             finally:
                 shutil.rmtree(data_snip_dir)
 
+        def test_composition_type_check(self):
+            # (every function in a composition has to take what the one before it returns, as far as type checkers can tell for
+            #  generic and overloaded functions, though MyPy only says which line the composition starts on)
+            self.check_data_snip_errors(composition_snip)
+
         def test_data_ops_type_check(self):
             # (data types replace tuple's +, *, and reversed *, so their own can take and return anything, though MyPy
             #  still checks them against tuple's if there's another base class that they could really not match)
@@ -8815,6 +8931,25 @@ from .missing import *
             finally:
                 shutil.rmtree(run_dir)
 
+    def test_site_install(self):
+        from coconut.command import command
+        from coconut.exceptions import CoconutException
+        get_python_lib = command.get_python_lib
+        with using_temp_files({"site_dir/other.pth": ""}) as temp_dir:
+            site_dir = os.path.join(temp_dir, "site_dir")
+            command.get_python_lib = lambda: site_dir
+            try:
+                command.Command().site_install()
+                assert sorted(os.listdir(site_dir)) == ["other.pth", "zcoconut.pth", "zcoconut.start"]
+                # (adding a directory does what Python does for the ones that it has when it starts)
+                call_python(["-c", "import site, sys; site.addsitedir(" + ascii(site_dir) + "); assert 'coconut.api' in sys.modules"])
+                command.Command().site_uninstall()
+                assert os.listdir(site_dir) == ["other.pth"]
+                with pytest.raises(CoconutException):
+                    command.Command().site_uninstall()
+            finally:
+                command.get_python_lib = get_python_lib
+
     def test_module_arg_with_auto_compilation(self):
         # what automatic compilation does in the process that runs the module, as with --site-install, has to be the same as what
         #  -m does, without compiling, or warning about, anything twice
@@ -8899,7 +9034,7 @@ elif "exit" in sys.argv:
             err_coco = os.path.join(err_dir, "cached_parse_errors_test.coco")
             with open(err_coco, "w") as err_file:
                 err_file.write('x = {\n    "a": 1\n    "b": 2,\n}\n')
-            # recompiling using the parsing cache should give the same parse error (rather than, e.g., a bare "parsing failed")
+            # recompiling using the parsing cache should give the same parse error (rather than, e.g., one that just says what's unexpected)
             errors = []
             for _ in range(3):
                 stdout, stderr, retcode = call_output(["coconut", err_coco, "--no-write"], color=False)
@@ -9664,7 +9799,14 @@ assert not imported, imported
                     assert "mixed_pkg/sub/b.coco\", line 2\n" in output, output
                     assert "SyntaxError: found undefined name 'missing'" in output, output
                     # (where a Python test file that imports Coconut code gets an error from is shown in terms of the source too)
-                    assert "\nmixed_pkg/a.coco:1: in <module>\n    from .sub.b import id_\n" in output, output
+                    #  (without how it was imported)
+                    assert "\nmixed_pkg/a.coco:1: in <module>\n    from .sub.b import id_\nE  " in output and "importlib" not in output, output
+
+                # Coconut's own functions aren't in tracebacks, so it's the function that called one that's shown in full
+                write("sub/b.coco", "def id_(x) = (raise)(ValueError(x))\n")
+                output = run_pytest(1).replace(os.sep, "/")
+                assert "\nx = 4\n\n>   def id_(x) = (raise)(ValueError(x))\nE   ValueError: 4\n\nmixed_pkg/sub/b.coco:1: ValueError\n" in output, output
+                assert "__coconut__" not in output, output
 
         def test_pytest_plugin_fixtures(self):
             # conftest.py (which can use Coconut modules, compiled in-place like any others) and fixtures that can't be found
@@ -9702,6 +9844,25 @@ assert not imported, imported
                 test_path = os.path.join(temp_dir if WINDOWS else os.path.realpath(temp_dir), "test_fix.coco")
                 assert lines[start:start + len(expected)] == [line.format(path=test_path) for line in expected], stdout
                 assert test_path + ":2" in lines, stdout
+
+                # errors importing the conftest.py are shown in terms of the source too
+                for code, expected in (
+                    ("import nope\ndef double(x) = x * 2\n", "fix_mod.coco:1: in <module>\n    import nope\nE   ModuleNotFoundError: No module named 'nope'\n"),
+                    ("x = (1\n", "conftest.py:2: in <module>\n    from fix_mod import double\nE     File \"{path}\", line 1\n".format(
+                        # (which, unlike pytest's own paths, is the real path on Windows too)
+                        path=os.path.join(os.path.realpath(temp_dir), "fix_mod.coco"),
+                    )),
+                ):
+                    with univ_open(os.path.join(temp_dir, "fix_mod.coco"), "w") as opened:
+                        opened.write(code)
+                    _, stderr, retcode = call_output(
+                        [sys.executable, "-m", "pytest", "-p", "coconut.pytest_plugin", "-p", "no:cacheprovider"],
+                        color=False,
+                        cwd=temp_dir,
+                        env=dict(os.environ, PYTHONPATH=os.pathsep.join([temp_dir] + os.environ.get("PYTHONPATH", "").split(os.pathsep))),
+                    )
+                    output = stderr.replace("\r\n", "\n")
+                    assert retcode == 4 and "ImportError while loading conftest" in output and expected in output, output
 
     if LSP:
         def test_lsp(self):
@@ -9850,6 +10011,10 @@ assert not imported, imported
             assert "cPyparsing>=" in page and "pyparsing>=2" in page, page[-5000:]
             # Pyodide's setuptools depends on Pyodide's pyparsing, which is pyparsing 3
             assert "setuptools" not in pyodide_packages, pyodide_packages
+
+        def test_docs_examples(self):
+            # all the examples in DOCS.md should compile with --strict, run, and do what it says they do
+            call_python([os.path.join(tests_dir, "docs_examples.py")], assert_output=True, check_errors=False)
 
     def test_ai_docs(self):
         # the guide says which Python is the newest whose syntax Coconut supports, which is filled in from supported_py3_vers
@@ -10014,6 +10179,25 @@ assert not imported, imported
             warning, = compile_dirs("other_src")
             assert "other.py, which was compiled from other.coco, which doesn't exist" in warning, warning
 
+    def test_watch_starts_jobs_first(self):
+        # a process that's forked while another thread is starting the type checker could keep the main thread waiting for that forever
+        with using_temp_files({"watched/a.coco": "x = 1\n", "check_jobs.py": """
+import multiprocessing
+import coconut.command.watch
+from coconut.command import Command
+class Observer(coconut.command.watch.Observer, object):
+    def start(self):
+        print("processes: " + str(len(multiprocessing.active_children())))
+        super(Observer, self).start()
+        raise KeyboardInterrupt
+coconut.command.watch.Observer = Observer
+if __name__ == "__main__":
+    Command().cmd(["watched", "--watch", "--jobs", "2"])
+"""}) as temp_dir:
+            stdout, stderr, retcode = call_output([sys.executable, "check_jobs.py"], cwd=temp_dir, color=False)
+            started, = re.findall(r"processes: ([0-9]+)", "".join(stdout))
+            assert int(started) >= 1, (stdout, stderr)
+
     def test_watch(self):
         watch_dir = tempfile.mkdtemp()
         src_dir = os.path.join(watch_dir, "src")
@@ -10128,7 +10312,7 @@ assert not imported, imported
             for type_checker_args, flag in ((["--pyright"], "--pyright"), (["--mypy"], "--mypy"), (["--mypy", "--strict"], "--mypy")):
                 call_coconut(
                     [src, "--no-write"] + type_checker_args,
-                    assert_output="cannot compile with --no-write when using " + flag,
+                    assert_output=("cannot compile with --no-write when using " + flag, "coconut.lsp check <files or dirs> " + flag),
                     assert_output_only_at_end=False,
                     check_errors=False,
                     check_type_errors=False,
@@ -10836,6 +11020,9 @@ assert not imported, imported
                 code_cell(["x = 1"]),
                 code_cell(["await f( )"]),
                 code_cell(["  !ls\r\n", "  x=1\r\n", "  x"]),
+                # (custom operators can have a backslash in them, and be imported on several lines)
+                code_cell(["operator <\\>\n", "from ops import (f,\n", "  operator \\/)"]),
+                code_cell(["1<\\>2\\/3"]),
             ],
             "metadata": {"kernelspec": {"display_name": "Coconut", "language": "coconut", "name": "coconut"}, "x=1": 1.50},
             "nbformat": 4,
@@ -10850,6 +11037,7 @@ assert not imported, imported
             11: ["await f()"],
             # (IPython lets all of a cell be indented)
             12: ["!ls\r\n", "x = 1\r\n", "x"],
+            14: ["1 <\\> 2 \\/ 3"],
         }
         python_notebook = {
             "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"}},
@@ -10994,13 +11182,17 @@ assert not imported, imported
             impure_file = os.path.join(src_dir, "impure.coco")
             with univ_open(impure_file, "w") as impure:
                 impure.write("x = 1\nx = 2\n")
-            call_coconut(
-                [impure_file, "--no-write"],
-                assert_output="disallowed reassignment",
-                assert_output_only_at_end=False,
-                check_errors=False,
-                expect_retcode=1,
-            )
+            # (what an error says to do about it depends on what turned it on)
+            in_config = "remove '{key}' from [tool.coconut] in pyproject.toml to ".format
+            for flags, pure_msg in (([], in_config(key="pure")), (["--pure"], "remove --pure to ")):
+                for expected in ("disallowed reassignment", "(" + pure_msg + "dismiss; " + in_config(key="strict") + "downgrade to a warning)"):
+                    call_coconut(
+                        [impure_file, "--no-write"] + flags,
+                        assert_output=expected,
+                        assert_output_only_at_end=False,
+                        check_errors=False,
+                        expect_retcode=1,
+                    )
             # line-length has to be a positive integer
             line_length_config = os.path.join(proj_dir, "line_length.toml")
             with univ_open(line_length_config, "w") as config_file:
@@ -11091,6 +11283,34 @@ except SyntaxError as err:
             ], (stdout, stderr)
             assert "unrecognized arguments: --not-an-arg" in stderr, stderr
             assert "expected" not in stderr, stderr
+
+    if PY35:
+        def test_import_hook_target(self):
+            # what's run with coconut -c, what's piped into coconut, and what either imports are only compiled to be run by this Python, unless
+            #  there's a --target
+            await_code = "import asyncio\nasync def f(x) = x\nasync def g(x) = await f(x)\n'<success>' |> g |> asyncio.new_event_loop().run_until_complete |> print\n"
+            call(["coconut", "-c", await_code], assert_output=True)
+            process = subprocess.Popen([sys.executable, "-m", "coconut"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            stdout, _ = process.communicate(await_code.encode("utf-8"))
+            assert process.returncode == 0 and stdout.split() == [b"<success>"], stdout
+            call(
+                ["coconut", "--target", "universal", "-c", await_code],
+                assert_output="await requires a specific target",
+                assert_output_only_at_end=False,
+                check_errors=False,
+                expect_retcode=1,
+            )
+            with using_temp_files({"uses_await.coco": "async def f(x) = await x\nresult = '<success>'\n"}) as temp_dir:
+                import_args = ["-c", "import uses_await; print(uses_await.result)"]
+                call(["coconut"] + import_args, assert_output=True, cwd=temp_dir)
+                call(
+                    ["coconut", "--target", "universal"] + import_args,
+                    assert_output="await requires a specific target",
+                    assert_output_only_at_end=False,
+                    check_errors=False,
+                    expect_retcode=1,
+                    cwd=temp_dir,
+                )
 
     def test_import_hook_python_modules(self):
         # the Python modules and data files in a package have to work when its Coconut modules are compiled to __coconut_cache__

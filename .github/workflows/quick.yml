@@ -1,17 +1,17 @@
-name: Python 2 Quick
+name: Old Pythons Quick
 on: [push]
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  py2:
+  old:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        python-version: ['2.7', 'pypy-2.7']
+        python-version: ['2.7', 'pypy-2.7', '3.7', '3.9', 'pypy-3.10']
       fail-fast: false
     name: Python ${{ matrix.python-version }}
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       PYTHONUNBUFFERED: "1"
     steps:
@@ -23,15 +23,31 @@ jobs:
           cache: pip
       - run: make install
       - run: make test-univ
-      - name: Run the extras without tail call optimization
-        if: ${{ !cancelled() }}
+      - name: Run the docs' examples
+        if: ${{ !cancelled() && !contains(matrix.python-version, '2.7') }}
+        run: python coconut/tests/docs_examples.py
+      - name: Look at int and bytes on Python 2
+        if: ${{ !cancelled() && contains(matrix.python-version, '2.7') }}
         run: |
-          python -m coconut --stack-size 6144 --recursion-limit 6144 coconut/tests/src/extras.coco coconut/tests/dest --no-cache --no-tco --quiet --force
-          python coconut/tests/dest/extras.py
-      - name: Check that the new test fails without the fix
-        if: ${{ !cancelled() }}
-        run: |
-          git fetch -q --depth 1 origin 3c511f90769652824765459873b9dcef8034dcbf
-          git checkout -q FETCH_HEAD -- coconut/root.py
-          cd coconut/tests/dest
-          python -c "import extras; extras.test_dropped_header()"
+          python -m coconut -c 'print(type(int("5")), type(int(5.5)))'
+          python -m coconut -c 'print(int(10**30), int("1" * 30))'
+          python -m coconut -c 'class B(bytes): pass
+          print(type(B(b"x")), type(B(3)), type(bytes(3)))'
+  graalpy:
+    runs-on: ubuntu-latest
+    name: GraalPy
+    timeout-minutes: 30
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: graalpy-25.1
+      - run: graalpy -m pip install pytest typing_extensions tstr async_generator anyio
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: make install
+      - run: make test-graalpy

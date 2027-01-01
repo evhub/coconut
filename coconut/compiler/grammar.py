@@ -686,7 +686,7 @@ def make_lambda(body, params=""):
     return "lambda" + (" " + params if params else "") + ": " + body
 
 
-def make_lazy_list(loc, tokens, show_code, eager_names=False, unpack=False):
+def make_lazy_list(loc, tokens, show_code, eager_names=False, class_vars=None, unpack=False):
     """Make a lazy list, where show_code (Compiler.with_f_str_exprs) gets the code to check for what can't be in one.
 
     If unpack, tokens are iterables of the lazy list's items, rather than the items themselves.
@@ -694,7 +694,10 @@ def make_lazy_list(loc, tokens, show_code, eager_names=False, unpack=False):
     If eager_names, operands that are just names are looked up immediately if they're
     defined (there's no benefit to delaying the lookup, and doing so would make e.g.
     'x = x :: y' refer to itself), but are still looked up lazily if they aren't yet
-    defined (so that e.g. 'xs = [1] :: xs' can still refer to itself)."""
+    defined (so that e.g. 'xs = [1] :: xs' can still refer to itself). A lambda can't see
+    the variables of a class body, so they have to be looked up outside of it if that's where
+    the operands are evaluated, in which case class_vars are the names of the ones that are
+    known to be defined (otherwise None)."""
     if len(tokens) == 0:
         # (which is what reiterable gives for one)
         return "()"
@@ -703,7 +706,9 @@ def make_lazy_list(loc, tokens, show_code, eager_names=False, unpack=False):
             disallow_yield_and_await(show_code(tok), loc, "a lazy list or '::' chain", "what's in one is only evaluated once it's needed")
         lambda_exprs = ", ".join(
             (
-                "_coconut_eager_thunk(lambda: " + tok + ")"
+                "(lambda " + tok + ": lambda: " + tok + ")(" + tok + ")"
+                if eager_names and tok in (class_vars or ())
+                else "_coconut_eager_thunk(lambda: " + tok + ("" if class_vars is None else ", _coconut.locals()") + ")"
                 if eager_names and plain_name_regex.match(tok) and tok not in keyword_vars
                 else make_lambda(tok)
             ) for tok in tokens
@@ -1411,7 +1416,7 @@ class Grammar(object):
             disambiguate_literal("|", ["|>", "|*"])
             | fixto(Literal("\u222a"), "|")
         )
-        bar = disambiguate_literal("|", ["|)"]) | invalid_syntax("\xa6", "invalid broken bar character", greedy=True)
+        bar = disambiguate_literal("|", ["|)"]) | fixto(Literal("\u222a"), "|") | invalid_syntax("\xa6", "invalid broken bar character", greedy=True)
         percent = Literal("%")
         dollar = Literal("$")
         lshift = Literal("<<") | fixto(Literal("\xab"), "<<")
@@ -3498,7 +3503,8 @@ class Grammar(object):
         for_loop_match_target = Forward()
         for_loop_body = Forward()
 
-        while_stmt = addspace(keyword("while") - condense(while_loop_cond - (colon + while_loop_body) - Optional(else_stmt)))
+        while_stmt = Forward()
+        while_stmt_ref = keyword("while") - while_loop_cond - condense((colon + while_loop_body) - Optional(else_stmt))
 
         for_stmt = Forward()
         for_stmt_ref = keyword("for") + for_loop_target + keyword("in") - new_testlist_star_expr - condense((colon + for_loop_body) - Optional(else_stmt))
@@ -4816,7 +4822,8 @@ class Grammar(object):
         # (e.g. from a import b after from a import b just binds b to the same thing again)
         from_import_line_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*from[ \t]+([\w.]+)[ \t]+import\b(?![^\n]*\bas\b)", re.U)
         # (matches everything before a name that's being imported from one of these modules, other than after 'as')
-        builtin_import_regex = lazy_compile_regex(r"\bfrom[ \t]+(functools|itertools)[ \t]+import\b(?:[ \t]*\((?:[^()]*,)?(?:[^\w(),#]|#[^\n]*\n)*|(?:[^\n()]*,)?[ \t]*)\Z", re.U)
+        builtin_import_start_regex = lazy_compile_regex(r"\bfrom[ \t]+(?:functools|itertools)[ \t]+import\b", re.U)
+        builtin_import_regex = lazy_compile_regex(r"from[ \t]+(functools|itertools)[ \t]+import\b(?:[ \t]*\((?:[^()]*,)?(?:[^\w(),#]|#[^\n]*\n)*|(?:[^\n()]*,)?[ \t]*)\Z", re.U)
         # (the start of the line of an 'addpattern def' up to the name of the function, as in 'addpattern def f' or 'addpattern def x `f`')
         addpattern_def_name_prefix_regex = lazy_compile_regex(
             r"[ \t" + openindent + closeindent + r"]*(?:(?:async|match|copyclosure|recursive|yield)[ \t]+)*addpattern[ \t]+(?:(?:async|match|copyclosure|recursive|yield)[ \t]+)*def[ \t]+(?:[^\n`]*`[ \t]*)?\Z",
@@ -4904,6 +4911,7 @@ class Grammar(object):
             r"|'(?:[^'\n\r\\]|(?:\\')|(?:\\(?:[^x]|x[0-9a-fA-F]+)))*'"
         )
         python_quoted_string_regex = lazy_compile_regex(python_quoted_string_pattern)
+        string_or_comment_regex = lazy_compile_regex(r"(?P<string>" + python_quoted_string_pattern + r")|#[^\n]*")
         # (for finding the strings in the expression of an f-string)
         spaces_then_string_regex = lazy_compile_regex(r"[ \t\f]*(?:" + python_quoted_string_pattern + ")")
 

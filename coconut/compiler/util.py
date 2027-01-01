@@ -148,6 +148,8 @@ from coconut.constants import (
     incremental_use_hybrid,
     test_computation_graph_pickling,
     gen_expr_consuming_builtins,
+    lazy_iter_builtins,
+    func_making_builtins,
     none_coalesce_var,
 )
 from coconut.exceptions import (
@@ -4022,7 +4024,9 @@ def expr_bound_names(line):
             bound_code.append(params_match.group(1) or params_match.group(2))
             continue
         # find the parentheses before the arrow
-        params_end = len(line[:params_match.start()].rstrip())
+        params_end = params_match.start()
+        while params_end > 0 and line[params_end - 1].isspace():
+            params_end -= 1
         depth = 0
         for i in range(params_end - 1, -1, -1):
             if line[i] in close_chars:
@@ -4731,6 +4735,53 @@ def move_endpt_to_non_whitespace(original, loc, backwards=False):
 #  statement on that line continues onto, is followed by the indices of the first and last of those (see Compiler.wrap_line_number)
 ln_marker_pattern = re.escape(lnwrapper) + r"[0-9]+(?:\.[0-9]+\.[0-9]+)?" + re.escape(unwrapper)
 
+indent_or_dedent_regex = lazy_compile_regex("[" + openindent + closeindent + "]")
+blank_code_pattern = r"(?:[ \t]|" + ln_marker_pattern + r"|\#[0-9]+" + re.escape(unwrapper) + ")*"
+blank_line_end_regex = lazy_compile_regex(blank_code_pattern + r"\n")
+# what goes on with the block or the compound statement right before it
+continues_statement_regex = lazy_compile_regex(
+    r"(?:" + blank_code_pattern + r"\n)*" + blank_code_pattern + r"(?:" + openindent + r"|(?:else|elif|except|finally)\b)",
+)
+
+
+def split_top_level_blocks(code):
+    """Split compiled code that still has indentation markers in it into pieces that each have one statement with a block that isn't
+    in any other block, and everything between that and the one before it. All of the clauses of a statement are in the same piece,
+    and what goes on for one piece is on lines of its own.
+
+    Most of the time, only a few of these have what a pass over the compiled code is looking for, which is easy to find out, so
+    that the pass can leave all the other ones as they are."""
+    if closeindent not in code:
+        return [code]
+    pieces = []
+    start = 0
+    depth = 0
+    for match in indent_or_dedent_regex.finditer(code):
+        if match.group() == openindent:
+            depth += 1
+            continue
+        depth = max(0, depth - 1)
+        if depth:
+            continue
+        # what comes next is either on the next line or, if this is at the start of a line, right after this
+        line_end = blank_line_end_regex.match(code, match.end())
+        if line_end is not None:
+            end = line_end.end()
+        elif not code[code.rfind("\n", 0, match.start()) + 1:match.start()].strip(closeindent + " \t"):
+            end = match.end()
+        else:
+            continue
+        if continues_statement_regex.match(code, end) is not None:
+            continue
+        # (never splitting up what's in brackets)
+        piece = code[start:end]
+        if all(piece.count(open_char) == piece.count(close_char) for open_char, close_char in zip(open_chars, close_chars)):
+            pieces.append(piece)
+            start = end
+    if start < len(code):
+        pieces.append(code[start:])
+    return pieces
+
 
 def move_endpt_before_comments(original, endpoint):
     """Move the given endpoint (which comes after the last character of the text it ends)
@@ -4997,8 +5048,10 @@ display_func_regex = lazy_regex(r"(?:_coconut_mk_dict|_coconut\.iter|_coconut_im
 def stored_exprs(code):
     """Get the compiled expressions that the given one stores if it's a tuple, list, set, or dict display or a comprehension,
     including in others inside of it, or otherwise just the expression itself, each along with the names that any comprehensions
-    in the given expression that it's inside of might bind."""
-    code = strip_enclosing_parens(code.strip().lstrip("*"))
+    in the given expression that it's inside of might bind. What's unpacked (with a star) isn't stored, only what's in it is."""
+    code = code.strip()
+    star = "*" if code.startswith("*") else ""
+    code = strip_enclosing_parens(code.lstrip("*"))
     for_loc = next((loc for kwd, _, loc in find_comp_clauses(code)[0] if kwd == "for"), None)
     if for_loc is not None:
         bound_names = frozenset(comp_target_names(code))
@@ -5009,13 +5062,13 @@ def stored_exprs(code):
         ]
     items = split_display(code)
     if len(items) == 1:
-        just_code = [(code, frozenset())]
+        just_code = [] if star else [(code, frozenset())]
         if is_lambda_expr(code):
             return just_code
         ternary = split_ternary_once(code)
         if isinstance(ternary, tuple):
             if_true, cond, if_false = ternary
-            return ([] if cond == "TYPE_CHECKING" else stored_exprs(if_true)) + stored_exprs(if_false)
+            return ([] if cond == "TYPE_CHECKING" else stored_exprs(star + if_true)) + stored_exprs(star + if_false)
         func_match = display_func_regex.match(code)
         if func_match:
             code = code[func_match.end():]
@@ -5033,20 +5086,49 @@ kwd_arg_regex = lazy_regex(r"\w+[ \t]*=(?!=)", re.U)
 lambda_start_regex = lazy_regex(r"(?:_coconut_implicit_lambda\()?lambda\b")
 
 
-def lambdas_in_name_call(code):
-    """If the given compiled expression is just a call of a name, get (the name, the lambdas that are arguments of the call
-    themselves), or else (None, [])."""
+def split_name_call(code):
+    """If the given compiled expression is just a call of a name, get (the name, the arguments of the call, without the names of
+    those that are passed by keyword), or else (None, [])."""
     call_match = name_call_regex.match(strip_enclosing_parens(code.strip()))
     if call_match is None:
         return None, []
     _, name, call_args = call_match.groups()
     if split_at_top_level(call_args, "", start=1, stop_at=close_chars)[1] != len(call_args) - 1:
         return None, []
-    args = [strip_enclosing_parens(kwd_arg_regex.sub("", arg.strip(), count=1)) for arg in split_display(call_args[1:-1])]
+    return name, [strip_enclosing_parens(kwd_arg_regex.sub("", arg.strip(), count=1)) for arg in split_display(call_args[1:-1])]
+
+
+def lambdas_in_name_call(code):
+    """If the given compiled expression is just a call of a name, get (the name, the lambdas that are arguments of the call
+    themselves), or else (None, [])."""
+    name, args = split_name_call(code)
     return name, [
         stored_code for arg in args if lambda_start_regex.match(arg)
         for stored_code, _ in stored_exprs(arg) if is_lambda_expr(stored_code)
     ]
+
+
+# what the calls of functions that make a function out of the functions that they're given, and only call them once it's called,
+#  compile to
+func_maker_regex = lazy_regex(r"(?:_coconut_(?:\w+_compose|(?:lambda_|complex_)?partial)|(?:functools\.)?partial)\Z")
+
+
+def kept_exprs(code):
+    """Get the compiled expressions that what the given one evaluates to keeps, without having called them: those that it stores
+    (see stored_exprs), and, for any of those that's a composition, a partial, or a call of one of the built-ins that keep what
+    they're given (such as map, which only calls its function once it's iterated over), what that was given.
+    Gives (the expression, the names that comprehensions around it might bind, the names of what keeps it, outermost first, which
+    are only right if they're really those of the built-ins, or empty if it's just stored) for each."""
+    kept = []
+    for stored_code, bound_names in stored_exprs(code):
+        name, args = split_name_call(stored_code)
+        if name is None or name not in lazy_iter_builtins + func_making_builtins and func_maker_regex.match(name) is None:
+            kept.append((stored_code, bound_names, ()))
+            continue
+        for arg in args:
+            for kept_code, inner_bound_names, keepers in kept_exprs(arg):
+                kept.append((kept_code, bound_names | inner_bound_names, (name,) + keepers))
+    return kept
 
 
 def enclosing_comp_start(code, loc):
@@ -5161,6 +5243,13 @@ def split_def_annotations(def_stmt):
 def get_annotation_names(annotation, private_attrs=False):
     """Get the names that the given annotation (as Python source) looks up in its scope, as well as, if private_attrs, the
     private attributes that it uses, each with a dot before it (as in A.__attr, which gets the name .__attr)."""
+    return list(find_annotation_names(annotation, private_attrs))
+
+
+# (the same few annotations usually get used many times)
+@memoize(512)
+def find_annotation_names(annotation, private_attrs):
+    """get_annotation_names, but returns a tuple."""
     import io
     import keyword
     import tokenize
@@ -5173,7 +5262,7 @@ def get_annotation_names(annotation, private_attrs=False):
             if tok[0] not in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER)
         ]
     except (tokenize.TokenError, IndentationError, SyntaxError):
-        return []
+        return ()
     names = []
     for i, tok in enumerate(tokens):
         if (
@@ -5188,7 +5277,7 @@ def get_annotation_names(annotation, private_attrs=False):
             name = "." + tok[1] if is_attr else tok[1]
             if (not is_attr or private_attrs and is_private_name(tok[1])) and name not in names:
                 names.append(name)
-    return names
+    return tuple(names)
 
 
 def replace_names(code, replacements):

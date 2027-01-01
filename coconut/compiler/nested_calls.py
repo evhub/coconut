@@ -486,7 +486,8 @@ def split_nested_calls(line, loop, for_mypy, get_name, pyright_ignore, comments)
     that it's in, if it's in one in the same function, get_name gets the name of a new variable, pyright_ignore is a comment that
     keeps Pyright from reporting errors on a line, and comments are the ones that are at the end of the line. for_mypy is whether
     MyPy also has to be able to check it."""
-    if "(" not in line or unsplittable_regex.search(line) is not None:
+    # (there's nothing to split up unless there are two calls or a _coconut_update)
+    if line.count("(") < 2 and update_func not in line or unsplittable_regex.search(line) is not None:
         return None
     if loop is None or no_stages_before_regex.match(line) is not None or not loop.is_from_itself(line):
         if not for_mypy or two_builtins_regex.search(line) is None:
@@ -554,18 +555,25 @@ class Loop(object):
         # what everything that's assigned to gets its values from (see get_assigned)
         self.uses = {}
         self.max_checks = None
-        # the lines that assign to those
+        # the lines that haven't been gone through yet, and those that have been that assign to anything
+        self.new_lines = []
         self.lines = []
         # the Exprs for what they assign (see get_expr)
         self.exprs = {}
 
     def add_line(self, line):
         """Add a line that's in the loop."""
-        targets, used = get_assigned(line)
-        for target in targets:
-            self.uses.setdefault(target, []).extend(used)
-        if targets:
-            self.lines.append(line)
+        self.new_lines.append(line)
+
+    def go_through_lines(self):
+        """Go through the lines that haven't been gone through yet (which isn't needed for most loops, so it's only done when it is)."""
+        for line in self.new_lines:
+            targets, used = get_assigned(line)
+            for target in targets:
+                self.uses.setdefault(target, []).extend(used)
+            if targets:
+                self.lines.append(line)
+        self.new_lines = []
 
     def get_expr(self, line):
         """Get the Expr for what the given line that's been added assigns."""
@@ -578,6 +586,7 @@ class Loop(object):
         """Get how many times it's okay for something in one of the lines to be checked, which has to be less the more that there
         are for Pyright to work out the types of from each other."""
         if self.max_checks is None:
+            self.go_through_lines()
             num_nested = sum(self.get_expr(line).num_nested for line in self.lines)
             self.max_checks = max_nested_call_checks_in_loop // max(num_nested, 1)
         return self.max_checks
@@ -587,6 +596,7 @@ class Loop(object):
         targets, to_check = get_assigned(line)
         if not targets:
             return False
+        self.go_through_lines()
         targets, to_check = set(targets), list(to_check)
         seen = set()
         while to_check:

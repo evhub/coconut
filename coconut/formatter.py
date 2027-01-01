@@ -1983,6 +1983,7 @@ class LineWrapper(object):
             depth = 0
             # (the last token before the line, other than comments)
             prev = None
+            splits_import = self.is_import(first.tokens) and any(self.too_long(self.lines[i]) for i in statement[1:])
             for k, i in enumerate(statement):
                 line = self.lines[i]
                 tokens = [tok for tok in line.tokens if tok.kind != COMMENT]
@@ -2006,6 +2007,11 @@ class LineWrapper(object):
                         if self.splits_params(tokens, start, end):
                             self.add_candidate(i, lambda tokens, indent: self.bracket_lines(tokens, start, end, indent, explode=True))
                             break
+                # (once one of the lines of names in an import is too long, every name in it gets its own line)
+                elif k > 0 and tokens and splits_import and self.is_balanced(tokens) and not self.too_long(line):
+                    next_tok = next((tok for i2 in statement[k + 1:] for tok in self.lines[i2].tokens if tok.kind != COMMENT), None)
+                    is_last = next_tok is not None and next_tok.kind == CLOSE
+                    self.add_candidate(i, lambda tokens, indent: self.comma_item_lines(tokens, indent, trailing_comma=is_last))
                 if tokens:
                     prev = tokens[-1]
                 for tok in line.tokens:
@@ -2013,6 +2019,12 @@ class LineWrapper(object):
                         depth += 1
                     elif tok.kind == CLOSE:
                         depth -= 1
+
+    @staticmethod
+    def is_import(tokens):
+        """Whether tokens are the first line of a from ... import ( statement whose names start on the next line."""
+        code = [tok for tok in tokens if tok.kind != COMMENT]
+        return len(code) > 2 and code[0].text in ("from", "lazy") and code[-1].text == "(" and code[-2].text == "import"
 
     def param_lines(self, statement):
         """Get the (index of the line that opens the parameters, index of the line that closes them) of a definition whose
@@ -2551,8 +2563,14 @@ class LineWrapper(object):
         header_end = self.header_end(tokens)
         if header_end is not None:
             return self.header_and_body_lines(tokens, header_end, indent)
-        # function and class definitions, which split their parameters, as do the cases of a case def, as in
-        #  case(x, xs if cond) = ..., rather than a short value after them
+        value = self.value_range(tokens)
+        # the values of cases, as in case(x, xs if cond) = ... and case [x] + xs if cond = ..., rather than their patterns, so that
+        #  the patterns of all the cases stay easy to compare
+        if first.text == "case" and value is not None and tokens[value[0] - 1].text == "=" and self.fits(indent, tokens[:value[0]], " ("):
+            new_lines = self.case_value_lines(tokens, value[0], indent)
+            if new_lines is not None:
+                return new_lines
+        # function and class definitions, which split their parameters, rather than a short value after them
         k = self.def_start(tokens)
         if k is not None:
             # (splitting the parameters, rather than the type parameters, if there are any)
@@ -2587,7 +2605,6 @@ class LineWrapper(object):
                     body = self.comma_item_lines(tokens[start:], indent + indent_unit, trailing_comma=True)
                     return [indent + render_tokens(tokens[:start]) + " ("] + body + [indent + ")"]
             return None
-        value = self.value_range(tokens)
         # patterns, unless there's a longer value or guard after them that can be split instead
         pattern = self.pattern_range(tokens)
         if pattern is not None:
@@ -2613,6 +2630,22 @@ class LineWrapper(object):
             if new_lines is not None:
                 return new_lines
         return self.right_hand_lines(tokens, indent)
+
+    def case_value_lines(self, tokens, start, indent):
+        """Get the lines to split a case of a match expression or case def into at its value, which starts at tokens[start], or None."""
+        value = tokens[start:]
+        pairs = self.bracket_pairs(value)
+        # (anything other than just a call of a name or something in brackets goes on a line of its own if it fits on one)
+        is_call = bool(pairs) and pairs[-1][1] == len(value) - 1 and all(
+            tok.kind == NAME or tok.text in (".", "$", "await") for tok in value[:pairs[-1][0]]
+        )
+        if not is_call and value[-1].kind != COLON and self.fits(indent + indent_unit, value):
+            return self.parenthesized_lines(tokens, start, len(tokens), indent)
+        new_lines = self.value_lines(tokens, start, len(tokens), indent)
+        if new_lines is None:
+            # (values that are already in brackets get split there)
+            new_lines = self.right_hand_lines(tokens, indent, require_fit=True, min_start=start)
+        return new_lines
 
     def pattern_lines(self, tokens, start, end, indent):
         """Get the lines to split a statement into at the pattern between tokens[start] and tokens[end] (at its operators, in
@@ -3383,8 +3416,8 @@ def case_data_fixes(tokens):
 
 def future_import_fixes(tokens):
     """Find the from __future__ imports in tokens, which Coconut does automatically, and remove each one that's on lines of its
-    own, along with the blank lines after it if there are any before it (other than ones that import annotations, which
-    does something, since it keeps annotations as strings, and ones with a comment that could be about them)."""
+    own, along with the blank lines after it if there are any before it (other than ones with a comment that could be about
+    them), leaving only annotations in ones that import it, which does something, since it keeps annotations as strings."""
     fixes = []
     # (the index of the last token of the last import that's removed, whether there's a blank line before it)
     removed = (None, None)
@@ -3392,7 +3425,7 @@ def future_import_fixes(tokens):
         if not (tokens[first].text == "from" and first < last and tokens[first + 1].text == "__future__"):
             continue
         end = line_end(tokens, last)
-        if any(tok.kind == COMMENT or tok.text == "annotations" for tok in tokens[first:end]) or any(tok.kind == SEMI for tok in tokens[first:last]):
+        if any(tok.kind == COMMENT for tok in tokens[first:end]) or any(tok.kind == SEMI for tok in tokens[first:last]):
             continue
         # the line before it
         before = first - 1
@@ -3400,6 +3433,11 @@ def future_import_fixes(tokens):
             before -= 1
         before_tokens = tokens[max(before, 0):max(first - 1, 0)]
         if before_tokens and before_tokens[0].kind == COMMENT and not file_comment_regex.match(before_tokens[0].text):
+            continue
+        names = [i for i in range(first + 3, last + 1) if tokens[i].kind == NAME]
+        if any(tokens[i].text == "annotations" for i in names):
+            if any(tokens[i].text != "annotations" for i in names) and all(tokens[i].text != "as" for i in range(first, last)):
+                fixes.append([(first + 3, None, "annotations")] + [(i, "", "") for i in range(first + 4, last + 1)])
             continue
         blank_before = removed[1] if removed[0] == first - 1 else not before_tokens
         if blank_before:

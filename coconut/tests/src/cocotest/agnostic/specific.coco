@@ -89,6 +89,22 @@ def signatures_test() -> bool:
     assert sig(SigMethods.static_method) == "(n)", sig(SigMethods.static_method)
     assert sig(functools.partial(sig_pos_only, 1, k=2)) == "(y=None, *, k=2)", sig(functools.partial(sig_pos_only, 1, k=2))
     assert sig(match def (x, [y]) => (x, y)) == "(x, _coconut_match_arg_1, /)", sig(match def (x, [y]) => (x, y))
+    # partials with ? have the parameters that are left, in the order that they take them
+    def four(a, b, c=1, d=2) = (a, b, c, d)
+    assert sig(four$(?, 2)) == "(a, /, c=1, d=2)", sig(four$(?, 2))
+    assert sig(four$(?, ?, 3, d=4)) == "(a, b, /, *, d=4)", sig(four$(?, ?, 3, d=4))
+    assert sig(four$(1, d=?)) == "(d, /, b, c=1)", sig(four$(1, d=?))
+    assert sig(four$(b=?)) == "(b, /, a, *, c=1, d=2)", sig(four$(b=?))
+    # (elsewhere, a function compiled for a target without keyword-only parameters only has them inside of what wraps it)
+    if sys.version_info >= (3, 8) and sys.implementation.name == "cpython":
+        def five(a, b, c=1, *, d, e=2) = (a, b, c, d, e)
+        assert sig(five$(?, 2)) == "(a, /, c=1, *, d, e=2)", sig(five$(?, 2))
+        assert sig(five$(?, ?, 3, d=4)) == "(a, b, /, *, d=4, e=2)", sig(five$(?, ?, 3, d=4))
+        assert sig(five$(1, d=?)) == "(d, /, b, c=1, *, e=2)", sig(five$(1, d=?))
+        assert sig(five$(b=?)) == "(b, /, a, *, c=1, d, e=2)", sig(five$(b=?))
+    def variadic(x=0, *args, **kwargs) = (x, args, kwargs)
+    assert sig(variadic$(?, ?, 3, k=?)) == "(x, args_1, k, /, *args, **kwargs)", sig(variadic$(?, ?, 3, k=?))
+    assert sig(sig_full$(?, 2)) == "(pair, /, y='a', z=..., *rest, k=-1, **kw)", sig(sig_full$(?, 2))
     # wrappers, and signatures that are set by hand
     assert sig(sig_wrap(sig_full)) == sig(sig_wrap(sig_wrap(sig_full))) == sig(sig_full)
     wrapped = sig_wrap(sig_full)

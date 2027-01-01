@@ -191,10 +191,18 @@ class CoconutSyntaxError(CoconutException):
     suggestion = None
     # whether making that replacement can't change what the code does, in which case the formatter makes it
     keeps_meaning = False
+    # whether it's only what was probably meant, in which case editors only make it when asked for that one
+    is_guess = False
 
     # whether the error is at the end of the code, for a parse error (whose last line is as far as parsing got) or an unclosed
     #  string, such that more code after it could fix it (see Compiler.check_complete)
     at_end = False
+    # whether it's a parse error that just says what the parser didn't expect, since the compiler couldn't tell what's wrong (see
+    #  Compiler.explain_with_fix)
+    is_unexplained = False
+    # for an error in a format string's expression, (where in the source it starts, the expression, on one line), until the compiler has
+    #  tried to say more about it (see Compiler.explain_f_str_expr_err)
+    f_str_expr = None
 
     # the other errors to show along with this one: the rest of the syntax errors and --strict errors in the same code, since
     #  only the first one that's found gets raised (see Compiler.parse)
@@ -231,6 +239,7 @@ class CoconutSyntaxError(CoconutException):
         if self.suggestion is not None:
             state["suggestion"] = self.suggestion
             state["keeps_meaning"] = self.keeps_meaning
+            state["is_guess"] = self.is_guess
         if self.other_errors:
             state["other_errors"] = self.other_errors
             state["__notes__"] = self.__notes__

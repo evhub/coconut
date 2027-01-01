@@ -69,6 +69,7 @@ builtin_func_names = {
 
 # Coconut's stubs give these built-ins (and these exceptions, warnings, and protocols) the name _coconut_<name>
 builtin_names = (
+    "iter",
     "map",
     "zip",
     "zip_longest",
@@ -152,6 +153,27 @@ anon_namedtuple_regex = re.compile(r"(?<![\w.])_coconut_anon_namedtuple((?:_\d+\
 builtin_regex = re.compile(r"(?<![\w.])_coconut_(" + "|".join(builtin_names) + r"|Supports\w+)\b")
 renamed_regex = re.compile(r"(?<![\w.])(" + "|".join(sorted(renamed_names, key=len, reverse=True)) + r")\b")
 quoted_compose_regex = re.compile(r'(?:\bfunction\s+)?"_coconut_base_compose"')
+# what type checkers say about functions that don't go together in a composition, whose functions other than the first are given to
+#  _coconut_base_compose in tuples with how they're composed
+compose_arg_regexes = (
+    # Pyright
+    re.compile(r'^Argument of type "(?P<func>.*)" cannot be assigned to parameter "(?P<param>_[f-i]\d*)" of type ".*" in function "_coconut_(?:base|forward|back)_compose"'),
+    # MyPy
+    re.compile(r'^Argument (?P<index>\d+) to "_coconut_(?P<kind>base|forward|back)_compose" has incompatible type (?:"(?P<func>[^"]*)"|overloaded function); expected "(?P<expected>[^"]*)"'),
+)
+# (what Pyright says the type of the function would have to be, on a later line, after which it can explain why it isn't; it indents
+#  with non-breaking spaces, which \s only matches with re.U on Python 2)
+compose_expected_regex = re.compile(r'^(?P<indent>\s*)(?:Type ".*" is not assignable to type|No overloaded function matches type) "(?:_coconut_generic_func \| .* \| \((?P<or_expected>\(.*)\)|(?P<expected>\(.*))"$', re.M | re.U)
+# (MyPy can't always tell which function is the one that doesn't go with the others)
+compose_mismatch_regexes = (
+    re.compile(r'^Cannot infer value of type parameter "\w+" of "_coconut_(?:base|forward|back)_compose"'),
+    re.compile(r'^Value of type variable "\w+" of "_coconut_(?:base|forward|back)_compose" cannot be "[^"]*"'),
+    re.compile(r'^No overload variant of "_coconut_(?:base|forward|back)_compose" matches argument types? .*?(?=  \[|\Z)'),
+)
+compose_mismatch_message = "One of the functions in this composition can't be called with what the one before it returns"
+compose_call_message = 'This composition calls "{func}" with "{given}", which it doesn\'t accept'
+compose_return_message = 'This composition needs "{ret}" from "{func}", which returns something else'
+compose_not_func_message = 'This composition calls "{func}", which isn\'t a function'
 fmap_array_regex = re.compile(r'"_coconut_array" in function "fmap"')
 fmap_overloads_regex = re.compile(r'(No overloads for "fmap" match the provided arguments)\s*\Z')
 fmap_overloads_hint = " (either the function that it got can't take what's in the object, which for a mapping is one (key, value) tuple at a time, or fmap doesn't support that type of object)"
@@ -283,11 +305,12 @@ union_method_copy_regex = re.compile(r'Definition of "\w+" in union "\w+" is inc
 #  passed to next), which is what's wrong with giving that type to what most of Coconut's lazy built-ins and syntax give
 iterable_type = r'"(?:Iterable|Sequence|[Ll]ist|[Tt]uple|reiterable|flatten|scan|count|cycle|range|reversed|groupsof|windowsof|cartesian_product|multi_enumerate|iterate|unfold|_coconut_\w+)(?:\[[^"]*\])?"'
 pyright_not_an_iterator_regex = re.compile(
-    r'\n\s+"[^"\n]*" is incompatible with protocol "(?:Iterator\[(?P<item>[^"\n]*)\]|SupportsNext\[[^"\n]*)"\n\s+"__next__" is not present(?![\s\S]*"__iter__" is )'
+    r'\n\s+"[^"\n]*" is incompatible with protocol "(?:Iterator\[(?P<item>[^"\n]*)\]|SupportsNext\[[^"\n]*)"\n\s+"__next__" is not present(?![\s\S]*"__iter__" is )',
+    re.U,
 )
 mypy_not_an_iterator_regexes = (
     re.compile(iterable_type + r'(?:,\s+variable\s+has\s+type|[,;]\s+expected)\s+"Iterator\[(?P<item>[^"]*)\](?:\s+\|\s+None)?"\)?'),
-    re.compile(r'^No\s+overload\s+variant\s+of\s+"next"\s+matches\s+argument\s+type\s+' + iterable_type),
+    re.compile(r'^No\s+overload\s+variant\s+of\s+"next"\s+matches\s+argument\s+types?\s+' + iterable_type + r'(?:,\s+"[^"]*")?'),
 )
 iterator_type_hint = ' (it\'s iterable, but it isn\'t an iterator, so write "{coconut_item}$[]" instead of "Iterator[{item}]", or use iter(...) to get an iterator)'
 iterator_next_hint = " (it's iterable, but it isn't an iterator, so use next(iter(...)) instead)"
@@ -442,7 +465,8 @@ tuple_arg_regexes = (
     # Pyright (whose message can have lines about something else after the first)
     re.compile(
         r'^Argument of type "\((?P<params>\w+: [Tt]uple\[[^"]*)\) -> [^"]*" cannot be assigned to parameter "[^"]*" of type "\([^",()]*\) -> [^"]*" in function "[^"]*"'
-        r'(?=\n[^\n]*(?:\n[^\n]*)?\n\s+Extra parameter ")'
+        r'(?=\n[^\n]*(?:\n[^\n]*)?\n\s+Extra parameter ")',
+        re.U,
     ),
     # MyPy
     re.compile(
@@ -666,6 +690,12 @@ def add_fall_through_hint(message, coconut_ln, has_cases):
     return message[:match.end()] + hint + message[match.end():]
 
 
+def has_internal_notes(message):
+    """Whether the notes that MyPy gives with the given error message are only about Coconut's internals, as the ones for
+    functions that can't be composed are, since they list all of the overloads of _coconut_base_compose."""
+    return compose_mismatch_message in message
+
+
 def is_internal_note(message, compiled_lines, line_ind):
     """Whether the message, about the given line of compiled code, is MyPy's note that it isn't checking the function that an
     annotation is in (since it doesn't check functions with no annotations), but for one of Coconut's own variables, its note
@@ -727,6 +757,9 @@ class CopiedErrors(object):
         # (the other lines of a Pyright message only explain the first, and it can report the same argument of a call of a class
         #  several times with different ones, having tried to work out its type parameters in several ways)
         first_line = message if mypy_error_code_regex.search(message) else message.split("\n", 1)[0]
+        # (MyPy can say that a composition's functions don't go together for several reasons)
+        if compose_mismatch_message in first_line:
+            first_line = compose_mismatch_message
         line_error = path, line_ind, " ".join(first_line.split())
         if line_error in self.line_errors:
             return True
@@ -1004,6 +1037,76 @@ def rewrite_union_method_message(message):
     return union_method_regex.sub(rewrite, message)
 
 
+def split_callable(typ):
+    """Get the (parameters, return type) of a type like (int) -> str or Callable[[int], str], or None if it isn't one."""
+    if typ.startswith("("):
+        depth = 0
+        for i, c in enumerate(typ):
+            if c in "([":
+                depth += 1
+            elif c in ")]":
+                depth -= 1
+                if depth == 0:
+                    return (typ[1:i], typ[i + 1:][len(" -> "):]) if typ[i + 1:].startswith(" -> ") else None
+        return None
+    if typ.startswith("Callable[["):
+        items, _ = split_bracketed(typ, len("Callable["))
+        if items and len(items) == 2 and items[0].endswith("]"):
+            return items[0][1:-1], items[1]
+    return None
+
+
+def composed_func_type(typ):
+    """Get the type of the function in the type of what compiled code gives _coconut_base_compose for it."""
+    if typ.startswith("tuple["):
+        items, end = split_bracketed(typ, len("tuple["))
+        if items and len(items) == 3 and end == len(typ):
+            return items[0]
+    return typ
+
+
+def rewrite_compose_message(message):
+    """Rewrite a type checker's message about functions that don't go together in a composition to say so, if it's one."""
+    for regex in compose_mismatch_regexes:
+        if regex.match(message):
+            return regex.sub(lambda match: compose_mismatch_message, message)
+    for regex in compose_arg_regexes:
+        match = regex.match(message)
+        if not match:
+            continue
+        groups = match.groupdict()
+        func = composed_func_type(groups["func"] or "overloaded function")
+        explanation = ""
+        if groups.get("param"):
+            expected_match = compose_expected_regex.search(message, match.end())
+            expected = (expected_match.group("expected") or expected_match.group("or_expected")) if expected_match else ""
+            if expected_match and expected_match.group("expected"):
+                # (moved up to where the line that they explain was)
+                indent = len(expected_match.group("indent"))
+                for line in message[expected_match.end():].split("\n")[1:]:
+                    if not line[:indent + 1].isspace():
+                        break
+                    explanation += "\n" + line[indent:]
+            is_first = groups["param"] == "_f0" or expected.startswith("(**")
+            rest = ""
+        else:
+            is_first = groups["index"] == ("2" if groups["kind"] == "back" else "1")
+            expected = composed_func_type(groups["expected"])
+            rest = message[match.end():]
+        given = split_callable(expected)
+        if is_first and split_callable(func) is None and func != "overloaded function" and not func.startswith("type["):
+            new_message = compose_not_func_message.format(func=func)
+        elif is_first or not given or not given[0] or given[0] in ("...", "Any", "Never") or mentions_internals(given[0]):
+            new_message, explanation = compose_mismatch_message, ""
+        elif (split_callable(func) or ("",))[0] == given[0]:
+            # (where what the composition itself has to be a function to is known, MyPy can also blame the last function for it)
+            new_message = compose_return_message.format(func=func, ret=given[1])
+        else:
+            new_message = compose_call_message.format(func=func, given=given[0])
+        return new_message + explanation + rest
+    return message
+
+
 def add_iterator_hint(message):
     """Explain a type checker's message about using something that isn't an iterator, but can be iterated over, as one, if it's one."""
     # (a name in a pattern that already has another type should get another name instead)
@@ -1112,6 +1215,7 @@ def clean_message(message):
     message = leave_out_default_errors(message)
     message = add_union_attr_hint(message)
     message = rewrite_union_method_message(message)
+    message = rewrite_compose_message(message)
     message = own_contains_regex.sub(r'\1tuple"', message)
     message = data_fields_of_regex.sub(r'"\1"', message)
     message = add_tuple_method_hint(message)

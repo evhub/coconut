@@ -73,7 +73,7 @@ def project_settings(settings, path, explicit=()):
     if os.path.splitext(os.path.basename(path))[0] == "__init__":
         settings = dict(settings, is_init_file=True)
     try:
-        from coconut.project_config import find_project_config
+        from coconut.project_config import find_project_config, project_config_turn_off
         config = find_project_config(path)
     except Exception as err:
         return settings, [{
@@ -86,8 +86,9 @@ def project_settings(settings, path, explicit=()):
     if "target" in config and "target" not in explicit:
         new["target"] = config["target"]
     for key in ("strict", "pure", "use_mypy_types"):
-        if config.get(key):
+        if config.get(key) and not new.get(key):
             new[key] = True
+            new["how_to_turn_off"] = dict(new.get("how_to_turn_off") or {}, **{key: project_config_turn_off(key)})
     return new, []
 
 
@@ -291,11 +292,14 @@ def compile_options(settings):
 
 
 def _setup(settings):
+    # (without no_wrap, since type checkers would otherwise reject annotations that refer to what's defined later, as in a method that
+    #  returns its own class)
     global _current_setup
     from coconut.api import setup
-    key = compile_options(settings)
+    how_to_turn_off = settings.get("how_to_turn_off") or {}
+    key = compile_options(settings) + (how_to_turn_off,)
     if key != _current_setup:
-        setup(target=key[0], strict=key[1], pure=key[2], use_mypy_types=key[3], line_numbers=True, keep_lines=False, no_wrap=True, minify=False)
+        setup(target=key[0], strict=key[1], pure=key[2], use_mypy_types=key[3], line_numbers=True, keep_lines=False, minify=False, how_to_turn_off=how_to_turn_off)
         _current_setup = key
 
 
@@ -466,6 +470,8 @@ def _err_to_diagnostic(err, source_lines, severity):
         fix = _suggestion_fix(suggestion, source_lines, diag["range"])
         if fix is not None:
             data["fix"] = fix
+            if getattr(err, "is_guess", False):
+                data["guess"] = True
     if data:
         diag["data"] = data
     return diag

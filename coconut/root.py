@@ -26,7 +26,7 @@ import sys as _coconut_sys
 VERSION = "3.4.0"
 VERSION_NAME = None
 # False for release, int >= 1 for develop
-DEVELOP = 125
+DEVELOP = 134
 ALPHA = False  # for pre releases rather than post releases
 
 assert DEVELOP is False or DEVELOP >= 1, "DEVELOP must be False or an int >= 1"
@@ -145,48 +145,57 @@ class int(_coconut_py_int):
     _coconut_is_int = True
     __doc__ = getattr(_coconut_py_int, "__doc__", "<see help(py_int)>")
     class __metaclass__(type):
+        # (subclasses have this metaclass too, but are normal classes)
         def __instancecheck__(cls, inst):
-            return _coconut.isinstance(inst, (_coconut_py_int, _coconut_py_long))
+            return _coconut.isinstance(inst, (_coconut_py_int, _coconut_py_long)) if "_coconut_is_int" in cls.__dict__ else _coconut_type.__instancecheck__(cls, inst)
         def __subclasscheck__(cls, subcls):
-            return _coconut.issubclass(subcls, (_coconut_py_int, _coconut_py_long))
+            return _coconut.issubclass(subcls, (_coconut_py_int, _coconut_py_long)) if "_coconut_is_int" in cls.__dict__ else _coconut_type.__subclasscheck__(cls, subcls)
         def __eq__(cls, other):
-            if other is _coconut_py_int or other is _coconut_py_long:
-                return True
-            # (the one that another file compiled with --standalone defines)
-            if _coconut.isinstance(other, _coconut_type) and "_coconut_is_int" in cls.__dict__ and "_coconut_is_int" in other.__dict__:
+            if "_coconut_is_int" in cls.__dict__ and (
+                other is _coconut_py_int or other is _coconut_py_long
+                # (the one that another file compiled with --standalone defines)
+                or _coconut.isinstance(other, _coconut_type) and "_coconut_is_int" in other.__dict__
+            ):
                 return True
             return _coconut_type.__eq__(cls, other)
+        def __ne__(cls, other):
+            return not cls == other
         def __hash__(cls):
-            return _coconut.hash(_coconut_py_int)
+            return _coconut.hash(_coconut_py_int) if "_coconut_is_int" in cls.__dict__ else _coconut_type.__hash__(cls)
 class bytes(_coconut_py_bytes):
     __slots__ = ()
     _coconut_is_bytes = True
     __doc__ = getattr(_coconut_py_bytes, "__doc__", "<see help(py_bytes)>")
     class __metaclass__(type):
+        # (subclasses have this metaclass too, but are normal classes)
         def __instancecheck__(cls, inst):
-            return _coconut.isinstance(inst, _coconut_py_bytes)
+            return _coconut.isinstance(inst, _coconut_py_bytes) if "_coconut_is_bytes" in cls.__dict__ else _coconut_type.__instancecheck__(cls, inst)
         def __subclasscheck__(cls, subcls):
-            return _coconut.issubclass(subcls, _coconut_py_bytes)
+            return _coconut.issubclass(subcls, _coconut_py_bytes) if "_coconut_is_bytes" in cls.__dict__ else _coconut_type.__subclasscheck__(cls, subcls)
         def __eq__(cls, other):
-            if other is _coconut_py_bytes:
-                return True
-            # (the one that another file compiled with --standalone defines)
-            if _coconut.isinstance(other, _coconut_type) and "_coconut_is_bytes" in cls.__dict__ and "_coconut_is_bytes" in other.__dict__:
+            if "_coconut_is_bytes" in cls.__dict__ and (
+                other is _coconut_py_bytes
+                # (the one that another file compiled with --standalone defines)
+                or _coconut.isinstance(other, _coconut_type) and "_coconut_is_bytes" in other.__dict__
+            ):
                 return True
             return _coconut_type.__eq__(cls, other)
+        def __ne__(cls, other):
+            return not cls == other
         def __hash__(cls):
-            return _coconut.hash(_coconut_py_bytes)
-    def __new__(self, source=b"", encoding=None, errors=None):
+            return _coconut.hash(_coconut_py_bytes) if "_coconut_is_bytes" in cls.__dict__ else _coconut_type.__hash__(cls)
+    def __new__(cls, source=b"", encoding=None, errors=None):
         if encoding is not None or errors is not None:
-            return source.encode("utf-8" if encoding is None else encoding, "strict" if errors is None else errors)
+            out = source.encode("utf-8" if encoding is None else encoding, "strict" if errors is None else errors)
         elif _coconut.isinstance(source, _coconut.int):
-            return b"\x00" * source
+            out = b"\x00" * source
         elif _coconut.isinstance(source, _coconut.bytes):
-            return _coconut_py_bytes(source)
+            out = _coconut_py_bytes(source)
         elif _coconut.hasattr(_coconut_type(source), "__bytes__"):
-            return source.__bytes__()
+            out = source.__bytes__()
         else:
-            return _coconut_py_bytes(_coconut.bytearray(source))
+            out = _coconut_py_bytes(_coconut.bytearray(source))
+        return out if "_coconut_is_bytes" in cls.__dict__ else _coconut_py_bytes.__new__(cls, out)
 class range(object):
     __slots__ = ("_xrange",)
     __doc__ = getattr(_coconut_py_xrange, "__doc__", "<see help(py_xrange)>")
@@ -455,15 +464,6 @@ _below_py310_extras = '''class _coconut_anext_awaitable(object):
         return self._coconut_call("throw", *args)
     def close(self):
         return self._coconut_call("close")
-def aiter(async_iterable):
-    """Return an AsyncIterator for an AsyncIterable object."""
-    aiter_method = _coconut.getattr(_coconut_type(async_iterable), "__aiter__", None)
-    if aiter_method is None:
-        raise _coconut.TypeError("'" + _coconut_type(async_iterable).__name__ + "' object is not an async iterable")
-    async_iterator = aiter_method(async_iterable)
-    if _coconut.getattr(_coconut_type(async_iterator), "__anext__", None) is None:
-        raise _coconut.TypeError("aiter() returned not an async iterator of type '" + _coconut_type(async_iterator).__name__ + "'")
-    return async_iterator
 def anext(async_iterator, *default):
     """Return the next item from the async iterator. If default is given and the async iterator is exhausted, it is returned instead of raising StopAsyncIteration."""
     if _coconut.len(default) > 1:
@@ -475,8 +475,169 @@ def anext(async_iterator, *default):
     return _coconut_anext_awaitable(awaitable, default[0]) if default else awaitable
 '''
 
+# iter(callable, stop_value=..., stop_exception=...), which calls of iter that need it are compiled to calls of _coconut_iter for (see
+#  Compiler.iter_calls_proc), and aiter with the same arguments (which is replaced completely, since Python 3.16's own is also in Python)
+_below_py316_extras = '''def _coconut_get_stop_args(name, stop_exception, args, kwargs):
+    # get (the callable, a tuple of the stop_value if there is one, the stop_exception) from what iter or aiter was given
+    if not args:
+        raise _coconut.TypeError(name + "() is missing its first argument, which can only be positional")
+    if _coconut.len(args) > 2:
+        raise _coconut.TypeError(name + "() takes at most 2 positional arguments (" + _coconut.str(_coconut.len(args)) + " given)")
+    func, stop_values = args[0], args[1:]
+    if "stop_value" in kwargs:
+        if stop_values:
+            raise _coconut.TypeError(name + "() got multiple values for argument 'stop_value'")
+        stop_values = (kwargs.pop("stop_value"),)
+    stop_exception = kwargs.pop("stop_exception", stop_exception)
+    if kwargs:
+        raise _coconut.TypeError(name + "() got an unexpected keyword argument '" + _coconut.min(kwargs) + "'")
+    if not _coconut.callable(func):
+        raise _coconut.TypeError(name + "() needs something callable to use stop_value or stop_exception, not '" + _coconut_type(func).__name__ + "'")
+    for exc_type in stop_exception if _coconut.isinstance(stop_exception, _coconut.tuple) else (stop_exception,):
+        if not (_coconut.isinstance(exc_type, _coconut_type) and _coconut.issubclass(exc_type, _coconut.BaseException)):
+            raise _coconut.TypeError(name + "() stop_exception must be an exception class or a tuple of them")
+    return func, stop_values, stop_exception
+class _coconut_base_callable_iterator(object):
+    __slots__ = ("func", "stop_values", "stop_exception")
+    def __init__(self, func, stop_values, stop_exception):
+        self.func = func
+        self.stop_values = stop_values
+        self.stop_exception = stop_exception
+    def __reduce__(self):
+        return (self.__class__, (self.func, self.stop_values, self.stop_exception))
+    def _coconut_should_stop(self, item):
+        for stop_value in self.stop_values:
+            if stop_value is item or stop_value == item:
+                return True
+        return False
+class _coconut_callable_iterator(_coconut_base_callable_iterator):
+    __slots__ = ()
+    def __iter__(self):
+        return self
+    def __next__(self):
+        # (which is None once it has stopped, which can also happen during the call)
+        func = self.func
+        if func is not None:
+            wrong_stop = None
+            try:
+                item = func()
+            except self.stop_exception:
+                pass
+            except _coconut.StopIteration as err:
+                wrong_stop = err
+            else:
+                if self.func is not None and not self._coconut_should_stop(item):
+                    return item
+            if wrong_stop is not None:
+                runtime_err = _coconut.RuntimeError("callable raised StopIteration")
+                runtime_err.__cause__ = wrong_stop
+                raise runtime_err
+            self.func = None
+        raise _coconut.StopIteration()
+    next = __next__
+def _coconut_iter(*args, **kwargs):
+    # iter, but with Python 3.16's arguments
+    if not kwargs:
+        return _coconut.iter(*args)
+    has_stop_exception = "stop_exception" in kwargs
+    func, stop_values, stop_exception = _coconut_get_stop_args("iter", _coconut.StopIteration, args, kwargs)
+    if not has_stop_exception:
+        return _coconut.iter(func, *stop_values)
+    return _coconut_callable_iterator(func, stop_values, stop_exception)
+class _coconut_callable_anext(object):
+    # what the __anext__ of _coconut_callable_aiter returns, which acts like a coroutine
+    __slots__ = ("items", "iterator")
+    def __init__(self, items):
+        self.items = items
+        self.iterator = None
+    def _coconut_resume(self, name, *args):
+        items, self.items = self.items, None
+        if items is None:
+            raise _coconut.RuntimeError("cannot reuse already awaited __anext__()")
+        if self.iterator is None and name == "throw":
+            raise args[-1 if _coconut.len(args) > 1 and _coconut.isinstance(args[-1], _coconut.BaseException) else 0]
+        if self.iterator is not None or items.func is not None:
+            wrong_stop = None
+            try:
+                if self.iterator is None:
+                    awaitable = items.func()
+                    await_method = _coconut.getattr(_coconut_type(awaitable), "__await__", None)
+                    if await_method is not None:
+                        self.iterator = await_method(awaitable)
+                    # (what @types.coroutine gives, and, below Python 3.5, any coroutine, doesn't have __await__)
+                    elif _coconut_sys.version_info < (3, 5) or _coconut.inspect.isawaitable(awaitable):
+                        self.iterator = _coconut.iter(awaitable)
+                    else:
+                        raise _coconut.TypeError("'" + _coconut_type(awaitable).__name__ + "' object can't be awaited")
+                try:
+                    if name is None:
+                        waiting_for = _coconut.next(self.iterator)
+                    else:
+                        method = _coconut.getattr(self.iterator, name, None)
+                        if method is None and name == "throw":
+                            raise args[0]
+                        waiting_for = method(*args)
+                except _coconut.StopIteration as stop:
+                    item = stop.args[0] if stop.args else None
+                else:
+                    self.items = items
+                    return waiting_for
+            except items.stop_exception:
+                pass
+            except (_coconut.StopIteration, _coconut.StopAsyncIteration) as err:
+                wrong_stop = err
+            else:
+                if not items._coconut_should_stop(item):
+                    raise _coconut.StopIteration(item)
+            if wrong_stop is not None:
+                runtime_err = _coconut.RuntimeError("callable raised " + _coconut_type(wrong_stop).__name__)
+                runtime_err.__cause__ = wrong_stop
+                raise runtime_err
+            items.func = None
+        raise _coconut.StopAsyncIteration()
+    def __await__(self):
+        return self
+    def __iter__(self):
+        return self
+    def __next__(self):
+        return self._coconut_resume(None)
+    next = __next__
+    def send(self, value):
+        return self._coconut_resume(None) if value is None else self._coconut_resume("send", value)
+    def throw(self, *args):
+        return self._coconut_resume("throw", *args)
+    def close(self):
+        close = None if self.items is None else _coconut.getattr(self.iterator, "close", None)
+        self.items = None
+        if close is not None:
+            close()
+class _coconut_callable_aiter(_coconut_base_callable_iterator):
+    __slots__ = ()
+    def __aiter__(self):
+        return self
+    def __anext__(self):
+        return _coconut_callable_anext(self)
+def aiter(*args, **kwargs):
+    """aiter(async_iterable) -> async iterator
+    aiter(callable, stop_value, *, stop_exception=StopAsyncIteration) -> async iterator
+
+    Return an AsyncIterator for an AsyncIterable object, or, if it's given a stop_value or stop_exception (which is an exception class or a
+    tuple of them), one that calls callable and awaits the result for each item, until that's equal to stop_value or raises stop_exception."""
+    if kwargs or _coconut.len(args) != 1:
+        return _coconut_callable_aiter(*_coconut_get_stop_args("aiter", _coconut.StopAsyncIteration, args, kwargs))
+    async_iterable, = args
+    aiter_method = _coconut.getattr(_coconut_type(async_iterable), "__aiter__", None)
+    if aiter_method is None:
+        raise _coconut.TypeError("'" + _coconut_type(async_iterable).__name__ + "' object is not an async iterable")
+    async_iterator = aiter_method(async_iterable)
+    if _coconut.getattr(_coconut_type(async_iterator), "__anext__", None) is None:
+        raise _coconut.TypeError("aiter() returned not an async iterator of type '" + _coconut_type(async_iterator).__name__ + "'")
+    return async_iterator
+'''
+
 # (like the built-in dict's on Python 3.9+, copy and | give a dict, not a subclass, and | only takes dicts)
 _finish_dict_def = '''
+    _coconut_is_dict = True
     def copy(self):
         return _coconut_backport_dict(self)
     def __or__(self, other):
@@ -495,10 +656,11 @@ _finish_dict_def = '''
         self.update(other)
         return self
 class _coconut_dict_meta(type):
+    # (subclasses have this metaclass too, but are normal classes)
     def __instancecheck__(cls, inst):
-        return _coconut.isinstance(inst, _coconut_py_dict)
+        return _coconut.isinstance(inst, _coconut_py_dict) if "_coconut_is_dict" in cls.__dict__ else _coconut_type.__instancecheck__(cls, inst)
     def __subclasscheck__(cls, subcls):
-        return _coconut.issubclass(subcls, _coconut_py_dict)
+        return _coconut.issubclass(subcls, _coconut_py_dict) if "_coconut_is_dict" in cls.__dict__ else _coconut_type.__subclasscheck__(cls, subcls)
 dict = _coconut_backport_dict = _coconut_dict_meta(py_str("dict"), _coconut_dict_base.__bases__, _coconut_dict_base.__dict__.copy())
 '''
 
@@ -651,7 +813,7 @@ def _get_root_header(version="universal"):
         header += _py26_extras
 
     if version.startswith("2"):
-        header += _below_py34_extras + _below_py38_extras + _below_py310_extras
+        header += _below_py34_extras + _below_py38_extras + _below_py310_extras + _below_py316_extras
     else:
         if version_info < (3, 8):
             header += r'''if _coconut_sys.version_info < (3, 8):
@@ -673,6 +835,11 @@ def _get_root_header(version="universal"):
         if version_info < (3, 10):
             header += r'''if _coconut_sys.version_info < (3, 10):
 ''' + _indent(_below_py310_extras)
+        # (iter doesn't have to be in the builtins import above, since it isn't reassigned)
+        header += r'''if _coconut_sys.version_info < (3, 16):
+''' + _indent(_below_py316_extras) + r'''else:
+    _coconut_iter = iter
+'''
 
     if version == "3":
         header += r'''if _coconut_sys.version_info < (3, 7):

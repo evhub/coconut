@@ -475,7 +475,8 @@ class CoconutImporter(object):
         try:
             return self.get_spec(fullname, path)
         except SyntaxError as err:
-            # (without where in the compiler it came from)
+            # (without where in the compiler it came from, or, in pytest's tracebacks, this function)
+            __tracebackhide__ = True
             raise err.with_traceback(None)
 
 

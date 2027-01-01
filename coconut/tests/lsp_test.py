@@ -362,6 +362,16 @@ def test_lint_diagnostics(client, project):
     })
     remove_future, = [a for a in actions if a["title"] == "Remove unnecessary from __future__ import"]
     assert apply_edits(future_text, remove_future["edit"]["changes"][future_uri]) == "x = 1\n"
+    #  (but keeping annotations, which does something)
+    annotations_text = "from __future__ import annotations, division  # old\nx = 1\n"
+    annotations_uri = client.open(os.path.join(project, "future_annotations_import.coco"), annotations_text)
+    annotations_diag, = [d for d in client.diagnostics(annotations_uri) if "__future__" in d["message"]]
+    assert "tags" not in annotations_diag, annotations_diag
+    actions = client.request("textDocument/codeAction", {
+        "textDocument": td(annotations_uri), "range": annotations_diag["range"], "context": {"diagnostics": [annotations_diag]},
+    })
+    fixed_texts = [apply_edits(annotations_text, a["edit"]["changes"][annotations_uri]) for a in actions if a["kind"] == "quickfix" and "NOQA" not in a["title"]]
+    assert fixed_texts == ["from __future__ import annotations  # old\nx = 1\n"], actions
     # (and an unused import of a custom operator, which is the whole 'operator <op>')
     for op_name, op_text, op_start, op_end, op_removed in (
         ("operator_import.coco", "from ops import operator $$  # dollars\nx = 1\n", 16, 27, "x = 1\n"),
@@ -963,6 +973,14 @@ def area(shape: Shape) -> float:
     expected = "area.coco:4:5: missing case Rect(width, height) (to add before line 9)\n" + code
     from coconut.lsp.cli import main
     from coconut.lsp.mcp import McpServer
+    # (including what has to be imported for them)
+    imports = "from shapes import (\n    Shape,\n    Circle,\n    Poly,\n)\n"
+    write_files(tmp_path, {"uses.coco": imports + "def area(shape: Shape) -> int = match shape:\n    case Circle(_) = 1\n    case Poly(*_) = 0\n"})
+    assert main(["missing-cases", "uses.coco"]) == 0
+    case = "    case Rect(width, height) = (raise)(NotImplementedError())\n"
+    out = capsys.readouterr().out
+    assert out == "uses.coco:6:1: missing case Rect(width, height) (to add before line 9)\n" + case + "(where Rect has to be added to the import on line 4)\n", out
+    os.remove(str(tmp_path / "uses.coco"))
     assert main(["missing-cases", "."]) == 0
     assert capsys.readouterr().out == os.path.join(".", expected)
     assert main(["missing-cases", "area.coco", "--json"]) == 0
@@ -1155,6 +1173,8 @@ def test_suggested_fix_code_actions(client, project):
         ("left_section_fix.coco", "xs = [1]\nys = map((1 +), xs)\n", "xs = [1]\nys = map((1 + .), xs)\n"),
         ("kwarg_comma_fix.coco", "x = 1\nprint(x sep=\", \")\n", "x = 1\nprint(x, sep=\", \")\n"),
         ("else_colon_fix.coco", "def f(n):\n    if n:\n        return 1\n    else\n        return 2\n", "def f(n):\n    if n:\n        return 1\n    else:\n        return 2\n"),
+        ("misspelled_fix.coco", "def f(first) = frist + 1\n", "def f(first) = first + 1\n"),
+        ("module_comma_fix.coco", "import sys\nprint(sys,path)\n", "import sys\nprint(sys.path)\n"),
     ):
         uri = client.open(os.path.join(project, name), text)
         diags = [d for d in client.diagnostics(uri) if (d.get("data") or {}).get("fix")]
@@ -1174,6 +1194,12 @@ def test_suggested_fix_code_actions(client, project):
     })
     assert [a["kind"] for a in actions] == ["source.fixAll"], actions
     assert apply_edits(text, actions[0]["edit"]["changes"][uri]) == "xs = [1]\nys = xs |> map$(str) |> list\ns = fs{}\n"
+    # (but not what's only a guess, such as for a name that isn't completely typed yet)
+    uri = client.open(os.path.join(project, "fix_all_guess.coco"), "def f(first) = firs\n")
+    assert any(d.get("data", {}).get("guess") for d in client.diagnostics(uri))
+    assert client.request("textDocument/codeAction", {
+        "textDocument": td(uri), "range": rng(0, 0, 0, 0), "context": {"diagnostics": [], "only": ["source.fixAll"]},
+    }) == []
     # (and on lines with characters that take two UTF-16 code units)
     text = 'xs = ["\U0001F600"]\nys = ["\U0001F600"] |> map(str) |> list\n'
     uri = client.open(os.path.join(project, "fix_emoji.coco"), text)
@@ -2507,12 +2533,13 @@ PURE_CODE = textwrap.dedent('''\
 
 def test_pure_setting(client, project):
     uri = client.open(os.path.join(project, "impure.coco"), PURE_CODE)
-    assert not any("--pure" in d["message"] for d in client.diagnostics(uri))
+    assert not any("'pure'" in d["message"] for d in client.diagnostics(uri))
     client.notify("workspace/didChangeConfiguration", {"settings": {"coconut": {"pure": True}}})
     diags = [d for d in client.diagnostics(uri) if "mutating method" in d["message"]]
     assert len(diags) == 1 and diags[0]["range"]["start"]["line"] == 2, diags
+    assert "(turn off 'pure' in your editor's settings to dismiss)" in diags[0]["message"], diags
     client.notify("workspace/didChangeConfiguration", {"settings": {"coconut": {"pure": False}}})
-    assert not any("--pure" in d["message"] for d in client.diagnostics(uri))
+    assert not any("'pure'" in d["message"] for d in client.diagnostics(uri))
 
 
 def test_coconut_lsp_flags_set_defaults(project):
@@ -2526,7 +2553,7 @@ def test_coconut_lsp_flags_set_defaults(project):
         assert len(reassigned) == 1 and reassigned[0]["code"] == "CoconutStyleError", diags
         # only a warning, even with --strict, since whether a method mutates anything is only a guess from its name
         mutating = [d for d in diags if "mutating method" in d["message"]]
-        assert len(mutating) == 1 and mutating[0]["severity"] == 2, diags
+        assert len(mutating) == 1 and mutating[0]["severity"] == 2 and "(remove --pure to dismiss)" in mutating[0]["message"], diags
         # and so are all of the errors that --strict would give, wherever they are
         assert [d["severity"] for d in diags] == [2] * 4, diags
         old_lambda, = [d for d in diags if "Python-style lambda" in d["message"]]
@@ -2550,7 +2577,7 @@ def test_project_config(tmp_path):
     try:
         uri = c.open(str(impure), PURE_CODE)
         diags = [d for d in c.diagnostics(uri) if "mutating method" in d["message"]]
-        assert len(diags) == 1, diags
+        assert len(diags) == 1 and "(remove 'pure' from [tool.coconut] in pyproject.toml to dismiss)" in diags[0]["message"], diags
         # (the editor's target takes precedence, also if it's the default, until it's cleared)
         (tmp_path / "pyproject.toml").write_text('[tool.coconut]\npure = true\ntarget = "2.7"\n')
         uri = c.open(str(tmp_path / "walrus.coco"), "if (n := 10) > 5:\n    print(n)\n")
@@ -3293,6 +3320,77 @@ def test_cli_check_project_environment(tmp_path, checker):
     code, out, err = run_cli("check", str(path), "--" + checker, env=without_virtual_env())
     # (without the project's environment, the import couldn't be resolved, so the type of f() would be unknown)
     assert code == 1 and ":2:10: error:" in out and "could not be resolved" not in out and "Cannot find" not in out, out + err
+
+
+def test_cli_check_shares_pyright(tmp_path, monkeypatch, capsys):
+    # checking several files only starts Pyright once, finds what checking each one by itself does, and leaves nothing running
+    pytest.importorskip("pyright")
+    from coconut.lsp import cli, pyright_server
+    (tmp_path / "shapes.coco").write_text("data Point(x: int, y: int)\nbad: str = Point(1, 2).x\n")
+    (tmp_path / "uses.coco").write_text("from shapes import Point\nother: str = Point(1, 2).y\n")
+    (tmp_path / "fine.coco").write_text("from shapes import Point\nfine: int = Point(1, 2).y\n")
+    started = []
+
+    class CountedServer(pyright_server.PyrightServer):
+        def __init__(self, *args):
+            super().__init__(*args)
+            started.append(self)
+
+    monkeypatch.setattr(pyright_server, "PyrightServer", CountedServer)
+    monkeypatch.chdir(tmp_path)
+
+    def get_errors(*paths):
+        assert cli.main(["check", "--pyright"] + list(paths)) in (0, 1)
+        return sorted(line for line in capsys.readouterr().out.splitlines() if ": error: " in line)
+
+    apart = get_errors("shapes.coco") + get_errors("uses.coco") + get_errors("fine.coco")
+    assert len(apart) == 2 and not started, apart
+    assert get_errors("shapes.coco", "uses.coco", "fine.coco") == apart
+    assert len(started) == 1 and started[0].proc.poll() is not None
+
+
+@pytest.mark.parametrize("target", ["3.8", "3.14", "sys"])
+@pytest.mark.parametrize("checker", ["pyright", "mypy"])
+def test_cli_check_forward_references(tmp_path, checker, target):
+    # annotations can refer to what's defined later, and errors in them are still where they are in the source
+    pytest.importorskip(checker)
+    path = tmp_path / "forward.coco"
+    path.write_text("""union Tree:
+    data Leaf(value: int)
+    data Node(left: Tree, right: Tree?)
+
+class Engine:
+    def load(self, tree: Tree, other: list[Engin]) -> Engine = self
+    def other(self) -> Later[] = ()
+
+class Later
+x: str = Engine().load(Leaf(1), []).other()
+""")
+    code, out, err = run_cli("check", str(path), "--" + checker, "--target", target)
+    errors = [line for line in out.splitlines() if ": error: " in line]
+    assert code == 1 and len(errors) == 2, out + err
+    assert ':6:44: error: ' in errors[0] and '"Engin" is not defined' in errors[0] and ":10:10: error: " in errors[1], out + err
+
+
+@pytest.mark.parametrize("checker", ["pyright", "mypy"])
+def test_cli_check_src_layout(tmp_path, checker):
+    # a package in a project's src folder can be imported from anywhere in the project, even if it's not installed or compiled, and even
+    #  if the project is in a folder of the workspace
+    pytest.importorskip(checker)
+    files = {
+        "pyproject.toml": "[tool.coconut]\ntarget = '3.10'\n",
+        "src/shapes/__init__.coco": "",
+        "src/shapes/area.coco": "def area(w: int, h: int) -> int = w * h\n",
+        "src/shapes/use.coco": "from shapes.area import area\nx: str = area(1, 2)\n",
+        "tests/test_area.coco": "from shapes.area import area\ny: str = area(1, 2)\n",
+    }
+    for folder, package in (("", "shapes"), ("nested", "nested_shapes")):
+        write_files(tmp_path / folder, {path.replace("shapes", package): contents.replace("shapes", package) for path, contents in files.items()})
+    paths = ["src/shapes/use.coco", "tests/test_area.coco", "nested/src/nested_shapes/use.coco", "nested/tests/test_area.coco"]
+    code, out, err = run_cli("check", "--" + checker, *paths, cwd=str(tmp_path))
+    errors = [line for line in out.replace(os.sep, "/").splitlines() if ": error: " in line]
+    assert code == 1 and [error.split(":")[:3] for error in errors] == [[path, "2", "10"] for path in paths], out + err
+    assert not list(tmp_path.glob("**/*.py")), out
 
 
 def test_workspace_modules_never_run(tmp_path):
@@ -4443,7 +4541,7 @@ def test_mcp_unknown(mcp):
 
 def run_cli(*args, **kwargs):
     proc = subprocess.run(SERVER_CMD + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          universal_newlines=True, timeout=240, env=kwargs.get("env"))
+                          universal_newlines=True, timeout=240, env=kwargs.get("env"), cwd=kwargs.get("cwd"))
     return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -5435,7 +5533,7 @@ def test_incremental_errors_in_another_document(incremental_compiles, monkeypatc
 ])
 def test_incremental_errors_after_edit(incremental_compiles, monkeypatch, before_edit, after_edit):
     messages = check_incremental_errors(monkeypatch, [before_edit, after_edit, before_edit, after_edit])
-    assert all(errors and errors[0] != "parsing failed" for errors in messages), messages
+    assert all(errors and not errors[0].startswith(("parsing failed", "unexpected ")) for errors in messages), messages
 
 
 def check_incremental_compiles(monkeypatch, texts):
@@ -5514,7 +5612,7 @@ def test_incremental_disabled_operators_after_edit(incremental_compiles, monkeyp
         "((x `f` 2) + .)",
     )]
     results = check_incremental_compiles(monkeypatch, texts + texts[::-1] + texts[::2])
-    assert all(compiled and not any("parsing failed" in message for message, _, _ in diagnostics) for compiled, diagnostics in results), results
+    assert all(compiled and not any(message.startswith(("parsing failed", "unexpected ")) for message, _, _ in diagnostics) for compiled, diagnostics in results), results
 
 
 def test_incremental_inner_parse_warnings(incremental_compiles, monkeypatch):
@@ -5574,7 +5672,7 @@ def test_incremental_reuse_after_parse_error(incremental_compiles, monkeypatch):
 
     compile_coconut(code)
     errors = error_diagnostics(code + "x = 1 = 2\n")
-    assert errors and errors[0][0].startswith("parsing failed (possible cause"), errors
+    assert errors and errors[0][0].startswith("expected '==' instead of '='"), errors
     parses_reusing = parses_in(code + "y = 1\n")
     use_incremental_parsing(False)  # (which empties the cache)
     use_incremental_parsing()
@@ -5649,6 +5747,17 @@ def test_docs():
     max_workers_docs = docs.format_results(docs.search("max_workers"))
     assert '\n\n... (look up "process_map" to see the rest)\n' in max_workers_docs, max_workers_docs
     assert sorted(key for key, _ in docs.search("tail recursion")[:2]) == ["recursive", "tco"]
+    # (including for what isn't a built-in, keyword, or operator)
+    for query, title in (
+        ("update section", "Update Sections"),
+        ("array literal", "Multidimensional Array Literal/Concatenation Syntax"),
+        (";;", "Multidimensional Array Literal/Concatenation Syntax"),
+        ("Implicit Lambdas", "Implicit Lambdas"),
+        ("d-strings", "Dedented Strings"),
+        ("dedent", "Dedented Strings"),
+        ('df"', "Dedented Strings"),
+    ):
+        assert [entry["title"] for _, entry in docs.search(query)] == [title], query
     # (and editors show even less)
     hover_docs = docs.format_entry(docs.lookup("match"), max_chars=600)
     assert "\n\n...\n\nExample:\n" in hover_docs and hover_docs.endswith("\n3 |> factorial |> print\n\n...\n```\n\n[Coconut documentation](" + docs.lookup("match")["url"] + ")"), hover_docs

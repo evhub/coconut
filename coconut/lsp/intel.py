@@ -262,13 +262,13 @@ class Analyzer(object):
                 root = os.path.dirname(os.path.abspath(self.path))
             added = []
             if self.overlay is not None:
-                mirror_root = self.overlay.mirror_root(self.overlay.root_for(self.path, self.workspace_roots))
-                # (if this didn't exist yet the first time that jedi looks for something in it, Python wouldn't ever look there again)
-                try:
-                    os.makedirs(mirror_root, exist_ok=True)
-                except OSError:
-                    pass
-                added.append(mirror_root)
+                added, _ = self.overlay.import_dirs(self.path, self.workspace_roots)
+                # (if one of these didn't exist yet the first time that jedi looks for something in it, Python wouldn't ever look there again)
+                for mirror_dir in added:
+                    try:
+                        os.makedirs(mirror_dir, exist_ok=True)
+                    except OSError:
+                        pass
             try:
                 self._project = jedi.Project(root, added_sys_path=added, smart_sys_path=True, load_unsafe_extensions=False)
                 env_paths = self.environment_paths()

@@ -1043,53 +1043,6 @@ def _coconut_unionable(obj):
             ''',
             newline=True,
         ),
-        def_total_and_comparisons=pycondition(
-            (3, 10),
-            if_lt='''
-def total(self):
-    """Compute the sum of the counts in a multiset.
-    Note that total_size is different from len(multiset), which only counts the unique elements."""
-    return _coconut.sum(self.values())
-def __eq__(self, other):
-    if not _coconut.isinstance(other, _coconut.dict):
-        return False
-    if not _coconut.isinstance(other, _coconut.collections.Counter):
-        return _coconut.NotImplemented
-    for k, v in self.items():
-        if other[k] != v:
-            return False
-    for k, v in other.items():
-        if self[k] != v:
-            return False
-    return True
-__ne__ = _coconut.object.__ne__
-def __le__(self, other):
-    if not _coconut.isinstance(other, _coconut.collections.Counter):
-        return _coconut.NotImplemented
-    for k, v in self.items():
-        if not (v <= other[k]):
-            return False
-    for k, v in other.items():
-        if not (self[k] <= v):
-            return False
-    return True
-def __lt__(self, other):
-    if not _coconut.isinstance(other, _coconut.collections.Counter):
-        return _coconut.NotImplemented
-    found_diff = False
-    for k, v in self.items():
-        if not (v <= other[k]):
-            return False
-        found_diff = found_diff or v != other[k]
-    for k, v in other.items():
-        if not (self[k] <= v):
-            return False
-        found_diff = found_diff or self[k] != v
-    return found_diff
-            ''',
-            indent=1,
-            newline=True,
-        ),
         def_py2_multiset_methods=pycondition(
             (3,),
             if_lt='''
@@ -1208,7 +1161,7 @@ def aclose(self):
     extra_format_dict = dict(
         # when anything is added to this list it must also be added to *both* __coconut__ stub files
         #  (other than op_protocols, which only the files that use them import)
-        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}{unpack_comma}{yield_from_comma}{def_params_comma}{unionable_comma}{except_star_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_lambda_partial, _coconut_builtin_partial, _coconut_left_section, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_pattern_calls, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_mark_new_as_match, _coconut_match_params, _coconut_new_match_params, _coconut_gen_return, _coconut_returning_gen, _coconut_lazy_list, _coconut_self_match_types, _coconut_self_match, _coconut_iterable_types, _coconut_match_take, _coconut_match_rest, _coconut_match_iterators, _coconut_pattern_iterators, _coconut_caught, _coconut_except_if, _coconut_is_data_type, _coconut_match_fields, _coconut_match_data_fields, _coconut_matched_fields, _coconut_tuple_getitem, _coconut_tuple_len, _coconut_fields_eq, _coconut_fields_hash, _coconut_all_fields, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_chain_op, _coconut_data_reduce, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_mk_dict, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_chain, _coconut_multiset, _coconut_frozendict, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_update_target, _coconut_match_signature, _coconut_implicit_lambda, _coconut_lazy_annotate_def, _coconut_lazy_annotated, _coconut_lazy_annotated_method, _coconut_lazy_annotated_in, _coconut_lazy_annotate_namespace, _coconut_type_alias, _coconut_star_import, _coconut_header_vars".format(**format_dict),
+        underscore_imports="{tco_comma}{call_set_names_comma}{async_gen_comma}{handle_cls_args_comma}{unpack_comma}{yield_from_comma}{def_params_comma}{unionable_comma}{except_star_comma}_namedtuple_of, _coconut, _coconut_Expected, _coconut_MatchError, _coconut_iter, _coconut_iter_getitem, _coconut_base_compose, _coconut_forward_compose, _coconut_back_compose, _coconut_forward_star_compose, _coconut_back_star_compose, _coconut_forward_dubstar_compose, _coconut_back_dubstar_compose, _coconut_pipe, _coconut_star_pipe, _coconut_dubstar_pipe, _coconut_back_pipe, _coconut_back_star_pipe, _coconut_back_dubstar_pipe, _coconut_none_pipe, _coconut_none_star_pipe, _coconut_none_dubstar_pipe, _coconut_bool_and, _coconut_bool_or, _coconut_none_coalesce, _coconut_minus, _coconut_map, _coconut_partial, _coconut_lambda_partial, _coconut_builtin_partial, _coconut_left_section, _coconut_complex_partial, _coconut_get_function_match_error, _coconut_pattern_calls, _coconut_base_pattern_func, _coconut_addpattern, _coconut_sentinel, _coconut_assert, _coconut_raise, _coconut_mark_as_match, _coconut_mark_new_as_match, _coconut_match_params, _coconut_new_match_params, _coconut_gen_return, _coconut_returning_gen, _coconut_lazy_list, _coconut_self_match_types, _coconut_self_match, _coconut_iterable_types, _coconut_match_take, _coconut_match_rest, _coconut_match_iterators, _coconut_pattern_iterators, _coconut_caught, _coconut_except_if, _coconut_is_data_type, _coconut_match_fields, _coconut_match_data_fields, _coconut_matched_fields, _coconut_tuple_getitem, _coconut_tuple_len, _coconut_fields_eq, _coconut_fields_hash, _coconut_all_fields, _coconut_dict_merge, _coconut_exec, _coconut_comma_op, _coconut_chain_op, _coconut_data_reduce, _coconut_arr_concat_op, _coconut_mk_anon_namedtuple, _coconut_mk_dict, _coconut_matmul, _coconut_py_str, _coconut_flatten, _coconut_chain, _coconut_multiset, _coconut_frozendict, _coconut_back_none_pipe, _coconut_back_none_star_pipe, _coconut_back_none_dubstar_pipe, _coconut_forward_none_compose, _coconut_back_none_compose, _coconut_forward_none_star_compose, _coconut_back_none_star_compose, _coconut_forward_none_dubstar_compose, _coconut_back_none_dubstar_compose, _coconut_call_or_coefficient, _coconut_in, _coconut_not_in, _coconut_attritemgetter, _coconut_if_op, _coconut_CoconutWarning, _coconut_lazy_module, _coconut_lazy_get, _coconut_type, _coconut_assert_msg, _coconut_eager_thunk, _coconut_update, _coconut_updater, _coconut_update_target, _coconut_match_signature, _coconut_implicit_lambda, _coconut_lazy_annotate_def, _coconut_lazy_annotated, _coconut_lazy_annotated_method, _coconut_lazy_annotated_in, _coconut_lazy_annotate_namespace, _coconut_type_alias, _coconut_star_import, _coconut_header_vars".format(**format_dict),
         # (these go in the function in the header that makes _coconut.typing)
         import_typing=pycondition(
             (3, 5),
@@ -1536,6 +1489,73 @@ return (exc,) if _coconut.any(_coconut_type.__subclasscheck__(exc_cls, exc_type)
             ''',
             indent=1,
         ),
+        def_total_and_comparisons=pycondition(
+            (3, 10),
+            if_lt='''
+def total(self):
+    """Compute the sum of the counts in a multiset.
+    Note that total_size is different from len(multiset), which only counts the unique elements."""
+    return _coconut.sum(self.values())
+def __eq__(self, other):
+    if not _coconut.isinstance(other, _coconut.dict):
+        return False
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        return _coconut.NotImplemented
+    for k, v in self.items():
+        if other[k] != v:
+            return False
+    for k, v in other.items():
+        if self[k] != v:
+            return False
+    return True
+__ne__ = _coconut.object.__ne__
+def __le__(self, other):
+    other = _coconut_multiset_operand(other)
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        return _coconut.NotImplemented
+    for k, v in self.items():
+        if not (v <= other[k]):
+            return False
+    for k, v in other.items():
+        if not (self[k] <= v):
+            return False
+    return True
+def __lt__(self, other):
+    other = _coconut_multiset_operand(other)
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        return _coconut.NotImplemented
+    found_diff = False
+    for k, v in self.items():
+        if not (v <= other[k]):
+            return False
+        found_diff = found_diff or v != other[k]
+    for k, v in other.items():
+        if not (self[k] <= v):
+            return False
+        found_diff = found_diff or self[k] != v
+    return found_diff
+def __ge__(self, other):
+    if not _coconut.isinstance(other, (_coconut.collections.Counter, _coconut.abc.Set)):
+        return _coconut.NotImplemented
+    return (other if _coconut.isinstance(other, {_coconut_}multiset) else {_coconut_}multiset(other)).__le__(self)
+def __gt__(self, other):
+    if not _coconut.isinstance(other, (_coconut.collections.Counter, _coconut.abc.Set)):
+        return _coconut.NotImplemented
+    return (other if _coconut.isinstance(other, {_coconut_}multiset) else {_coconut_}multiset(other)).__lt__(self)
+            '''.format(**format_dict),
+            if_ge='''
+def __le__(self, other):
+    return _coconut.super({_coconut_}multiset, self).__le__(other if _coconut.isinstance(other, _coconut.collections.Counter) else _coconut_multiset_operand(other))
+def __lt__(self, other):
+    return _coconut.super({_coconut_}multiset, self).__lt__(other if _coconut.isinstance(other, _coconut.collections.Counter) else _coconut_multiset_operand(other))
+def __ge__(self, other):
+    return _coconut.super({_coconut_}multiset, self).__ge__(other if _coconut.isinstance(other, _coconut.collections.Counter) else _coconut_multiset_operand(other))
+def __gt__(self, other):
+    return _coconut.super({_coconut_}multiset, self).__gt__(other if _coconut.isinstance(other, _coconut.collections.Counter) else _coconut_multiset_operand(other))
+            '''.format(**format_dict),
+            indent=1,
+            newline=True,
+        ),
         def_multiset_ops=pycondition(
             (3,),
             if_ge='''
@@ -1544,17 +1564,47 @@ def __add__(self, other):
     out += other
     return out
 def __and__(self, other):
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        other = _coconut_multiset_operand(other)
+        if other is _coconut.NotImplemented:
+            return other
     out = self.copy()
     out &= other
     return out
 def __or__(self, other):
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        other = _coconut_multiset_operand(other)
+        if other is _coconut.NotImplemented:
+            return other
     out = self.copy()
     out |= other
     return out
 def __sub__(self, other):
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        other = _coconut_multiset_operand(other)
+        if other is _coconut.NotImplemented:
+            return other
     out = self.copy()
     out -= other
     return out
+def __iand__(self, other):
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        other = _coconut_multiset_operand(other)
+        if other is _coconut.NotImplemented:
+            return other
+    return _coconut.super({_coconut_}multiset, self).__iand__(other)
+def __ior__(self, other):
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        other = _coconut_multiset_operand(other)
+        if other is _coconut.NotImplemented:
+            return other
+    return _coconut.super({_coconut_}multiset, self).__ior__(other)
+def __isub__(self, other):
+    if not _coconut.isinstance(other, _coconut.collections.Counter):
+        other = _coconut_multiset_operand(other)
+        if other is _coconut.NotImplemented:
+            return other
+    return _coconut.super({_coconut_}multiset, self).__isub__(other)
 def __pos__(self):
     return self.__class__(_coconut.super({_coconut_}multiset, self).__pos__())
 def __neg__(self):
@@ -1564,11 +1614,14 @@ def __neg__(self):
 def __add__(self, other):
     return self.__class__(_coconut.super({_coconut_}multiset, self).__add__(other))
 def __and__(self, other):
-    return self.__class__(_coconut.super({_coconut_}multiset, self).__and__(other))
+    other = _coconut_multiset_operand(other)
+    return other if other is _coconut.NotImplemented else self.__class__(_coconut.super({_coconut_}multiset, self).__and__(other))
 def __or__(self, other):
-    return self.__class__(_coconut.super({_coconut_}multiset, self).__or__(other))
+    other = _coconut_multiset_operand(other)
+    return other if other is _coconut.NotImplemented else self.__class__(_coconut.super({_coconut_}multiset, self).__or__(other))
 def __sub__(self, other):
-    return self.__class__(_coconut.super({_coconut_}multiset, self).__sub__(other))
+    other = _coconut_multiset_operand(other)
+    return other if other is _coconut.NotImplemented else self.__class__(_coconut.super({_coconut_}multiset, self).__sub__(other))
 def __pos__(self):
     return self + {_coconut_}multiset()
 def __neg__(self):
@@ -1838,6 +1891,20 @@ def __getattr__(name):
     )
 
 
+# (for _coconut_star_import)
+header_vars_code = "_coconut_header_vars = _coconut_py_dict((name, value) for name, value in _coconut.list(_coconut.globals().items()) if not name.startswith(\"_\"))\n"
+
+
+def get_cached_coconut_code(format_dict):
+    """Get the part of the header that gets any other Coconut header that was loaded before it."""
+    return prepare(
+        '''
+_coconut_cached__coconut__ = _coconut_sys.modules.get({_coconut_cached__coconut__}, _coconut_sys.modules.get({__coconut__}))
+        ''',
+        newline=True,
+    ).format(**format_dict)
+
+
 def get_builtins_header(target, format_dict):
     """Get the part of the header that defines Coconut's built-ins."""
     target_info = get_target_info(target)
@@ -1880,6 +1947,19 @@ def import_star_from(module, redefined_builtins, redeclared_builtins, redefining
             import_names + "_coconut_after_mypy()\n",
         ) + "else:\n" + _indent(import_star + ignore_errs)
     return redefining_imports + "if TYPE_CHECKING:\n" + _indent(import_names) + "else:\n    " + import_star + "\n"
+
+
+@memoize(4)
+def get_file_builtins_code(target, no_tco, strict, no_wrap, uses_op_protocols):
+    """Get the part of a standalone file's header that defines Coconut's built-ins, indented to go in its 'if TYPE_CHECKING:' / 'else:'
+    (which is long enough that indenting it again for each file would take a while)."""
+    format_dict = process_header_args("file", target, no_tco, strict, no_wrap)
+    return _indent(
+        get_cached_coconut_code(format_dict)
+        + get_builtins_header(target, format_dict)
+        + ("_coconut_def_op_protocols()\n" if uses_op_protocols else "")
+        + header_vars_code
+    )
 
 
 def getheader(which, use_hash, target, no_tco, strict, no_wrap, redefined_builtins=(), redeclared_builtins=(), redefining_modules=(), used_op_protocols=op_protocols):
@@ -1954,7 +2034,7 @@ else:
     import_os = "import os as _coconut_os\n"
     if which in ("__coconut__", "code"):
         header += import_os
-    elif which != "sys":
+    elif which != "sys" or redefined_builtins or redefining_modules:
         header += "TYPE_CHECKING = False\n"
 
     if which == "__coconut__":
@@ -2077,24 +2157,15 @@ else:
     # __coconut__, code, file
     internal_assert(which in ("__coconut__", "code", "file"), "wrong header type", which)
 
-    builtins_header = prepare(
-        '''
-_coconut_cached__coconut__ = _coconut_sys.modules.get({_coconut_cached__coconut__}, _coconut_sys.modules.get({__coconut__}))
-        ''',
-        newline=True,
-    ).format(**format_dict) + get_builtins_header(target, format_dict)
-
-    # (for _coconut_star_import)
-    header_vars = "_coconut_header_vars = _coconut_py_dict((name, value) for name, value in _coconut.list(_coconut.globals().items()) if not name.startswith(\"_\"))\n"
-
-    if which == "__coconut__":
-        # (the package header takes it off the path again)
-        header_vars += '''if _coconut_own_path is not None:
+    if which != "file":
+        header += get_cached_coconut_code(format_dict) + get_builtins_header(target, format_dict)
+        header += get_lazy_names_header(target, lazy=which == "__coconut__") + header_vars_code
+        if which == "__coconut__":
+            # (the package header takes it off the path again)
+            header += '''if _coconut_own_path is not None:
     _coconut_sys.path.insert(0, _coconut_own_path)
 '''
-
-    if which != "file":
-        return header + builtins_header + get_lazy_names_header(target, lazy=which == "__coconut__") + header_vars
+        return header
 
     # type checkers can't understand most of what defines the built-ins, so they see a standalone file as importing them,
     #  as a file with a package header does, which gets them from the type stubs
@@ -2107,4 +2178,4 @@ if TYPE_CHECKING:
         op_protocol_imports=op_protocol_imports,
         import_handle_cls_kwargs_from_coconut=_indent(import_handle_cls_kwargs_from("__coconut__")),
         **format_dict
-    ) + _indent(builtins_header + ("_coconut_def_op_protocols()\n" if used_op_protocols else "") + header_vars) + section("Compiled Coconut")
+    ) + get_file_builtins_code(target, no_tco, strict, no_wrap, bool(used_op_protocols)) + section("Compiled Coconut")

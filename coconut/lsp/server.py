@@ -472,6 +472,11 @@ class CoconutLanguageServer(object):
                 new[key] = self.default_settings[key]
                 if key not in self.default_explicit_settings:
                     explicit.discard(key)
+        # (what error messages say to do about them)
+        new.pop("how_to_turn_off", None)
+        set_in_editor = [key for key in ("strict", "pure") if new[key] and not self.default_settings[key]]
+        if set_in_editor:
+            new["how_to_turn_off"] = {key: "turn off '" + key + "' in your editor's settings" for key in set_in_editor}
         if "compileTimeout" in flat:
             try:
                 self.compiler.timeout = float(flat["compileTimeout"])
@@ -1741,9 +1746,10 @@ class CoconutLanguageServer(object):
 
     def fix_all_action(self, doc, explicit=False, lines=None):
         """An action that makes all the replacements that the compiler suggests in doc, or on the given (first, last) lines of it (if
-        there are any, or, unless explicitly asked for, if there are at least two), leaving out any that overlap."""
+        there are any, or, unless explicitly asked for, if there are at least two), leaving out any that overlap or that are only guesses (such as what an undefined name, which could
+        just be one that isn't completely typed yet, is similar to)."""
         with self.cond:
-            fixes = [(diag.get("data") or {}).get("fix") for diag in doc.diagnostics]
+            fixes = [diag["data"].get("fix") for diag in doc.diagnostics if diag.get("data") and not diag["data"].get("guess")]
         fixes = sorted(
             (fix for fix in fixes if fix and (lines is None or lines[0] <= fix["range"]["start"]["line"] <= lines[1])),
             key=lambda fix: (fix["range"]["start"]["line"], fix["range"]["start"]["character"]),

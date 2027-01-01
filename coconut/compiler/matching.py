@@ -691,9 +691,14 @@ max_declaration_alternatives = 16
 
 # what to do instead of using something other than new names in a search pattern with multiple separators, which only finds the
 #  first occurrence of each one (comparing names in a guard instead would miss matches, since guards don't restart the search)
-search_one_at_a_time_hint = (
-    " (to try every place that could match, search for one separator at a time, as in 'x + \",\" + (y + \",\" + x)')"
-)
+search_one_at_a_time_hint = " (to try every place that could match, search for one separator at a time, as in '{example}')"
+
+
+def get_search_one_at_a_time_hint(separators):
+    """Get the end of the message for a search pattern with the given separators that has to be written as several."""
+    return search_one_at_a_time_hint.format(
+        example="[*_, x, *([*_, ==x, *_])]" if separators[0][0] == "elem_matches" else 'x + "," + (y + "," + x)',
+    )
 
 
 def type_checking_declarations(matchers, mark_case=None, unavailable=(), same_subject=False, default_names=(), default_item=None):
@@ -1434,7 +1439,7 @@ class Matcher(object):
             if extra:
                 full_msg += " (" + extra + ")"
             if self.style.endswith("strict"):
-                full_msg += " (remove --strict to dismiss)"
+                full_msg += " (" + self.comp.turn_off("strict") + " to dismiss)"
             dont_reuse_failures_over(self.original, self.loc)
             logger.warn_err(self.comp.make_err(CoconutSyntaxWarning, full_msg, self.original, self.loc))
 
@@ -2795,7 +2800,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                 if len(separators) > 1:
                     raise CoconutDeferredSyntaxError(
                         "search patterns with multiple separators can only have names between their separators, not other patterns"
-                        + search_one_at_a_time_hint,
+                        + get_search_one_at_a_time_hint(separators),
                         self.loc,
                     )
             elif capture[0] != wildcard and (self.get_bound_name(capture[0]) in already_bound or whole_uses.get(self.get_bound_name(capture[0]), 0) > 1):
@@ -2812,7 +2817,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                         repeated_name = repeated_name or name
             if repeated_name is not None:
                 raise CoconutDeferredSyntaxError(
-                    "found repeated name '" + repeated_name + "' in search pattern with multiple separators" + search_one_at_a_time_hint,
+                    "found repeated name '" + repeated_name + "' in search pattern with multiple separators" + get_search_one_at_a_time_hint(separators),
                     self.loc,
                     # (the second use of the name)
                     r"(?<![\w.]){name}(?!\w)[^\n]*?(?<![\w.])({name})(?!\w)".format(name=re.escape(repeated_name)),

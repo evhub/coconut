@@ -38,7 +38,7 @@ OUT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "doc
 FEATURE_SECTIONS = ("Operators", "Keywords", "Expressions", "Function Definition", "Statements", "Built-Ins")
 
 # subsection titles to skip entirely (not features)
-SKIP_TITLES = ("Precedence", "Unicode Alternatives", "Handling Keyword/Variable Name Overlap")
+SKIP_TITLES = ("Precedence", "Unicode Alternatives", "Handling Keyword/Variable Name Overlap", "`--no-tco` flag", "Tail Recursion Elimination and Python lambdas")
 
 # operators/keywords that don't appear in a heading verbatim -> heading title documenting them
 EXTRA_KEYS = {
@@ -60,6 +60,10 @@ EXTRA_KEYS = {
     "Type Expressions": ["type"],
     "Statement Lambdas": ["def ="],
     "Implicit Partial Application": ["."],
+    "Dedented Strings": ["d\"\"\"", "df\"\"\""],
+    "Set Literals": ["fs{"],
+    "Dict Literals": ["fd{"],
+    "Multidimensional Array Literal/Concatenation Syntax": [";;"],
     "Pattern-Matching Functions": ["match def"],
     "`case` Functions": ["case def"],
     "`addpattern` Functions": ["addpattern def"],
@@ -201,6 +205,9 @@ def generate(md):
         keys = list(EXTRA_KEYS.get(title, []))
         if sec["parent"] == "Built-Ins" or sec["parent"] == "Keywords":
             keys += keys_for_title(title)
+        # (anything without a name of its own can only be looked up by its title, as in 'docs "update sections"')
+        if not keys and " " in title and not title.endswith("(deprecated)"):
+            keys.append(entry["title"].lower())
         for key in keys:
             entries.setdefault(key, entry)
     return entries

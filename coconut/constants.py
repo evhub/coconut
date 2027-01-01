@@ -504,6 +504,28 @@ pipe_into_call_builtin_min_args = {
     "zip": 1,
     "range": 1,
 }
+# (the same for the methods of a string literal, as in xs |> ", ".join(), where a single argument is what's missing, and
+#  which never return functions)
+pipe_into_call_str_methods = (
+    "join",
+    "format",
+    "startswith",
+    "endswith",
+    "find",
+    "index",
+    "rfind",
+    "rindex",
+    "count",
+    "partition",
+    "rpartition",
+    "removeprefix",
+    "removesuffix",
+    "center",
+    "ljust",
+    "rjust",
+    "zfill",
+    "translate",
+)
 justify_len = 79  # ideal line length
 
 taberrfmt = 2  # spaces to indent exceptions
@@ -727,6 +749,15 @@ other_language_constants = {
     "Nothing": "None",
 }
 
+# what other languages call keywords, when they start a statement with a name after them, as in 'delete x', and the keywords to use instead
+other_language_keywords = {
+    "delete": "del",
+    "throw": "raise",
+    "include": "import",
+    "require": "import",
+    "using": "import",
+}
+
 # functions from other languages, and what to use instead, when they're used as functions
 other_language_functions = {
     "typeof": "type",
@@ -747,6 +778,18 @@ other_language_functions = {
     "group_by": "collectby",
     "chunksOf": "groupsof",
     "chunk_every": "groupsof",
+    "chunk": "groupsof",
+    "chunks": "groupsof",
+    "chunked": "groupsof",
+    "batched": "groupsof",
+    "sliding_window": "windowsof",
+    "windowed": "windowsof",
+    "zip_with": "map",
+    "zipwith": "map",
+    "concat": "flatten",
+    "accumulate": "scan",
+    "identity": "ident",
+    "println": "print",
 }
 
 # functions from other languages that can't be replaced with just another name, when they're used as functions, and what to do instead
@@ -759,6 +802,22 @@ other_language_function_advice = {
     "flat_map": "use 'xs |> map$(f) |> flatten'",
     "head": "to get the first item, use 'xs[0]', or 'xs$[0]' for any iterable, or 'match [x] + rest in xs:' for both the first item and the rest",
     "tail": "to get everything after the first item, use 'xs[1:]', or 'xs$[1:]' for any iterable, or 'match [x] + rest in xs:' for both the first item and the rest",
+    "first": "to get the first item, use 'xs[0]', or 'xs$[0]' for any iterable",
+    "last": "to get the last item, use 'xs[-1]', or 'xs$[-1]' for any iterable",
+    "take": "to get the first n items, use 'xs[:n]', or 'xs$[:n]' for any iterable",
+    "drop": "to get everything after the first n items, use 'xs[n:]', or 'xs$[n:]' for any iterable",
+    "islice": "to slice any iterable, use 'xs$[start:stop]'",
+    "chain": "to join iterables lazily, use 'xs :: ys', or 'flatten(xss)' for an iterable of iterables",
+    "pairwise": "for each item with the one after it, use 'xs |> windowsof$(2)'",
+    "partition": "to split items by whether they pass a test, use 'xs |> collectby$(f)', which gives a dictionary with the items for 'True' and 'False'",
+    "unique": "for each different item once, use 'list(dict.fromkeys(xs))'",
+    "distinct": "for each different item once, use 'list(dict.fromkeys(xs))'",
+    "compose": "to compose functions, use 'f ..> g', which calls 'f' first, or 'f <.. g', which calls 'g' first",
+    "partial": "to partially apply a function, use 'f$(x)'",
+    "curry": "to call a function with only some of its arguments, partially apply it, as in 'f$(x)'",
+    "uncurry": "to call a function with the items of a tuple, use 'pair |*> f', or 'f(*pair)'",
+    "foreach": "to do something for each item for its side effects, use 'for x in xs:'",
+    "for_each": "to do something for each item for its side effects, use 'for x in xs:'",
     "fst": "to get the first item of a pair, use 'pair[0]', or '.[0]' as a function",
     "snd": "to get the second item of a pair, use 'pair[1]', or '.[1]' as a function",
     "tap": "to call a function on a value for its side effects and keep the value, use 'x |> ident$(side_effect=f)'",
@@ -813,17 +872,27 @@ other_language_generic_types = {
 
 # what's often used from the standard library without remembering to import it, and where it's from
 often_unimported_names = dict(
-    ((name, "typing") for name in (
-        "Any", "Callable", "ClassVar", "Final", "Generic", "Iterable", "Iterator", "List", "Dict", "Literal", "Mapping", "NamedTuple", "Optional",
-        "Protocol", "Self", "Sequence", "TypedDict", "TypeVar", "Union",
-    )),
-    dataclass="dataclasses",
-    Enum="enum",
-    ABC="abc",
-    abstractmethod="abc",
-    Path="pathlib",
-    defaultdict="collections",
-    deque="collections",
+    (name, module)
+    for module, names in (
+        ("typing", (
+            "Any", "Callable", "ClassVar", "Final", "Generic", "Iterable", "Iterator", "List", "Dict", "Literal", "Mapping", "NamedTuple", "Optional",
+            "Protocol", "Self", "Sequence", "TypedDict", "TypeVar", "Union", "Never", "NoReturn", "assert_never", "Awaitable", "AsyncIterable",
+            "AsyncIterator", "Coroutine", "Generator", "Hashable", "MutableMapping", "TypeAlias", "overload", "cast",
+        )),
+        ("dataclasses", ("dataclass",)),
+        ("enum", ("Enum",)),
+        ("abc", ("ABC", "abstractmethod")),
+        ("pathlib", ("Path",)),
+        ("collections", ("Counter", "defaultdict", "deque", "namedtuple")),
+        ("functools", ("cached_property", "lru_cache", "total_ordering", "wraps")),
+        ("itertools", ("combinations", "permutations")),
+        ("operator", ("attrgetter", "itemgetter")),
+        ("contextlib", ("contextmanager",)),
+        ("datetime", ("datetime", "timedelta")),
+        ("decimal", ("Decimal",)),
+        ("fractions", ("Fraction",)),
+    )
+    for name in names
 )
 # (as in 'math.pi')
 often_unimported_modules = ("asyncio", "functools", "itertools", "json", "math", "operator", "os", "random", "re", "sys", "time")
@@ -1016,6 +1085,42 @@ gen_expr_consuming_builtins = (
     "sorted",
     "sum",
     "tuple",
+)
+
+# the built-ins that return an iterator that keeps the functions and iterators that it's given without calling or iterating over
+#  any of them until it's iterated over itself, and those of them that never end
+infinite_iter_builtins = (
+    "cycle",
+    "iterate",
+    "unfold",
+)
+lazy_iter_builtins = infinite_iter_builtins + (
+    "cartesian_product",
+    "dropwhile",
+    "enumerate",
+    "filter",
+    "flatten",
+    "groupsof",
+    "map",
+    "multi_enumerate",
+    "reiterable",
+    "reversed",
+    "scan",
+    "starmap",
+    "takewhile",
+    "thread_map",
+    "windowsof",
+    "zip",
+    "zip_longest",
+)
+
+# the built-ins that return a function that keeps the functions that it's given without calling any of them until it's called itself
+func_making_builtins = (
+    "and_then",
+    "const",
+    "flip",
+    "lift",
+    "lift_apart",
 )
 
 # tail calls to these built-ins aren't tail call optimized, since they never return a tail call themselves, so it would
@@ -1600,7 +1705,11 @@ interpreter_uses_coconut_breakpoint = True
 interpreter_uses_incremental = get_bool_env_var("COCONUT_INTERPRETER_USE_INCREMENTAL_PARSING", True)
 
 command_resources_dir = os.path.join(base_dir, "command", "resources")
-coconut_pth_file = os.path.join(command_resources_dir, "zcoconut.pth")
+# (as of Python 3.15, .start files are what runs code when Python starts, instead of import lines in .pth files, which will be ignored from 3.18 on)
+coconut_startup_files = (
+    os.path.join(command_resources_dir, "zcoconut.pth"),
+    os.path.join(command_resources_dir, "zcoconut.start"),
+)
 auto_compilation_site_dir = os.path.join(base_dir, "command", "auto_compilation_site")
 spawned_main_script = os.path.join(base_dir, "command", "spawned_main.py")
 

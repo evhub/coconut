@@ -204,6 +204,22 @@ def find_project_config_file(path):
         dirpath = parent
 
 
+def find_project_import_dirs(path):
+    """Get the directories that Pyright looks for modules in when it checks the project that the given file or directory is in, if it's
+    in one and isn't told where to look: the project's own, and any src folder in it."""
+    filepath = find_project_config_file(path)
+    if filepath is None:
+        return []
+    project_dir = os.path.dirname(filepath)
+    src_dir = os.path.join(project_dir, "src")
+    return [project_dir] + ([src_dir] if os.path.isdir(src_dir) else [])
+
+
+def project_config_turn_off(key):
+    """What to do to turn off the given option when the project configuration turned it on, for error messages."""
+    return "remove '" + key + "' from [tool.coconut] in " + project_config_file
+
+
 def find_project_config(path):
     """Get the [tool.coconut] configuration that applies to the given file or directory."""
     filepath = find_project_config_file(path)

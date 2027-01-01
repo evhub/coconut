@@ -130,6 +130,14 @@ def error_line_or_limit(exp: Expected[int, AtLineError | TooBigError]) -> int:
             return err.line
         case Expected(error=TooBigError(limit=limit)):
             return limit
+# (the type of the error of what a bare Expected(x) returns is an Any)
+def parsed_or_zero(line: str) -> int:
+    parsed = line_num(line) if line else Expected(0)
+    match parsed:
+        case Expected(num):
+            return num
+        case Expected(error=err):
+            return -len(err.args)
 case def negative_line_or_num:
     type(exp: Expected[int, AtLineError]) -> int
     case(Expected(error=err)) = -err.line
@@ -1771,6 +1779,30 @@ def union_typing_test() -> bool:
     return True
 
 
+if TYPE_CHECKING:
+    import typing_extensions as te
+    from typing_extensions import Annotated, Annotated as An
+    data Option[T](name: Annotated[str, "the name"], value: An[T, "the value"], short: te.Annotated[str, "-s"]? = None, *rest: Annotated[T, 1])
+    union Drawing:
+        data InkDot(size: An[float, "in points"] | None)
+        data Layers(layers: Annotated[List[Drawing], "from the bottom up"])
+
+
+def annotated_fields_typing_test() -> bool:
+    """Fields annotated with typing.Annotated have the type that's annotated."""
+    if TYPE_CHECKING:
+        def annotated_types(opt: Option[int], dot: InkDot, drawing: Layers) -> None:
+            assert_type(opt.name, str)
+            assert_type(opt.value, int)
+            assert_type(opt.short, Optional[str])
+            assert_type(dot.size, Optional[float])
+            assert_type(drawing.layers, List[Drawing])
+            Option("a", 1)
+            Option(1, 1)  # type: ignore[arg-type]
+            InkDot("a")  # type: ignore[arg-type]
+    return True
+
+
 def data_methods_typing_test() -> bool:
     """Data types with their own versions of tuple's methods, which type checkers see instead of tuple's."""
     nums: ConsList[int] = Cons(1, Cons(2, Nil()))
@@ -2130,6 +2162,7 @@ def expected_typing_test() -> bool:
     assert result_or_shown_error(Expected(error=KeyError(1))) == "1"
     assert (error_line(line_num("5")), error_line(line_num("a"))) == (5, 3) == (error_line(next_line_num("4")), error_line(line_num("a")))
     assert [error_line_or_limit(small_line_num(line)) for line in ("7", "a", "99")] == [7, 3, 10]
+    assert [parsed_or_zero(line) for line in ("7", "a", "")] == [7, -1, 0]
     if sys.version_info >= (3, 7):
         # (at runtime, the type of the error does nothing, but has to work everywhere that the type of the result does)
         class LineExpected(Expected[int, AtLineError])
@@ -2190,6 +2223,27 @@ def function_builtins_typing_test() -> bool:
     assert flip(three)(1.0, "a", 1) == (1, "a", 1.0)
     assert flip(three, 2)("a", 1, 1.0) == (1, "a", 1.0)
 
+    # iter's and aiter's stop_value and stop_exception
+    digits = [3, 2, 1]
+    stopped = iter(digits.pop, stop_exception=IndexError)
+    if TYPE_CHECKING:
+        assert_type(stopped, Iterator[int])
+        assert_type(iter(show$(1), stop_value="2"), Iterator[str])
+        assert_type(iter(show$(1), "2", stop_exception=(IndexError, KeyError)), Iterator[str])
+        assert_type(iter(=> digits.pop() if digits else None, stop_value=None), Iterator[int])
+        assert_type(digits.pop |> iter$(stop_exception=IndexError) |> list, List[int])
+        iter(5, stop_exception=IndexError)  # type: ignore
+        iter(digits.pop, stop_exception="IndexError")  # type: ignore
+        async def next_digit() -> int = digits.pop()
+        async def next_or_none() -> int? = digits.pop() if digits else None
+        assert_type(aiter(next_digit, stop_exception=IndexError), AsyncIterator[int])
+        assert_type(aiter(next_digit, 1), AsyncIterator[int])
+        assert_type(aiter(next_digit, stop_value=1, stop_exception=(IndexError, KeyError)), AsyncIterator[int])
+        assert_type(aiter(next_or_none, None), AsyncIterator[int])
+        aiter(digits.pop, stop_exception=IndexError)  # type: ignore
+        aiter(next_digit)  # type: ignore
+    assert list(stopped) == [1, 2, 3]
+
     # lift and lift_apart
     if TYPE_CHECKING:
         assert_type(lift(add).func(1, 2), int)
@@ -2219,6 +2273,16 @@ def function_builtins_typing_test() -> bool:
     assert lift(add)(x=inc, y=inc)(1) == 4
     assert lift_apart(add)(inc, len)(1, "abc") == 5
     assert lift_apart(three, ident, show, float)(1, 2, 3) == (1, "2", 3.0)
+    # (all of these can be called with anything, since MyPy can't work out what they take, or what (,) returns)
+    in_range = lift((and), (.>1), (.<5))
+    increases = lift((<), .[0], .[1])
+    sum_ends = lift(add, .[0], .[-1])
+    spread = lift((-), max, min)
+    max_and_min = lift((,))(max, min)
+    is_pos_and_next = lift((,), is_pos, (.+1))
+    pos, next_num = is_pos_and_next(1)
+    assert in_range(2) and not in_range(5) and increases([1, 2]) and not increases((2, 1))
+    assert sum_ends([1, 2, 4]) == 5 and spread([1, 4]) == 3 and max_and_min([1, 4]) == (4, 1) and (pos, next_num) == (True, 2)
 
     # memoize
     @memoize
@@ -2336,6 +2400,24 @@ def syntax_typing_test() -> bool:
         mixed_composed(1, 2)
         mixed_composed(1)  # type: ignore[call-arg]
         ((,) ..> map$(show) ..*> concat)(1, 2)
+        # compositions of any number of functions check that they go together, and know what they return
+        show_next = inc ..> inc ..> inc ..> inc ..> show
+        assert_type(show_next(1), str)
+        show_next("1")  # type: ignore[arg-type]
+        num_words = .split() ..> len ..> inc
+        num_words_int: int = num_words("a b")
+        by_index = (def (x: str) -> List[str] => [x]) ..> enumerate ..> dict
+        assert_type(by_index("a"), Dict[int, str])
+        unique = by_index ..> .values() ..> set
+        unique_strs: Set[str] = unique("a")
+        show_max = max ..> show
+        assert_type(show_max(1, 2), str)
+        assert_type(show_max([1, 2]), str)
+        show_sum = show .. sum .. map$(inc)
+        assert_type(show_sum([1, 2]), str)
+        inc ..> show ..> inc  # type: ignore[misc]
+        show ..> inc  # type: ignore[arg-type]
+        show .. show  # type: ignore[arg-type]
     # a composition with a matches section says nothing about its own argument, only about what the section gets
     maybe_units = [Unit(Vec2(1, 2), 1, "a", None), Unit(Vec2(1, 2), 1, "b", 2)]
     if TYPE_CHECKING:
@@ -2423,6 +2505,8 @@ def syntax_typing_test() -> bool:
         assert_type([[1, 2] ; [3]], Sequence[int])
         assert_type([mat ; mat], Any)
         assert_type([mat ;; mat], Any)
+        assert_type([1 ; mat], Any)
+        assert_type([1, 2 ;; mat], Any)
     assert [1, 2 ;; 3, 4] == [[1, 2], [3, 4]] and [mat ; mat].rows == [[1, 1], [2, 2]] and [mat ;; mat].rows == [[1], [2], [1], [2]]
 
     # overloads
@@ -2660,6 +2744,20 @@ def syntax_typing_test() -> bool:
         assert_type(ms + m{1}, multiset[int])
         assert_type(ms.count(1), int)
         assert_type(ms.total(), int)
+        assert_type(ms & {1, 3}, multiset[int])
+        assert_type(ms | {"a"}, multiset[Union[int, str]])
+        assert_type(ms - {"a"}, multiset[int])
+        assert_type(ms ^ fs{"a"}, multiset[Union[int, str]])
+        assert_type(ms & {1: "a"}.keys(), multiset[int])
+        assert_type({"a"} & ms, multiset[str])
+        assert_type({"a"} | ms, multiset[Union[int, str]])
+        assert_type({"a"} - ms, multiset[str])
+        assert_type({"a"} ^ ms, multiset[Union[int, str]])
+        assert_type(ms <= {1} or {1} <= ms, bool)
+        assert_type(m{"a"}.pop(), str)
+        assert_type(m{"a"}.pop("a"), int)
+        assert_type(m{"a"}.pop("b", None), Union[int, None])
+        assert_type(ms.isdisjoint(["a"]), bool)
     assert rows$[0] == [1, 2] and rows$[1:]$[0]$[0] == 3
     assert xs$[1] == 2
     assert xs$[1:] |> list == [2, 3]
@@ -2676,6 +2774,11 @@ def syntax_typing_test() -> bool:
     ms.add(3)
     ms.remove(4, allow_missing=True)
     assert (ms ^ m{1}) == m{1, 2, 3}
+    ms &= {1, 3}
+    ms |= {2}
+    ms ^= fs{4}
+    ms -= {1: "a"}.keys()
+    assert ms == m{2, 3, 4} and ms.pop() in {2, 3, 4} and len(ms) == 2
 
     # operator functions
     if TYPE_CHECKING:
@@ -2789,8 +2892,8 @@ def syntax_typing_test() -> bool:
     # partials of map, filter, starmap, and scan are still functools.partials at runtime (type checkers other than
     #  MyPy see them as types that check their function against the iterables each call gives; see test_pyright_sections in
     #  main_test.py)
-    inc_all = map$(.+1)
-    assert inc_all([1, 2]) |> list == [2, 3] and inc_all `isinstance` functools.partial and inc_all.func is map
+    lazy_inc_all = map$(.+1)
+    assert lazy_inc_all([1, 2]) |> list == [2, 3] and lazy_inc_all `isinstance` functools.partial and lazy_inc_all.func is map
     assert filter$(bool)([0, 1]) |> list == [1] and filter$(None)([0, 1]) |> list == [1]
     assert starmap$(add)([(1, 2)]) |> list == [3] and scan$(add)([1, 2]) |> list == [1, 3]
 
@@ -3174,6 +3277,7 @@ def builtins_typing_test() -> bool:
     assert parallel_builtins_typing_test() is True
     assert fmap_typing_test() is True
     assert union_typing_test() is True
+    assert annotated_fields_typing_test() is True
     assert data_methods_typing_test() is True
     assert empty_tuple_type_test() is True
     assert match_narrowing_test() is True
