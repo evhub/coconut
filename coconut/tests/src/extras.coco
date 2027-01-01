@@ -12908,6 +12908,26 @@ def test_numpy() -> bool:
     # must come at end; checks no modification
     assert A `np.array_equal` np.array([1, 2;; 3, 4])
     assert B `np.array_equal` np.array([5, 6;; 7, 8])
+    # zero-dimensional arrays are iterable Sequences as far as their class knows, but don't have any items to match
+    zero_dim = np.array(5)
+    def match_items(arr) = [
+        arr matches [_, *_],
+        arr matches [_],
+        arr matches [],
+        arr matches [*_, 5, *_],
+        arr matches [5] + _,
+        arr matches (| 5 |) :: _,
+        arr matches (*_,),
+    ]
+    assert not any(match_items(zero_dim))
+    assert match_items(np.array([5])) == [True, True, False, True, True, True, True]
+    assert zero_dim matches 5
+    assert_raises((def ([_, *_]) => None)$(zero_dim), MatchError)
+    case def num_items:
+        case([]) = 0
+        case([_, *rest]) = 1 + len(rest)
+        case(_) = None
+    assert [np.array([]), A, zero_dim] |> map$(num_items) |> list == [0, 2, None]
     return True
 
 
