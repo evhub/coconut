@@ -591,6 +591,7 @@ def group_definite_names(child_group):
     return set.intersection(*child_names)
 
 
+assigned_in_expr_regex = lazy_regex(r"([^\W\d]\w*)\s*:=", re.U)
 dotted_name_regex = lazy_regex(r"[^\W\d]\w*(\.[^\W\d]\w*)*\Z", re.U)
 
 # just a name, or an attribute of one, in any parentheses
@@ -689,6 +690,66 @@ def case_prefilters(matchers, get_fact_var):
             cond,
         ))
     return prefilters
+
+
+class FieldsCall(object):
+    """A call of _coconut_match_fields that a pattern which could be for a data type makes: loc is where what it's for is, item is the
+    code for that, isinstance_check is the check that it's an instance of cls, fields is the variable for the result, code is that of the
+    call, and num_pos, names, and gets_rest are how many positional patterns there are, the names of the others, and whether
+    there's a starred one."""
+    __slots__ = ("loc", "item", "isinstance_check", "fields", "code", "cls", "num_pos", "names", "gets_rest")
+
+    def __init__(self, loc, item, isinstance_check, fields, code, cls, num_pos, names, gets_rest):
+        self.loc = loc
+        self.item = item
+        self.isinstance_check = isinstance_check
+        self.fields = fields
+        self.code = code
+        self.cls = cls
+        self.num_pos = num_pos
+        self.names = names
+        self.gets_rest = gets_rest
+
+    def implies(self, other):
+        """Whether, if this gives what it's for itself, which means that it's an instance of just a data type that indexing gives the
+        fields of, and that it has enough of them, and that none that are left out matter, then the other call for it would too."""
+        if other.gets_rest:
+            return other.num_pos <= self.num_pos
+        return not self.gets_rest and (self.num_pos, self.names) == (other.num_pos, other.names)
+
+
+def share_data_fields(matchers):
+    """Have the given matchers, one for each case of a match (or of a case def) in order, only call _coconut_match_fields once for the same
+    thing and data type where the other calls for it would surely give the same (see FieldsCall.implies), since checking that is much
+    faster. Returns the code that has to come before all of them for that, if any."""
+    first_calls = {}
+    shared_vars = []
+    # (if a guard fails, later cases still see what it, or the pattern that it's for, bound a name that the class is gotten through to)
+    bound_names = set(name for matcher in matchers for name in matcher.all_names())
+    for matcher in matchers:
+        bound_names.update(name for guard in matcher.guards for name in assigned_in_expr_regex.findall(guard))
+    for matcher in matchers:
+        fields_replacements = []
+        check_replacements = {}
+        for call in matcher.fields_calls:
+            if not dotted_name_regex.match(call.cls) or call.cls.split(".")[0] in bound_names or len(call.loc.paths) != 1:
+                continue
+            earlier_calls = first_calls.setdefault((call.loc.paths[0], call.cls), [])
+            first = next((earlier for earlier in earlier_calls if earlier.implies(call)), None)
+            if first is None:
+                earlier_calls.append(call)
+                continue
+            if first.fields not in shared_vars:
+                shared_vars.append(first.fields)
+            fields_def = call.fields + " = " + call.code
+            fields_replacements.append((fields_def, fields_def + " if TYPE_CHECKING or " + first.fields + " is not " + call.item + " else " + call.item))
+            check_replacements[call.isinstance_check] = "(not TYPE_CHECKING and " + first.fields + " is " + call.item + " or " + call.isinstance_check + ")"
+        if fields_replacements:
+            matcher.replace_code(fields_replacements)
+            for child in matcher.get_tree():
+                for checks, _ in child.checkdefs:
+                    checks[:] = [check_replacements.get(check, check) for check in checks]
+    return "if not TYPE_CHECKING:\n" + openindent + " = ".join(shared_vars) + " = _coconut_sentinel\n" + closeindent if shared_vars else ""
 
 
 # (the most cases that type_checking_declarations makes for one case of a case def whose patterns have alternatives)
@@ -1023,6 +1084,7 @@ class Matcher(object):
         "guard_ln_marker",
         "item_locations",
         "iterator_looks",
+        "fields_calls",
         "is_search",
         "iterators_shared",
         "shared_iterators",
@@ -1233,6 +1295,8 @@ class Matcher(object):
         #  what share_iterators sets: the match's SharedIterators, if it has one, and the names for its view_code and finish_code)
         self.item_locations = {}
         self.iterator_looks = []
+        # (also shared with its children: the FieldsCalls that they make, for share_data_fields)
+        self.fields_calls = []
         self.is_search = False
         self.iterators_shared = False
         self.shared_iterators = None
@@ -3095,9 +3159,10 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         with self.down_a_level():
             self.handle_sequence(False, [["elem_matches", matches]], temp_item_var)
 
-    def take_items_from(self, item, var, seq_type, match_len=None, deprecated=False):
+    def take_items_from(self, item, var, seq_type, match_len=None, deprecated=False, reads_items=False):
         """Assign var to a tuple or list (whichever seq_type is) of the items of an iterable, without, if it's only matched if there
-        are match_len of them, going through more of it (which could be infinite) than it takes to see whether there are."""
+        are match_len of them, going through more of it (which could be infinite) than it takes to see whether there are. If
+        reads_items, nothing keeps what's in var, so that doesn't have to be a copy."""
         items = item
         if match_len is not None:
             # (checking for tuples and lists makes matching them about twice as fast)
@@ -3459,8 +3524,9 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             # (this isn't a conditional expression since MyPy's optional check for redundant ones would report it, and it uses tuples
             #  since cls could be false, such as when it's an empty tuple)
             cls = "(not TYPE_CHECKING and (" + cls + ",) or (_coconut.isinstance_class(" + cls + "),))[0]"
-        self.add_fact_check("_coconut_isinstance(" + item + ", " + cls + ")", fact)
-        return has_pattern
+        isinstance_check = "_coconut_isinstance(" + item + ", " + cls + ")"
+        self.add_fact_check(isinstance_check, fact)
+        return isinstance_check, has_pattern
 
     @contextmanager
     def item_with_any(self, item):
@@ -3511,7 +3577,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match)
 
         cls = self.get_code_to_run(cls_name, is_outer=True)
-        has_mypy_pattern = self.add_data_isinstance_check(item, cls_name, may_be_data)
+        isinstance_check, has_mypy_pattern = self.add_data_isinstance_check(item, cls_name, may_be_data)
 
         # _coconut_match_fields gets what the positional patterns match, and checks what only depends on the class (such as,
         #  for a data type, that the pattern doesn't leave out any fields without their defaults), which, for a pattern that
@@ -3548,6 +3614,18 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             else:
                 fields = self.get_temp_var()
                 fields_def = fields + " = " + fields_expr
+                if may_be_data and not see_fields and not maybe_builtin:
+                    self.fields_calls.append(FieldsCall(
+                        self.locate(item),
+                        item,
+                        isinstance_check,
+                        fields,
+                        fields_expr,
+                        cls,
+                        num_pos,
+                        frozenset(name_matches),
+                        star_match is not None or dubstar_match is not None,
+                    ))
                 only_names = may_be_data and name_matches and not num_pos and star_match is None and dubstar_match is None
                 if (len(match_fields_args) == 4 or only_names) and not known_data and not maybe_builtin:
                     # (which makes a pattern that never matches an error there; see _coconut_NeverMatches in the stub file)
@@ -3712,7 +3790,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         self.warn_never_matching_data(cls_name, pos_matches, name_matches, star_match, dubstar_match, explicit_data=True)
         self.note_data_pattern_to_check(cls_name, len(pos_matches), name_matches, star_match, dubstar_match)
 
-        has_mypy_pattern = self.add_data_isinstance_check(item, cls_name)
+        _, has_mypy_pattern = self.add_data_isinstance_check(item, cls_name)
         type_checking_lines = []
         runtime_lines = []
 

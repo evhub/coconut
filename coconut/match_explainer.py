@@ -529,6 +529,14 @@ class Explainer(object):
             if isinstance(node, ast.Assign) and not any(node is default for default in defaults) and isinstance(node.targets[0], ast.Name) and node.targets[0].id.startswith("_coconut"):
                 self.assignments.setdefault(node.targets[0].id, []).append(node)
 
+        # (what later cases can use in place of calls of their own is _coconut_sentinel until it's assigned; see ShortcutRemover)
+        for name, stmts in self.assignments.items():
+            if (
+                name in self.frame_vars and self.frame_vars[name] is self.frame_globals.get("_coconut_sentinel", Unsure)
+                and all(called_name(stmt.value) == "match_fields" for stmt in stmts)
+            ):
+                del self.frame_vars[name]
+
         self.env = {}
         # the values of the variables that say whether the pattern has matched so far
         self.checks = {}
@@ -1571,6 +1579,70 @@ def is_negated(node, name):
     return isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) and isinstance(node.operand, ast.Name) and node.operand.id == name
 
 
+class ShortcutRemover(ast.NodeTransformer):
+    """Turns what matching only does to be faster back into what would do the same without that."""
+
+    def visit_IfExp(self, node):
+        """Turn '<call> if TYPE_CHECKING or <another variable with its result> is not <item> else <item>' (see share_data_fields), and the same
+        for if something's already a list (see TakeLook), into just the call."""
+        self.generic_visit(node)
+        test = node.test
+        if (
+            isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or) and is_type_checking(test.values[0])
+            and isinstance(test.values[1], ast.Compare) and isinstance(test.values[1].ops[0], ast.IsNot)
+        ):
+            left, right = test.values[1].left, test.values[1].comparators[0]
+            if called_name(node.body) == "match_fields" and is_match_var(left) and ast.dump(right) == ast.dump(node.orelse):
+                return node.body
+            if called_name(left) == "type" and is_coconut_attr(right) and right.attr == "list" and ast.dump(left.args[0]) == ast.dump(node.orelse):
+                node.body._coconut_can_be_arg = True
+                return node.body
+        return node
+
+    def visit_BoolOp(self, node):
+        """Turn '(not TYPE_CHECKING or <check>)' (see Matcher.skip_check) and '(not TYPE_CHECKING and <variable> is <item> or <check>)' (see
+        share_data_fields) into just the check."""
+        self.generic_visit(node)
+        if isinstance(node.op, ast.Or) and len(node.values) == 2:
+            first, check = node.values
+            if is_not_type_checking(first):
+                return check
+            if (
+                isinstance(first, ast.BoolOp) and isinstance(first.op, ast.And) and is_not_type_checking(first.values[0])
+                and isinstance(first.values[1], ast.Compare) and isinstance(first.values[1].ops[0], ast.Is) and is_match_var(first.values[1].left)
+            ):
+                return check
+        return node
+
+    def visit_If(self, node):
+        """Leave out what sets the variables from share_data_fields to _coconut_sentinel."""
+        self.generic_visit(node)
+        if is_not_type_checking(node.test) and all(
+            isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Name) and stmt.value.id == "_coconut_sentinel"
+            and all(isinstance(target, ast.Name) and target.id.startswith("_coconut_") for target in stmt.targets)
+            for stmt in node.body
+        ):
+            return ast.copy_location(ast.Pass(), node)
+        for stmts in (node.body, node.orelse):
+            # (and what checks the facts for later cases again after a guard fails; see case_prefilters)
+            if (
+                len(stmts) > 1 and isinstance(stmts[-1], ast.If) and is_not_type_checking(stmts[-1].test)
+                and isinstance(stmts[-2], ast.Assign) and is_constant(stmts[-2].value) and sets_check_false([stmts[-2]])
+            ):
+                del stmts[-1]
+        return node
+
+
+def is_type_checking(node):
+    """Whether the given expression is just TYPE_CHECKING."""
+    return isinstance(node, ast.Name) and node.id == "TYPE_CHECKING"
+
+
+def is_not_type_checking(node):
+    """Whether the given expression is just not TYPE_CHECKING."""
+    return isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) and is_type_checking(node.operand)
+
+
 def unminify(scope):
     """Give the match variables in the given scope the names that they have without --minify, and get {their old name: their new one}."""
     checks = set()
@@ -1798,6 +1870,7 @@ class ParsedCode(object):
         self.new_names = None
         if minified_var_prefix in compiled_code:
             self.new_names = dict((node, unminify(node)) for node in ast.walk(self.tree) if type(node).__name__ in scope_kinds)
+        ShortcutRemover().visit(self.tree)
         # (scope, name) -> what count_bindings gives for them
         self.num_bindings = {}
         self.get_line = None

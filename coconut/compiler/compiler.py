@@ -251,6 +251,7 @@ from coconut.compiler.matching import (
     dotted_name_regex,
     find_data_pattern,
     case_prefilters,
+    share_data_fields,
     type_checking_declarations,
     match_funcdef_setup_code,
     match_args_len_code,
@@ -18343,6 +18344,7 @@ if TYPE_CHECKING:
             ordered(matchers),
             case_prefilters([matchers[case_ind] for case_ind in ordered(matchers)], lambda: self.get_temp_var("case_fact")),
         ))
+        shared_fields_code = share_data_fields([matchers[case_ind] for case_ind in ordered(matchers)])
         kwargs_store_code, kwargs_code = case_kwargs_code([matchers[case_ind] for case_ind in ordered(matchers)])
         kwargs_code = dict(zip(ordered(matchers), kwargs_code))
         # (the later cases set the arguments back to a copy of them that only type checkers see before matching them, for the
@@ -18514,7 +18516,7 @@ def {name}({match_func_paramdef}):
     {docstring}
     {declarations}{check_var} = False{check_var_type}
     {setup_code}
-    {iterators_code}{args_orig_code}{args_len_code}{kwargs_store_code}{all_case_code}
+    {iterators_code}{args_orig_code}{args_len_code}{kwargs_store_code}{shared_fields_code}{all_case_code}
     {error}
         """).split("{all_case_code}")
         before_cases = self.mark_lines_with_ln(
@@ -18539,6 +18541,7 @@ if TYPE_CHECKING:
                 """, add_newline=True).format(args_orig_var=args_orig_var, match_to_args_var=match_to_args_var),
                 args_len_code=match_args_len_code() + "\n" if args_len_used else "",
                 kwargs_store_code=kwargs_store_code,
+                shared_fields_code=shared_fields_code,
                 iterators_code="" if shared_iterators is None else shared_iterators.setup_code(),
             ),
             case_def_ln,
@@ -21854,10 +21857,13 @@ if not TYPE_CHECKING:
                 matching.type_checking_setup.append(reset_match_var)
             matching.type_checking_setup += narrowing_lines(narrowing.before[i]) + narrowing.bound[i]
         prefilters = case_prefilters(matchers, lambda: self.get_temp_var("case_fact"))
+        shared_fields_code = share_data_fields(matchers)
         default_names = [name for name in bound_names if any(name in matching.all_names() for matching in matchers)]
         declarations_placeholder = self.type_checking_declarations_placeholder(matchers, check_var, default_names)
         match_outs = [matching.out() for matching in matchers]
         out = ""
+        if shared_fields_code:
+            out += self.mark_lines_with_ln(shared_fields_code, lineno(int(cases[0][0]), original))
         if shared_iterators is not None:
             out += self.mark_lines_with_ln(shared_iterators.setup_code(), lineno(int(cases[0][0]), original))
             if default_code:
