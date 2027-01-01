@@ -2773,6 +2773,35 @@ def annotated_guard_advice(original, open_index, endpoint):
     )
 
 
+matches_test_re = lazy_regex(r"(?:[\w)\]}" + unwrapper + r"]|(\.))[ \t\x0c]+(?:not[ \t\x0c]+)?matches[ \t\x0c]+(.*)\Z", re.U | re.S)
+
+
+def enclosing_matches_test(original, open_index):
+    """Get a match of matches_test_re for the 'matches' test, if any, whose pattern the bracket at open_index is in."""
+    while open_index is not None:
+        outer_index = unclosed_bracket(original, open_index)
+        start = line_bounds(original, open_index)[0]
+        if outer_index is not None:
+            start = max(start, outer_index + 1)
+        test_match = matches_test_re.search(top_level_text(original[start:open_index]))
+        if test_match and not after_matches_test_re.search(test_match.group(2)):
+            return test_match
+        open_index = outer_index
+    return None
+
+
+def in_nested_param_pattern(original, open_index):
+    """Whether the bracket at open_index looks like it's in (or starts) a pattern in the parameters of a function or data type, rather
+    than starting them or being in a default or a type annotation."""
+    while open_index is not None:
+        outer_index = unclosed_bracket(original, open_index)
+        if is_param_list(original, outer_index):
+            param = top_level_text(original[outer_index + 1:open_index]).rsplit(",", 1)[-1]
+            return not re.search(r"(?<![=!<>])=(?!=)|(?<!:):(?![:=])", param)
+        open_index = outer_index
+    return False
+
+
 def missing_else_message(original, endpoint):
     """Get the message (and where it is) for an 'if' without an 'else' before endpoint, which could be meant to be a guard in a
     'matches' test, as in 'x matches n if n > 1'."""
@@ -2791,7 +2820,7 @@ def missing_else_message(original, endpoint):
             message += advice
         elif (
             open_index is not None
-            and in_pattern(original, endpoint)
+            and (in_pattern(original, endpoint) or in_nested_param_pattern(original, open_index))
             and not re.search(r"(?<![=!<>])=(?!=)", top_level_text(original[open_index + 1:endpoint]).rsplit(",", 1)[-1])
         ):
             message += ", or, for a guard, put the 'if' after the whole pattern (or, to check just one item, use an infix check, as in '[*_, x `. > 0`, *_]')"
@@ -8965,23 +8994,23 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
 
     # a guard inside of a pattern that can't also be an expression, as in 'case {==key: x if x > 0}:' (see missing_else_message for others)
     open_index = unclosed_bracket(original, endpoint)
-    if open_index is not None and re.match(r"if\b", stripped_after) and (
-        in_pattern(original, endpoint)
-        # (not in a parameter's default)
-        or (
-            in_pattern_or_params(original, endpoint)
-            and not is_param_list(original, open_index)
-            and not re.search(r"(?<![=!<>])=(?![=>])", top_level_text(original[line_start:open_index]))
-            and not re.search(r"(?<![=!<>])=(?![=>])", original[unclosed_bracket(original, open_index) or line_start:open_index])
-        )
-    ):
+    if open_index is not None and re.match(r"if\b", stripped_after):
+        matches_test = enclosing_matches_test(original, open_index)
         guard_text = top_level_text(original[endpoint:closing_bracket(original, endpoint, line_end) or line_end])
-        if not re.search(r"(?<![\w.])(?:else|then|for)\b", guard_text, re.U):
-            return (
-                "a guard can't be inside of a pattern (put the 'if' after the whole pattern, or, to check just one item, use an infix check,"
-                + " as in '[*_, x `. > 0`, *_]')",
-                endpoint + len(original[endpoint:]) - len(original[endpoint:].lstrip(" \t\x0c")),
-            )
+        if (
+            matches_test is not None or in_pattern(original, endpoint) or in_nested_param_pattern(original, open_index)
+        ) and not re.search(r"(?<![\w.])(?:else|then|for)\b", guard_text, re.U):
+            if matches_test is None:
+                message = (
+                    "a guard can't be inside of a pattern (put the 'if' after the whole pattern, or, to check just one item, use an infix check,"
+                    + " as in '[*_, x `. > 0`, *_]')"
+                )
+            else:
+                message = (
+                    "the pattern of a 'matches' test can't have a guard (use an infix check in the pattern, as in 'Point(`. > 0`, _)', or "
+                    + ("a lambda and 'and', as in 'x => x matches int() and x > 0')" if matches_test.group(1) else "'and', as in 'x matches int() and x > 0')")
+                )
+            return (message, endpoint + len(original[endpoint:]) - len(original[endpoint:].lstrip(" \t\x0c")))
 
     # two patterns with nothing between them, as in 'case Node(l r):'
     if kwd in ("case", "match") and not is_variant and in_pattern(original, endpoint):
