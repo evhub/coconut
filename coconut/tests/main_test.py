@@ -11854,6 +11854,8 @@ if __name__ == "__main__":
         expected = {"target": "3.10", "pure": True, "no-tco": False}
         assert parse_table(toml_text, ("tool", "coconut")) == expected
         assert _fallback_parse_table(toml_text, ("tool", "coconut"), "<test>") == expected
+        # (without a TOML library, an array of tables ends the table before it too)
+        assert _fallback_parse_table(toml_text + "\n[[tool.mypy.overrides]]  # comment\nmodule = ['a']\n", ("tool", "coconut"), "<test>") == expected
         assert parse_table("[project]\n", ("tool", "coconut")) == {}
 
         proj_dir = tempfile.mkdtemp()
