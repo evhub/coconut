@@ -15530,6 +15530,10 @@ changed = 5
         ]),
         ("data P(x, y)\ncase def f:\n    case(P(x, _) if not x) = 0\n    case(P(x, _) if x < 0) = 1\n    case(P(_, 0) as p) = 1", "f(P(1, 2))", [
             "case 1 (line 3) matches, but its 'if' guard failed with x = 1",
+        ("[_, not [_, *_]]", [
+            ("[1, [2]]", ["[1] matches what the 'not' in the pattern rules out"]),
+            ("Seq([1, [2]])", []),
+        ]),
             "case 2 (line 4) matches, but its 'if' guard failed with x = 1",
             "p.y is 2, but case 3 (line 5) needs 0",
         ]),
@@ -15551,6 +15555,7 @@ changed = 5
                     explanation = explain(func)
                     assert explanation == expected, (pattern, value, explanation, expected)
             for i, (def_code, call_code, expected) in enumerate(others):
+        ("def f([n, *_], n) = n", "f([1], 2)", ["n is 2, but the pattern needs the same as the n before it, which is 1"]),
                 module = run(f"other{i}", def_code + "\nfailing = => " + call_code, is_cell)
                 explanation = explain(module["failing"])
                 # (there's no Coconut source that the file is from to get the lines of)
