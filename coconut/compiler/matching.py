@@ -980,6 +980,7 @@ class Matcher(object):
         "hidden_from_all_type_checkers",
         "could_match_text",
         "data_patterns_to_check",
+        "view_funcs",
         "left_out_checks",
         "left_out_var",
         "left_out_used",
@@ -1107,6 +1108,8 @@ class Matcher(object):
         #  other than those for a data type defined in the same file that they could match, for type checkers to check if they could
         #  if they don't see any of the code of this matcher)
         self.data_patterns_to_check = []
+        # (for the top-level matcher, the code for the function of each view pattern)
+        self.view_funcs = []
         # ({check that only fails if a data pattern can't match because of the fields that it leaves out: (the opposite of it, what
         #  MatchError needs to say so)}, and, if what's raised when this fails should say so but isn't a raise_stmt (see out), the
         #  variable to put that in, setting check_var to None, if one of those checks fails, and whether any of them does that)
@@ -4044,6 +4047,7 @@ else:
         """Matches view patterns"""
         view_func, view_pattern = tokens
         self.runs_other_code = True
+        self.get_top_matcher().view_funcs.append(view_func)
 
         func_result_var = self.get_temp_var()
         view_func = self.get_code_to_run(view_func)

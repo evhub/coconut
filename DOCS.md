@@ -3845,7 +3845,7 @@ case def <name>[<type vars>]:
 ```
 which can be interspersed with the `case(...)` statements.
 
-Type checkers see a `case def` as having its `type(...)` signatures, and check the calls of it against them, that its cases [handle everything that each signature allows](#exhaustiveness-checking), and the code in its cases, as they would check a function with the same signature that does what its cases do. A case's variables have the types that its patterns give them, going by the types of the signature's parameters and what's left of those after the cases before it, and what it returns (or yields) has to match the signature's return type, so
+Type checkers see a `case def` as having its `type(...)` signatures, and check the calls of it against them, that its cases [handle everything that each signature allows](#exhaustiveness-checking), that the functions of its [view patterns](#match) can be called (with something of any type, since one that doesn't take what it's called with might just mean that the pattern doesn't match), and the code in its cases, as they would check a function with the same signature that does what its cases do. A case's variables have the types that its patterns give them, going by the types of the signature's parameters and what's left of those after the cases before it, and what it returns (or yields) has to match the signature's return type, so
 ```coconut
 case def total:
     type(tree: Leaf | Node, scale: int) -> int

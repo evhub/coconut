@@ -4127,6 +4127,28 @@ case def ticket_text:
     case(Waiting(_), class PaidEvent()) = "paid"
     case(class Waiting() | class Served() as ticket, class NamedEvent()) = ticket.clerk
     case(ticket, _) = ticket.clerk
+
+# the functions of view patterns
+def viewer(x: int) -> int = x
+def two_args(x: int, y: int) -> int = x + y
+case def only_str:
+    type(x: str) -> str
+    case(str(x)) = x
+case def views:
+    type(s: str, k: int) -> int
+    type(viewer: int, k: int) -> int
+    case(safe_call(int) -> Expected(n), 0) = n  # ERR
+    case(safe_call$(int) -> Expected(n), 1) = n
+    case(two_args -> n, 2) = n  # ERR
+    case(two_args$(1) -> n, 3) = n
+    case([(5 -> n), 1], k) = n  # ERR
+    case(viewer.missing -> n, 4) = n  # type: ignore
+    case(.missing -> n, 5) = n
+    case(viewer -> n, 5) = n
+    case(k, (. + k) -> n) = n
+    case(k, (n => n + k) -> n) = n
+    case((def (x) => x) -> n, 6) = n
+    case(only_str -> n, 7) = n
 '''
 
 # (these need a specific target)

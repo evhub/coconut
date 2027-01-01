@@ -599,6 +599,7 @@ from coconut.compiler.case_checks import (
     param_prefix,
     param_regex,
     any_value,
+    any_item,
     unknown_cond,
     unchecked_body,
     type_ignore_pyright,
@@ -18829,8 +18830,8 @@ if TYPE_CHECKING:
         the tokens and parameters of each of its type signatures, and the names of its type parameters. Returns
 
         - (the line, the guard, the body, the matcher's data_patterns_to_check, what SignatureSeparator.get_plain_names gives for
-          it if it could be for more than one signature, otherwise None, and whether it takes any of the calls of more than one
-          of them) for each case, and
+          it if it could be for more than one signature, otherwise None, whether it takes any of the calls of more than one of
+          them, and the functions of its view patterns, each with the names that it uses) for each case, and
         - (the names of its parameters, those of the type parameters that it doesn't use, (the index of each case that it can
           reach, and that case's own_names, names, aliases, and what case_code_blocks gives for it, and the statements that check
           that it's for the signature, or None if it isn't, or False if its guard isn't either), the indices of the cases in each
@@ -18883,6 +18884,7 @@ if TYPE_CHECKING:
                 tuple(OrderedDict.fromkeys(matchers[i].data_patterns_to_check)),
                 tuple(sorted(plain_names[i])) if plain_names[i] is not None else None,
                 len([case_codes for case_codes in sig_codes if i in case_codes]) > 1,
+                tuple((view_func, tuple(self.names_used_by([view_func]))) for view_func in OrderedDict.fromkeys(matchers[i].view_funcs)),
             )
             for i, (case_loc, cond, body) in enumerate(cases)
         ]
@@ -18899,8 +18901,8 @@ if TYPE_CHECKING:
                     i, tuple(case_code.own_names), tuple(case_code.names), tuple(case_code.aliases),
                     pre, tuple(headers), before, checks,
                 ))
-            # (the data patterns are only checked with the first one)
-            has_checks = any(clause[-1] not in (None, False) for clause in clauses) or j == 0 and any(data_patterns for _, _, _, data_patterns, _, _ in checked_cases)
+            # (the data patterns and the functions of the view patterns are only checked with the first one)
+            has_checks = any(clause[-1] not in (None, False) for clause in clauses) or j == 0 and any(data_patterns or view_funcs for _, _, _, data_patterns, _, _, view_funcs in checked_cases)
             all_sig_checks.append((tuple(param_types), unused_type_params, tuple(clauses), groups) if has_checks else None)
         return tuple(checked_cases), tuple(all_sig_checks)
 
@@ -18979,7 +18981,7 @@ if TYPE_CHECKING:
         guard_code = {}
         with self.code_only_for("type checkers"):
             for i in clauses:
-                ln, cond, body, _, plain_names, _ = checked_cases[i]
+                ln, cond, body, _, plain_names, _, _ = checked_cases[i]
                 case_code[i] = self.process_deferred_code(body).strip("\n") + "\n"
                 guard_code[i] = self.process_deferred_code(self.mark_lines_with_ln("if " + cond + ":", ln) + "\n") if cond is not None else ""
                 # (type checkers can't tell that a check for what's only for another of the signatures can't pass)
@@ -18994,7 +18996,7 @@ if TYPE_CHECKING:
         for i in clauses:
             check_vars[i] = None
             # (only Pyright needs this, but MyPy understands it too, other than having to skip a case below 3.10)
-            if checked_cases[i][-1] and (not self.use_mypy_types or self.target_info >= (3, 10)):
+            if checked_cases[i][5] and (not self.use_mypy_types or self.target_info >= (3, 10)):
                 if self.target_info >= (3, 10):
                     if own_flow_regex.search(guard_code[i] + (case_code[i] or "")):
                         check_vars[i] = self.get_temp_var("case_misfit")
@@ -19122,10 +19124,20 @@ if TYPE_CHECKING:
                 + self.wrap_comment(" type: _coconut_matched_fields") + "\n",
                 ln,
             )
-            for ln, _, _, data_patterns, _, _ in checked_cases
+            for ln, _, _, data_patterns, _, _, _ in checked_cases
             for cls, num_pos, names in data_patterns
             if cls.split(".", 1)[0].strip() not in bound_names
         )
+        # the same goes for whether the functions of the view patterns can be called, with an Any, since a pattern-matching function
+        #  that doesn't take what it's called with just keeps the view pattern from matching
+        for i, (ln, _, _, _, _, _, view_funcs) in enumerate(checked_cases):
+            for view_func, names in view_funcs:
+                # (these can't be in a lambda, and the code of a statement lambda would have to come before it)
+                if any(name in ("await", "yield") or name in self.add_code_before or name in self.lambda_builder_names for name in names):
+                    continue
+                # (anything that the pattern binds, or that means something else in the function that type checkers see, is an Any)
+                params = [name for name in names if name in bound_names or name in pattern_names.get(i, ())]
+                data_checks += self.mark_lines_with_ln(any_value + "(" + make_lambda("(" + view_func + ")(" + any_item + ")", ", ".join(params)) + ")\n", ln)
 
         # put together the code for each signature
         def_ln = lineno(loc, original)
