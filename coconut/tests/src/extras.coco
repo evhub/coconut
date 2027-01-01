@@ -15672,6 +15672,13 @@ changed = 5
                 lines = expected if is_cell else [re.sub(r" \(line \d+\)", "", line) for line in expected]
                 assert explanation == lines, (def_code, call_code, explanation, lines)
 
+        # (with --mypy, the checks for classes also have what only MyPy sees in them)
+        setup(line_numbers=True, target="sys", use_mypy_types=True)
+        module = run("mypy_types", "class C:\n    x = 1\ndef f([C(x=2)]) = 0\nfailing = => f([3])\nother = => f([C()])", False)
+        assert explain(module["failing"]) == ["[0] is 3 (an int), but the pattern needs a C"]
+        assert explain(module["other"]) == ["[0].x is 1, but the pattern needs 2"]
+        setup(line_numbers=True, target="sys")
+
         # the code is only parsed once for lots of errors (without keeping anything from them), unless the file changes
         class Obj
         def obj_error(module) -> weakref.ref:
