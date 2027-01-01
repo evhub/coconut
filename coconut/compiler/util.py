@@ -2433,7 +2433,7 @@ class BracketRegions(object):
     Each region is what's directly inside of a pair of brackets, other than region 0, which is what isn't in any."""
     __slots__ = ("text", "matches", "scanned_to", "bracket_locs", "regions", "outer_regions", "depths", "ended", "elem_locs", "last_elem_locs")
     # what disable_unbracketed_inside can stop from matching (without this, see DisableUnbracketedInside)
-    elem_strs = ("`", "::")
+    elem_strs = ("`", "::", "=>", "\u21d2")
     scan_regex = re.compile(r"[(\[{]|[)\]}]|" + r"|".join(re.escape(elem_str) for elem_str in elem_strs))
     by_text = {}
 
@@ -2531,8 +2531,8 @@ class DisableUnbracketedInsideManager(object):
 class DisableUnbracketedInside(ParseElementEnhance):
     """PyParsing token for an item of disable_unbracketed_inside.
 
-    If elem_str (one of BracketRegions.elem_strs), which has to be what the elem matches, is given, the elem is only disabled
-    where it is somewhere that disabling it matters. Everywhere else, which is almost everywhere, the item gets parsed just as
+    If elem_strs (from BracketRegions.elem_strs), which have to be everything that the elem matches, are given, the elem is only
+    disabled where it is somewhere that disabling it matters. Everywhere else, which is almost everywhere, the item gets parsed just as
     it does outside of this, so that where it's tried both ways (as the contents of all parentheses are, since they could
     be the left operand of an operator section), it's only parsed once.
 
@@ -2540,11 +2540,11 @@ class DisableUnbracketedInside(ParseElementEnhance):
     same place in the same code) and how many the item is inside of, so the latter goes in the packrat context."""
     failsLikeExpr = True
 
-    def __init__(self, item, manager, elem_str=None):
+    def __init__(self, item, manager, elem_strs=()):
         super(DisableUnbracketedInside, self).__init__(item)
-        internal_assert(elem_str is None or elem_str in BracketRegions.elem_strs, "invalid elem_str for disable_unbracketed_inside", elem_str)
+        internal_assert(set(elem_strs) <= set(BracketRegions.elem_strs), "invalid elem_strs for disable_unbracketed_inside", elem_strs)
         self.manager = manager
-        self.elem_str = elem_str
+        self.elem_strs = elem_strs
         self.identifier = Wrap.global_instance_counter
         Wrap.global_instance_counter += 1
         disabling_identifiers.add(self.identifier)
@@ -2553,7 +2553,7 @@ class DisableUnbracketedInside(ParseElementEnhance):
     def parseImpl(self, original, loc, *args, **kwargs):
         """Parse the item with the elem disabled if that matters."""
         brackets = BracketRegions.of(original)
-        if self.elem_str is not None and not brackets.might_find(self.elem_str, loc):
+        if self.elem_strs and not any(brackets.might_find(elem_str, loc) for elem_str in self.elem_strs):
             return ParseElementEnhance.parseImpl(self, original, loc, *args, **kwargs)
         manager = self.manager
         old_depth = manager.depth
@@ -2578,16 +2578,16 @@ class DisableUnbracketedInside(ParseElementEnhance):
         return str(self)
 
 
-def disable_unbracketed_inside(item, elem, elem_str=None):
+def disable_unbracketed_inside(item, elem, *elem_strs):
     """Prevent elem from matching inside of item, except in any brackets inside of item.
 
-    If given, elem_str has to be what elem matches (see DisableUnbracketedInside).
+    If given, elem_strs have to be everything that elem matches (see DisableUnbracketedInside).
 
     Returns (item with elem disabled, new version of elem).
     """
     manager = DisableUnbracketedInsideManager()
     return (
-        DisableUnbracketedInside(item, manager, elem_str),
+        DisableUnbracketedInside(item, manager, elem_strs),
         Wrap(elem, manager, include_in_packrat_context=False),
     )
 

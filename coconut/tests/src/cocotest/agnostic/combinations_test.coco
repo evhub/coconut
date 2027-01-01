@@ -1,5 +1,6 @@
 """Tests for kinds of syntax inside of other kinds of syntax, where each of them works on its own."""
 
+import sys
 from contextlib import contextmanager
 
 
@@ -171,17 +172,31 @@ def type_expr_test() -> bool:
     """Test type expressions in code that can't see the variables of the class that it's in."""
     class InClass:
         chained: bool$[]
+        lazy = (| isinstance(1, type int), isinstance("", type int) |)
+        comp = (| x for x in [1, "a", None] if isinstance(x, type int) |)
+        chained = [False] :: [isinstance(1, type str)]
+        chained ::= [isinstance("", type str)]
+        nones = [None ?? isinstance(x, type str) for x in ["a", 1]]
+        in_lazy = [res for _ in [1] for res in (| [isinstance(x, type str) for x in ["a", 1]] |)]
+    assert list(InClass.lazy) == [True, False]
+    assert list(InClass.comp) == [1]
+    assert list(InClass.chained) == [False, False, True]
+    assert InClass.nones == [True, False]
+    assert InClass.in_lazy == [[True, False]]
+    return True
+
+
+def union_type_expr_test() -> bool:
+    """The same with unions, whose values need typing."""
+    class InClass:
+        chained: bool$[]
         lazy = (| isinstance(1, type int | str), isinstance("", type int) |)
         comp = (| x for x in [1, "a", None] if isinstance(x, type int | None) |)
         chained = [False] :: [isinstance(1, type str | None)]
         chained ::= [isinstance(None, type str | None)]
-        nones = [None ?? isinstance(x, type str) for x in ["a", 1]]
-        in_lazy = [res for _ in [1] for res in (| [isinstance(x, type str) for x in ["a", 1]] |)]
     assert list(InClass.lazy) == [True, False]
     assert list(InClass.comp) == [1, None]
     assert list(InClass.chained) == [False, False, True]
-    assert InClass.nones == [True, False]
-    assert InClass.in_lazy == [[True, False]]
     return True
 
 
@@ -212,5 +227,7 @@ def combinations_test() -> bool:
     assert none_aware_test() is True
     assert class_comp_test() is True
     assert type_expr_test() is True
+    if sys.version_info >= (3, 7):
+        assert union_type_expr_test() is True
     assert where_test() is True
     return True

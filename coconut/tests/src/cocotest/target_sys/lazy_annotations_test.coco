@@ -366,7 +366,11 @@ def make_inner_scopes(used_inside: int, in_class_too: int) -> typing.Any:
         in_class_too = -1
         attr: typing.Annotated[int, tuple((used_inside, in_class_too, i) for i in [in_class_too]), in_class_too]
         def meth(self, x: typing.Annotated[int, tuple((used_inside, in_class_too, i) for i in [in_class_too]), in_class_too]) = x
-    def inner_scopes(x: typing.Annotated[int, (| used_inside, in_class_too |)]) = x
+    # (=> lambdas can be in annotations in brackets, but the one after a return type is that of a statement lambda)
+    def inner_scopes(
+        x: typing.Annotated[int, (| used_inside, in_class_too |)],
+        y: typing.Annotated[int, (y => (y, used_inside)), [(=> in_class_too)]],
+    ) = (def (z) -> typing.Annotated[int, (w => w)] => z)(x)
     return InnerScopes, inner_scopes
 
 def sees_annotations(func: typing.Any) -> typing.Any:
@@ -757,6 +761,8 @@ def lazy_annotations_test() -> bool:
     for annotation in (InnerScopes.__annotations__["attr"], InnerScopes.meth.__annotations__["x"]):
         assert annotation.__metadata__ == (((1, 2, -1),), -1), annotation
     assert inner_scopes.__annotations__["x"].__metadata__[0] |> tuple == (1, 2)
+    add_used, [get_in_class] = inner_scopes.__annotations__["y"].__metadata__
+    assert add_used(5) == (5, 1) and get_in_class() == 2 and inner_scopes(3, 4) == 3
 
     # (Python 3.12 gives two functions the same version after enough functions have had their annotations set,
     #  and then crashes when one of them is called where the other was)
