@@ -2057,7 +2057,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             new_names = OrderedDict((name, self.substituted_names[name][0]) for name in self.comp.names_used_by([code]) if name in self.substituted_names)
             if new_names:
                 name_match = parens_name_regex.match(code)
-                if name_match:
+                if name_match and name_match.group(1) in new_names:
                     return new_names[name_match.group(1)] + name_match.group(2)
                 if any(True for _ in self.comp.add_code_before_names_in(code)):
                     # (the code for e.g. a statement lambda goes before whatever statement uses it, so it needs a function to go in)
