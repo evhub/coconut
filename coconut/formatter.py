@@ -179,6 +179,7 @@ string_prefix_before_regex = re.compile(r"(?<!\w)[rRbBuUfFtTdD]{1,4}\Z", re.U)
 word_char_regex = re.compile(r"\w", re.U)
 # where strings, comments, passthroughs, and infix functions in backticks can start
 literal_start_regex = re.compile(r"[\"'#`\\]")
+leading_ws_regex = re.compile(r"[ \t]*")
 # what matters for finding the end of an infix function in backticks (see closing_backtick)
 backtick_or_paren_regex = re.compile(r"[`()\n]")
 # what a line of code is replaced with where it has a string, comment, or passthrough to find the custom operators in it
@@ -830,6 +831,8 @@ class PhysicalLine(object):
         if self.verbatim:
             use_spacing = False
         parts = [self.new_indent]
+        # how the line that the last token ended on was indented, and how it is now
+        old_indent, new_indent = self.leading_ws, self.new_indent
         for i, tok in enumerate(self.tokens):
             if i:
                 if use_spacing:
@@ -840,8 +843,26 @@ class PhysicalLine(object):
             if tok.kind == COMMENT:
                 parts.append(normalize_comment(tok.text) if use_spacing else tok.text.rstrip())
             else:
-                parts.append(tok.text)
+                text = tok.text
+                if "\n" in text:
+                    if tok.kind in (PASSTHROUGH, LINE_PASSTHROUGH) and old_indent != new_indent:
+                        text = reindent_passthrough(text, old_indent, new_indent)
+                    old_indent, new_indent = (leading_ws_regex.match(code[code.rindex("\n") + 1:]).group(0) for code in (tok.text, text))
+                parts.append(text)
         return "".join(parts)
+
+
+def reindent_passthrough(text, old_indent, new_indent):
+    """Move the lines after the first of a passthrough that starts on a line whose indentation changes along with it, since the
+    compiler indents them relative to it (other than the ones that start in a string)."""
+    num_slashes = 2 if text.startswith("\\\\") else 1
+    out = ""
+    done = 0
+    for line in (text[:num_slashes] + mask_literals(text[num_slashes:])).split("\n"):
+        end = done + len(line)
+        out += "\n" + new_indent + text[done + len(old_indent):end] if done and line.startswith(old_indent) else "\n" * bool(done) + text[done:end]
+        done = end + 1
+    return out
 
 
 def normalize_comment(comment):

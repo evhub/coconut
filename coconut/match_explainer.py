@@ -1085,13 +1085,15 @@ class Explainer(object):
                 self.add_failure(None)
 
     def first_place(self, conjuncts):
-        """Get the place of the first thing that the given checks look at."""
+        """Get the place of the first thing that the given checks look at, which is unknown_place if it's an item that can't be looked at."""
         for conjunct in conjuncts:
             for node in ast.walk(conjunct):
                 if isinstance(node, (ast.Name, ast.Subscript)):
                     try:
                         place = self.look(node).place
                     except Exception:
+                        if isinstance(node, ast.Subscript):
+                            return unknown_place
                         continue
                     if isinstance(place, Place):
                         return place
@@ -1247,7 +1249,11 @@ class Explainer(object):
             if is_match_var(right):
                 right_look = self.look(right)
                 if isinstance(left, ast.Name) and left.id.startswith(set_name_prefix):
-                    return Failure(right_look.place, "the same as " + code_of(left) + which_is(look.value, right_look.value), value=right_look.value)
+                    name = code_of(left)
+                    # (a parameter can have the name of something that was bound by what's before it, as in 'def f([n, *_], n)')
+                    if str(right_look.place) == name:
+                        name = "the " + name + " before it"
+                    return Failure(right_look.place, "the same as " + name + which_is(look.value, right_look.value), value=right_look.value)
                 needs = shown_value(right_look.value)
             else:
                 needs = code_of(right)

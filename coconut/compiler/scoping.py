@@ -809,7 +809,7 @@ class SuperFinder(Renamer):
         return code
 
     def find_in_source(self, super_call, places):
-        """Get a function that gets where the given one of super_calls is in the code of its statement in the source, or None if
+        """Get a function that gets (start, end) of the given one of super_calls in the code of its statement in the source, or None if
         that's not certain, where places has the place of each token."""
         outer_tok, tok, code_after = super_call
         ln, (line, _) = places[outer_tok]
@@ -820,7 +820,7 @@ class SuperFinder(Renamer):
 
         def find(source):
             inds = [
-                match.start() for match in re.finditer(r"(?<!\w)super\(\)", source, re.U)
+                match.span() for match in re.finditer(r"(?<!\w)super[ \t]*\(\s*\)", source, re.U)
                 if re.sub(r"\s+", "", source[match.end():]).startswith(code_after)
             ]
             if len(inds) == 1:

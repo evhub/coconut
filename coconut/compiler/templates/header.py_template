@@ -4720,9 +4720,42 @@ def _coconut_check_classes(check, obj, classes, seen):
                 return True
         elif cls not in seen:
             seen.append(cls)
-            if _coconut_check_classes(check, obj, _coconut_split_classes(_coconut_type_alias_value(cls), []), seen):
-                return True
+            value = _coconut_type_alias_value(cls)
+            try:
+                if _coconut_check_classes(check, obj, _coconut_split_classes(value, []), seen):
+                    return True
+            except _coconut.TypeError as err:
+                _coconut_explain_unchecked_alias(err, check, obj, cls, value)
+                raise
     return False
+def _coconut_explain_unchecked_alias(err, check, obj, alias, value):
+    """Add what in the value of the given type alias can't be checked for to the message of err, which Python's own isinstance or issubclass, whichever check is, has just raised for it."""
+    frames = _coconut_sys.exc_info()[2]
+    while frames.tb_next is not None:
+        frames = frames.tb_next
+    # (an error that came from a method of one of the classes isn't about that, and one that came from a type alias in the value has already been explained)
+    if _coconut.len(err.args) != 1 or _coconut.getattr(err, "_coconut_explained", False) or frames.tb_frame.f_code is not _coconut_check_classes.__code__ and frames.tb_frame.f_globals.get("__name__") not in ("typing", "typing_extensions", "_pypy_generic_alias"):
+        return
+    parts = _coconut_split_classes(value)
+    for cls, _ in parts:
+        if _coconut.isinstance(cls, _coconut_type) or _coconut_is_type_alias(cls):
+            continue
+        try:
+            check(obj, cls)
+        except _coconut.TypeError:
+            origin = _coconut.getattr(alias, "__origin__", None)
+            if origin is not None:
+                alias = origin
+            # (type expressions have names that aren't identifiers, or that only Coconut uses)
+            is_named = alias.__name__ != "type_expression" and not alias.__name__.startswith("_coconut") and alias.__name__.replace("_", "a").isalnum()
+            message = " (" + ("the type alias " + alias.__name__ if is_named else "the type expression") + (" is " if _coconut.len(parts) == 1 else " contains ") + _coconut.repr(cls)
+            origin = _coconut.getattr(cls, "__origin__", None)
+            if _coconut.isinstance(origin, _coconut_type):
+                is_short = origin.__module__ in (_coconut_type.__module__, _coconut.getattr(alias, "__module__", None))
+                message += "; use " + ("" if is_short else origin.__module__ + ".") + origin.__name__ + " instead, since type arguments can't be checked"
+            err.args = (err.args[0] + message + ")",)
+            err._coconut_explained = True
+            return
 def _coconut_unchecked_classes(check_name, obj, classes):
     """Called when Python's own isinstance or issubclass, whichever check_name is, has just raised a TypeError. Get what's left to check as in _coconut_split_classes if that was because of a type alias, or else None."""
     with_aliases = []

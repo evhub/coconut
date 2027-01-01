@@ -613,6 +613,10 @@ from coconut.compiler.case_checks import (
     EarlierCases,
     case_checks_code,
     checks_other_names,
+    split_union_type,
+    type_module_regex,
+    typing_builtins,
+    builtin_generic_types,
     own_flow_regex,
     own_scope_regex,
     may_check_for_all,
@@ -4351,19 +4355,17 @@ class Compiler(Grammar, CompilerSettings):
             for name, call, loc, composed in self.pipe_into_calls:
                 if strwrapper in name:
                     # (likewise for a method of a string literal)
-                    call_loc = loc - 1
-                    for _ in range(found_calls[name, loc] + 1):
-                        call_loc = original.find(call, call_loc + 1)
-                        if call_loc < 0:
-                            break
+                    str_ref, method = name.split(".")
+                    call_matches = list(compile_regex(re.escape(str_ref) + r"\s*\.\s*" + method + r"\s*\(\s*\)").finditer(original, loc))
+                    call_match = call_matches[found_calls[name, loc]] if found_calls[name, loc] < len(call_matches) else None
                     found_calls[name, loc] += 1
                     self.warn_pipe_into_call(
                         original,
-                        call_loc if call_loc >= 0 else loc,
+                        call_match.start() if call_match else loc,
                         self.reformat(name, ignore_errors=True),
-                        self.reformat(call, ignore_errors=True),
+                        self.reformat(call_match.group(0) if call_match else call, ignore_errors=True),
                         composed,
-                        endpoint=call_loc + len(call) if call_loc >= 0 else False,
+                        endpoint=call_match.end() if call_match else False,
                     )
                 elif not self.is_shadowed_builtin(name):
                     # (the pipes in a pipeline, and the functions in a composition, are checked in order,
@@ -4822,6 +4824,7 @@ class Compiler(Grammar, CompilerSettings):
             )
         for def_match in self.def_with_colon_generic_regex.finditer(original) if "def" in original else ():
             func, type_name = def_match.groups()
+            type_name = re.sub(r"[ \t]+\[", "[", type_name)
             # (it's an ordinary assignment to an item if the name could be something else, as in 'list = {}' or if it's a parameter,
             #  or if what's in the brackets can't be a type)
             if (
@@ -10248,10 +10251,10 @@ if TYPE_CHECKING:
                 if ln is not None:
                     break
         else:
-            # (without line number comments, use the source line that the compiled line is a copy of, if there's just one)
-            code_part = rem_comment(code_lines[line_ind]).strip()
+            # (without line number comments, use the source line that the compiled line is a copy of, other than its spaces, if there's just one)
+            code_part = "".join(rem_comment(code_lines[line_ind]).split())
             if code_part:
-                copied_lns = [i + 1 for i, line in enumerate(self.original_lines) if rem_comment(line).strip() == code_part]
+                copied_lns = [i + 1 for i, line in enumerate(self.original_lines) if "".join(rem_comment(line).split()) == code_part]
                 if len(copied_lns) == 1:
                     ln, = copied_lns
         if ln is None or not 1 <= ln <= len(self.original_lines):
@@ -10269,7 +10272,7 @@ if TYPE_CHECKING:
 
     def python_err_source_loc(self, ln, text="", code_lines=None, find_text=None):
         """Get (original source, start, end, line number) of text in source line ln, if text is there just once (or if
-        find_text is given, and gets where the right one of them is in the code that it's called with), or else of the whole
+        find_text is given, and gets (start, end) of the right one of them in the code that it's called with), or else of the whole
         line (also looking for text in the lines after ln that don't have compiled lines of their own,
         like the rest of a statement in brackets, if code_lines, the lines of the compiled code, are given (which are only ever
         left out while the source is being compiled), and then in the rest of the statement that ln is part of, if it spans
@@ -10288,14 +10291,16 @@ if TYPE_CHECKING:
             )
         for first_ln, last_ln in line_ranges:
             source_lines = "\n".join(self.original_lines[first_ln - 1:last_ln])
-            text_ind = None
+            found = None
             if text and source_lines.count(text) == 1:
                 text_ind = source_lines.index(text)
+                found = text_ind, text_ind + len(text)
             elif find_text is not None:
-                text_ind = find_text(source_lines)
-            if text_ind is not None:
+                found = find_text(source_lines)
+            if found is not None:
+                text_ind, text_end = found
                 loc = sum(len(line) + 1 for line in self.original_lines[:first_ln - 1]) + text_ind
-                endpoint = loc + len(text)
+                endpoint = loc + text_end - text_ind
                 ln = first_ln + source_lines.count("\n", 0, text_ind)
                 break
         else:
@@ -10409,7 +10414,7 @@ if TYPE_CHECKING:
         if self.noqa_regex.search(self.original_lines[ln - 1]) or self.noqa_regex.search(self.original_lines[text_ln - 1]):
             return
         message += " (add '# NOQA' to suppress)"
-        suggestion = (text, fixed_text) if fixed_text is not None and original[loc:endpoint] == text else None
+        suggestion = (original[loc:endpoint], fixed_text) if fixed_text is not None and "".join(original[loc:endpoint].split()) == "".join(text.split()) else None
         kwargs = dict(ln=text_ln, reformat=False, endpoint=endpoint, suggestion=suggestion)
         if self.strict:
             self.style_err(message, original, loc, extra=self.turn_off("strict") + " to downgrade to a warning", **kwargs)
@@ -11738,6 +11743,24 @@ if TYPE_CHECKING:
         original, loc = outer_text(original, loc)
         return self.last_binding_line(original, name) >= original.rfind("\n", 0, loc) + 1 or self.might_be_param(original, name)
 
+    def get_unchecked_type(self, name):
+        """Get (the text of a type with type arguments, the class to use instead) if the given name is that of a type alias whose
+        value starts with such a type, which isinstance always raises a TypeError for, or else None."""
+        if name not in self.type_alias_types:
+            return None
+        type_text = split_union_type(self.type_alias_types[name])[0].strip()
+        cls, bracket, _ = type_text.partition("[")
+        cls = cls.strip()
+        # (what Coconut's own syntax for types, as in 'int[]' and 'int -> int', makes)
+        if bracket and cls in ("_coconut.typing.Sequence", "_coconut.typing.Callable"):
+            cls = "collections.abc." + cls.rpartition(".")[-1]
+        else:
+            cls = type_module_regex.sub("", cls)
+            cls = typing_builtins.get(cls, cls)
+            if not bracket or cls not in builtin_generic_types or self.is_shadowed_builtin(cls):
+                return None
+        return type_text.replace("_coconut.", ""), cls
+
     def cached_for_source(self, original, key, get_result):
         """Get the result of the given function, which has to only depend on the given (pre-processed) source and key, and remember it
         for as long as it keeps getting asked about the same source."""
@@ -11822,8 +11845,8 @@ if TYPE_CHECKING:
     comment_ref_regex = lazy_compile_regex(r"#(\d+)" + unwrapper)
     # (in source with the contents of its brackets blanked out) a line that's nothing but .name and .name(...) calls, and
     #  (without any strings in it) one that doesn't call anything when it's evaluated
-    attr_partial_regex = lazy_compile_regex(r"(?:\.[^\W\d]\w*(?:\( *\)|\[ *\])*)+\Z", re.U)
-    inert_attr_partial_regex = lazy_compile_regex(r"(?:\.[^\W\d]\w*(?:\([^()\[\]{}]*\))?)+\Z", re.U)
+    attr_partial_regex = lazy_compile_regex(r"(?:\s*\.\s*[^\W\d]\w*(?:\s*\( *\)|\s*\[ *\])*)+\Z", re.U)
+    inert_attr_partial_regex = lazy_compile_regex(r"(?:\s*\.\s*[^\W\d]\w*(?:\s*\([^()\[\]{}]*\))?)+\Z", re.U)
     # what a statement that isn't just an expression, or that's just a string, starts with
     not_expr_regex = lazy_compile_regex(
         r"(?:" + r"|".join(kwd for kwd in keyword_vars if kwd not in ("lambda", "not", "await", "yield", "is", "in", "and", "or")) + r")\b|[bBuUrRfFtT]*" + strwrapper,
@@ -12031,7 +12054,7 @@ if TYPE_CHECKING:
     #  call, or of a custom operator, which has been turned into one by now, where nothing after that can bind less tightly than
     #  it, such as a pipe, which would use what it returns
     await_infix_regex = lazy_compile_regex(
-        r"await\b\s*(?:[\w.$]|{str_ref}|\( *\)|\[ *\]|\{{ *\}})+\s*`[^`]*`(?:[\w\s`$()\[\]{{}}+*/%@&^~-]|\.(?!\.)|{str_ref})*\Z".format(str_ref=strwrapper + r"\d+" + unwrapper),
+        r"await\b\s*(?:[\w.$]|{str_ref}|\s*\( *\)|\s*\[ *\]|\{{ *\}})+\s*`[^`]*`(?:[\w\s`$()\[\]{{}}+*/%@&^~-]|\.(?!\.)|{str_ref})*\Z".format(str_ref=strwrapper + r"\d+" + unwrapper),
         re.U,
     )
 
@@ -12122,6 +12145,40 @@ if TYPE_CHECKING:
         including slices with literal bounds."""
         return self.is_literal_methodcaller_args(self.literal_slice_regex.sub(r"\1", args))
 
+    # the (possibly dotted) names that an expression uses, other than those of its keyword arguments
+    used_name_regex = lazy_compile_regex(r"(?<![\w.])[^\W\d]\w*(?:\s*\.\s*[^\W\d]\w*)*(?!\w|\s*=(?!=))", re.U)
+
+    # a (possibly dotted) name like a class's, but not one in all caps, which could be a variable's
+    imported_class_regex = lazy_compile_regex(r"(?:.*\.)?\s*_*[A-Z][^\W_]*[a-z][^\W_]*\Z", re.U | re.S)
+
+    def is_class_in_lambda(self, name):
+        """Whether, as far as what's been parsed up to now, the given (possibly dotted) name is that of a built-in class, a class
+        that this module defines, or something imported that's named like a class, so that type checkers know just as much about it
+        inside of a lambda (unlike a variable, whose type they can know more about in the code around the lambda)."""
+        info = self.name_info.get(name.split(".")[0].strip())
+        if info is None:
+            return name in builtin_classes
+        # (names are also recorded as assigned where the parser tried them as, e.g., lambda parameters, and as both imported and
+        #  assigned where they're imported)
+        assigned_locs = info["assigned"] - info["referenced"]
+        if info["imported"]:
+            return len(info["imported"]) == len(assigned_locs) == 1 and self.imported_class_regex.match(name) is not None
+        elif assigned_locs:
+            return len(assigned_locs) == 1 and self.class_names is not None and name in self.class_names
+        else:
+            return name in builtin_classes
+
+    def means_same_in_checked_lambda(self, args):
+        """Determine whether type checkers can be shown the given arguments of an implicit partial in a lambda, since they're all
+        literals or the only names that they use are those of classes."""
+        args = self.literal_slice_regex.sub(r"\1", args)
+        return self.is_literal_methodcaller_args(args) or (
+            self.is_lambda_safe_expr(args)
+            and all(name in const_vars or self.is_class_in_lambda(name) for name in self.used_name_regex.findall(self.with_f_str_exprs(args)))
+            # (a passthrough could have anything in it)
+            and "\\" not in args
+        )
+
     def implicit_partial_handle(self, tokens):
         """Process attribute access, method call, and/or indexing implicit partials (e.g. .a, .m(x), .[0], or .a[0].m(x))."""
         steps = implicit_partial_split(tokens)
@@ -12129,8 +12186,8 @@ if TYPE_CHECKING:
         # type checkers see the equivalent lambda, which gets its argument's type from the context (e.g. in xs |> map$(.x)),
         #  rather than attrgetter/methodcaller, which return Any; but the runtime keeps attrgetter/methodcaller (and
         #  itemgetter, Coconut's own indexing objects, and compositions of those), which (unlike lambdas) can be pickled, as
-        #  with process_map; a method's arguments and an index are only put in the lambda when they're literals, since in a
-        #  class body a lambda can't see the class's names (and it can't contain e.g. await or a walrus)
+        #  with process_map; a method's arguments and an index are only put in the lambda when they mean the same thing there,
+        #  which, e.g., a variable might not, since type checkers forget what they know about it from the code around the lambda
         #  (the header defines TYPE_CHECKING, and pyright only recognizes the bare name, not _coconut.typing.TYPE_CHECKING)
         #  (a single plain index (e.g. .[0]) is left as operator.itemgetter, since its stub already gives it the type of
         #  indexing with its index, including when it's called directly (where pyright gives a lambda assigned in a ternary
@@ -12138,8 +12195,8 @@ if TYPE_CHECKING:
         if (
             not (len(steps) == 1 and steps[0][:2] == ("index", "["))
             and all(
-                self.is_literal_index_args(step[2]) if step[0] == "index"
-                else self.is_lambda_safe_attr_path(step[1]) and (step[0] == "attr" or not step[2] or self.is_literal_methodcaller_args(step[2]))
+                self.means_same_in_checked_lambda(step[2]) if step[0] == "index"
+                else self.is_lambda_safe_attr_path(step[1]) and (step[0] == "attr" or not step[2] or self.means_same_in_checked_lambda(step[2]))
                 for step in steps
             )
         ):
@@ -15476,10 +15533,10 @@ def __hash__(self) -> _coconut.int: ...
     before_type_arg = r"(?:(?!\btype\b)[^()\n:=])*"
     # a sequence type (possibly in a union) in the subscript of a base class
     sequence_type_arg_regex = lazy_compile_regex(
-        r"\s*\(?{before}\[(?:{before},)?\s*(?P<type>(?:{type}\s*\|\s*)*(?P<seq>{name}(?:\[\])+)(?:\s*\|\s*{type})*)\s*[\],]".format(
+        r"\s*\(?{before}\[(?:{before},)?\s*(?P<type>(?:{type}\s*\|\s*)*(?P<seq>{name}(?:\s*\[\s*\])+)(?:\s*\|\s*{type})*)\s*[\],]".format(
             before=before_type_arg,
             name=r"[^\W\d]\w*(?:\.[^\W\d]\w*)*",
-            type=r"[^\W\d]\w*(?:\.[^\W\d]\w*)*(?:\[\])*",
+            type=r"[^\W\d]\w*(?:\.[^\W\d]\w*)*(?:\s*\[\s*\])*",
         ),
         re.U,
     )
@@ -15528,12 +15585,12 @@ def __hash__(self) -> _coconut.int: ...
         sequence_type_match = self.sequence_type_arg_regex.match(original, loc)
         if sequence_type_match:
             full_type = sequence_type_match.group("type")
-            sequence_type = sequence_type_match.group("seq")
+            sequence_type = "".join(sequence_type_match.group("seq").split())
             self.strict_err_or_warn(
                 "'{sequence_type}' is a partial that indexes '{indexed}' rather than a type here, since the subscripts of base classes are ordinary expressions (use a type expression, 'type {full_type}', for the type of a sequence)".format(
                     sequence_type=sequence_type,
                     indexed=sequence_type[:-len("[]")],
-                    full_type=full_type,
+                    full_type=on_one_line(full_type),
                 ),
                 original,
                 sequence_type_match.start("seq"),
@@ -17710,7 +17767,7 @@ if TYPE_CHECKING:
         """Get (the start, the end, what to replace it with) for the or pattern after loc that ends by binding the given names with
         as, which only binds them in its last alternative, such that all of them do, or None if there isn't one, as when there
         are already parentheses around that alternative."""
-        as_match = re.compile(r"\s+".join(r"\bas\s+\\?" + re.escape(name) for name in as_names) + r"\b", re.U).search(original, loc)
+        as_match = re.compile(r"\s+".join(r"\bas(?:\s+|(?=\\))\\?" + re.escape(name) for name in as_names) + r"\b", re.U).search(original, loc)
         if as_match is None:
             return None
         # what comes before the as, with dots for any brackets in it, back to the bracket that all of it is in
@@ -20354,7 +20411,7 @@ def {builder_name}({params}):
             """Add the warning to callbacks, where all_meant has which of the names are probably misspelled constants, as in
             'x matches [Noen]' (see when_constants_known)."""
             fixed = source
-            is_fixable = non_syntactic_newline not in source
+            is_fixable = True
             for name in bad_names:
                 num_uses = uses.get(name, 0)
                 new_name = all_meant.get(name) or ("_" + name if num_uses > 1 else wildcard)
@@ -20364,7 +20421,7 @@ def {builder_name}({params}):
                 # (and a class or a dotted name is what it was before the pattern bound anything)
                 if num_replaced > num_uses and re.search(r"(?<![\w.])" + name + r"\s*[.(]", source, re.U):
                     is_fixable = False
-            fix = (" (did you mean '{fixed}'?)" if all_meant else " (use '{fixed}')").format(fixed=self.reformat(fixed, ignore_errors=True, for_display=True)) if is_fixable else ""
+            fix = (" (did you mean '{fixed}'?)" if all_meant else " (use '{fixed}')").format(fixed=self.reformat(on_one_line(fixed), ignore_errors=True, for_display=True)) if is_fixable else ""
             callbacks.append(partial(
                 self.warn_inner_pattern_names,
                 callbacks,
@@ -22595,9 +22652,9 @@ if not TYPE_CHECKING:
     str_format_regex = lazy_compile_regex(r"(?P<raw>[rR]?)" + re.escape(strwrapper) + r"(?P<ref>\d+)" + re.escape(unwrapper) + r"[ \t\f]*\.[ \t\f]*format[ \t]*\([ \t\f]*")
     # an argument of it that's short and simple enough to go in an f-string: a name, with any attributes and constant or variable
     #  indices, or one call with just those as its arguments
-    simple_format_item = r"[^\W\d]\w*(?:\.[^\W\d]\w*|\[(?:-?\d+|[^\W\d]\w*(?:\.[^\W\d]\w*)*)\])*"
+    simple_format_item = r"[^\W\d]\w*(?:\.[^\W\d]\w*|[ \t\f]*\[[ \t\f]*(?:-?\d+|[^\W\d]\w*(?:\.[^\W\d]\w*)*)[ \t\f]*\])*"
     str_format_arg_regex = lazy_compile_regex(
-        r"(?:(?P<name>[^\W\d]\w*)[ \t]*=[ \t]*)?(?P<value>(?P<func>{item})(?P<call>\((?:(?:{item}|\d+)(?:,[ ]?(?:{item}|\d+))*)?\))?)[ \t\f]*(?P<end>,[ \t\f]*\)?|\))".format(item=simple_format_item),
+        r"(?:(?P<name>[^\W\d]\w*)[ \t]*=[ \t]*)?(?P<value>(?P<func>{item})(?P<call>[ \t\f]*\([ \t\f]*(?:(?:{item}|\d+)(?:[ \t\f]*,[ \t\f]*(?:{item}|\d+))*)?[ \t\f]*\))?)[ \t\f]*(?P<end>,[ \t\f]*\)?|\))".format(item=simple_format_item),
         re.U,
     )
     # a replacement field with nothing in its format spec that has to be written any differently in an f-string, or anything else in
@@ -22632,7 +22689,7 @@ if not TYPE_CHECKING:
             arg = self.str_format_arg_regex.match(original, end)
             if arg is None:
                 return None
-            value = arg.group("value")
+            value = on_one_line(arg.group("value"))
             if (
                 len(value) > self.max_format_arg_len
                 # (str.format evaluates everything before it formats anything, unlike an f-string)
@@ -23501,28 +23558,34 @@ async with {iter_item} as {temp_var}:
     def check_impl_call_across_lines(self, original, loc, first_is_num):
         """Warn on implicit function application or coefficient syntax between items on separate lines in brackets, as in
         '[\n    a\n    b\n]', which is much more likely to be missing a ',' than to mean '[a(b)]'."""
-        # (the first item ends at the first whitespace outside of its brackets, where newlines in brackets are \x0c)
-        depth = 0
         item_end = loc
-        while item_end < len(original):
-            c = original[item_end]
-            if c in "([{":
-                depth += 1
-            elif c in ")]}":
-                if depth == 0:
+        while True:
+            # (an item ends at the first whitespace outside of its brackets, where newlines in brackets are \x0c)
+            depth = 0
+            while item_end < len(original):
+                c = original[item_end]
+                if c in "([{":
+                    depth += 1
+                elif c in ")]}":
+                    if depth == 0:
+                        return
+                    depth -= 1
+                elif c == "\n":
                     return
-                depth -= 1
-            elif c == "\n":
+                elif depth == 0 and c in " \t\x0c":
+                    break
+                item_end += 1
+            sep_end = item_end
+            while sep_end < len(original) and original[sep_end] in " \t\x0c":
+                sep_end += 1
+            # (not if what's next continues the item, as in '(xs\n    .method() arg)', or comes after the whole application, as
+            #  for the '|>' in '(map$f\n    |> list)', where nothing separates the items)
+            next_item = re.match(r"\\|\w+", original[sep_end:], re.U)
+            if next_item is None or next_item.group(0) in keyword_vars or next_item.group(0) in reserved_vars:
                 return
-            elif depth == 0 and c in " \t\x0c":
+            if "\x0c" in original[item_end:sep_end]:
                 break
-            item_end += 1
-        sep_end = item_end
-        while sep_end < len(original) and original[sep_end] in " \t\x0c":
-            sep_end += 1
-        # (not if what's on the next line continues the first item, as in '(xs\n    .method() arg)')
-        if "\x0c" not in original[item_end:sep_end] or original[sep_end:sep_end + 1] in ".([$?":
-            return
+            item_end = sep_end
         first = self.reformat(original[loc:item_end], ignore_errors=True)
         what = "'" + first + "'" if "\n" not in first and len(first) <= 40 else "it"
         message = (
@@ -23674,7 +23737,7 @@ async with {iter_item} as {temp_var}:
                 after_loc = self.skip_space(original, outer_end)
                 if before.endswith("&:") or original.startswith("&:", after_loc):
                     return
-                if not before.endswith("(") or not original.startswith(")", after_loc) or before_call_regex.match(before[-2:-1]):
+                if not before.endswith("(") or not original.startswith(")", after_loc) or self.is_call_paren(original, len(before) - 1):
                     break
                 outer_start, outer_end = len(before) - 1, after_loc + 1
             open_index = unclosed_bracket(original, start)
@@ -25612,7 +25675,7 @@ else:
                 or name == "enum" and original.startswith(".global_enum", loc + len(name))
                 or name in ("builtins", "__builtin__", "__builtins__") and (
                     self.attr_assign_regex.match(original, loc + len(name))
-                    or original[:loc].rstrip().endswith("setattr(")
+                    or self.setattr_start_regex.search(original, max(0, loc - max_name_lookbehind), loc)
                 )
                 or name == "globals" and self.globals_call_modifying_regex.match(original, loc + len(name))
             ):
@@ -26098,8 +26161,8 @@ else:
     # an __all__ of every name in the module that doesn't start with _
     all_from_namespace_regex = lazy_compile_regex(
         r"^__all__[ \t]*(?::[^=\n]*)?\+?=[ \t]*[(\[]?(?:list|tuple|sorted)?\s*[(\[]?\s*(?P<name>[^\W\d]\w*)\s+for\s+(?P=name)\s+in\s+"
-        + r"(?P<names>(?:(?:list|sorted|tuple|set)\(\s*)?(?P<func>dir|globals|vars|locals)\(\)(?:\.keys\(\)|\.copy\(\))?\s*\)?)"
-        + r"(?:\s+if\s+(?:not\s+(?P=name)\.startswith\([^()\n]*\)|(?P=name)\[:?[01]\]\s*!=\s*[^\s()\[\]]+))?\s*[)\]]",
+        + r"(?P<names>(?:(?:list|sorted|tuple|set)\s*\(\s*)?(?P<func>dir|globals|vars|locals)\s*\(\s*\)(?:\s*\.\s*(?:keys|copy)\s*\(\s*\))?\s*\)?)"
+        + r"(?:\s+if\s+(?:not\s+(?P=name)\s*\.\s*startswith\s*\([^()\n]*\)|(?P=name)\s*\[\s*(?::\s*)?[01]\s*\]\s*!=\s*[^\s()\[\]]+))?\s*[)\]]",
         re.U | re.M,
     )
 
@@ -26865,7 +26928,7 @@ else:
     # the names that a pattern binds, as opposed to those of classes, attributes, or keyword arguments
     pattern_var_regex = lazy_compile_regex(r"(?<![\w.])(?<!==)[^\W\d]\w*(?!\w)(?![ \t]*(?:[.(]|=(?!=)))", re.U)
     # Python 2's 'except E, e:', up to the 'e'
-    except_comma_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*except\*?[ \t]+[^\n]*?[^\s,(]([ \t]*,[ \t]*)\Z")
+    except_comma_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*except\*?(?:[ \t]+|(?=\())[^\n]*?[^\s,(]([ \t]*,[ \t]*)\Z")
 
     def match_list_pattern_end(self, original, loc, name):
         """Get the index of the end of the pattern if the given name, at loc, is the 'match' of 'match [...] = ...' (or of
@@ -26959,6 +27022,7 @@ else:
         if not value or not (space_before or space_after) or re.search(r"\b(?:lambda|in|is)\b|[!=]=|[ \t][<>]=?[ \t]", top_level_text(value)):
             return None
         found = original[value_start:pattern_end].strip() if what != "starts a block" else None
+        value, pattern = on_one_line(value), on_one_line(pattern)
         if any(len(code) > max_quoted_params_len or any(c in code for c in unquotable_chars) for code in (value, pattern)):
             found, value, pattern = None, "...", pattern[0] + "..." + pattern[-1] if pattern[0] in "([" else "..."
         return (
@@ -27259,7 +27323,7 @@ else:
                 + " kinds of errors, define a 'union' of your own)"
             ).format(name=name, instead=other_language_results[name])
         # types from other languages, as in 'x: i32' or 'x: Option[int]'
-        if name in other_language_generic_types and suggestion is None and original.startswith(name + "[", loc):
+        if name in other_language_generic_types and suggestion is None and re.match(name + r"[ \t]*\[", original[loc:]):
             message = "found undefined name '{name}' ({advice})".format(name=name, advice=other_language_generic_types[name])
         if suggestion is None and original.startswith(name, loc) and not re.match(r"[ \t]*[.(]", original[loc + len(name):]) and (
             name in other_language_types
@@ -27281,7 +27345,7 @@ else:
             message = "found undefined name '{name}' ({message})".format(name=name, message=misread_message)
         # (a call of one, as in 'fd(pairs)', or a pipe into one)
         elif name in ("fd", "fs") and not self.may_get_defined_later(scope, expr_setnames_context) and (
-            original.startswith("(", loc + len(name)) or re.search(r"(?:>|\.\.)[ \t]*\Z", before)
+            re.match(r"[ \t]*\(", original[loc + len(name):]) or re.search(r"(?:>|\.\.)[ \t\f]*\Z", before)
         ):
             message = "found undefined name '{name}' ('{name}' is only for literals, as in '{name}{{...}}', so use '{func}')".format(
                 name=name, func="frozendict" if name == "fd" else "frozenset",
@@ -27289,7 +27353,7 @@ else:
         # functions from other languages, as in 'typeof(x)' or 'xs |> length'
         if suggestion is None and misread is None and (name in other_language_functions or name in other_language_function_advice) and original.startswith(name, loc) and not self.may_get_defined_later(scope, expr_setnames_context) and (
             re.match(r"[ \t]*[$(]|[ \t]+(?!(?:in|is|if|and|or|not|else|for|then|as)\b)\w|[ \t]*`", original[loc + len(name):], re.U)
-            or re.search(r"(?:>|\.\.|`)[ \t]*\Z", before)
+            or re.search(r"(?:>|\.\.|`)[ \t\f]*\Z", before)
         ):
             func = other_language_functions.get(name)
             # (as in JavaScript's 'x instanceof C')
@@ -27358,7 +27422,7 @@ else:
                 # a ',' instead of the '.' after a module, as in 'os,path'
                 module_match = re.search(r"(?<![\w.])([^\W\d]\w*),\Z", before, re.U) if original.startswith(name, loc) else None
                 # a comparison instead of a keyword argument, as in 'f(key==1)'
-                keyword_match = re.match(r"==(?![= \t])", original[loc + len(name):]) if original.startswith(name, loc) and re.search(r"[(,][ \t]*\Z", before) else None
+                keyword_match = re.match(r"==(?![= \t])", original[loc + len(name):]) if original.startswith(name, loc) and re.search(r"[(,][ \t\f]*\Z", before) else None
                 open_index = unclosed_bracket(original, loc) if keyword_match else None
                 # a variable of another function
                 other_local = self.other_local_name(original, loc, name)
@@ -27368,7 +27432,7 @@ else:
                     module = module_match.group(1)
                     message = "found undefined name '{name}' (did you mean '{module}.{name}' instead of '{module},{name}'?)".format(name=name, module=module)
                     suggestion = (module + "," + name, module + "." + name)
-                elif open_index is not None and original[open_index] == "(" and re.search(r"[\w)\]$]\Z", original[:open_index], re.U):
+                elif open_index is not None and original[open_index] == "(" and self.is_call_paren(original, open_index):
                     message = "found undefined name '{name}' ('==' compares, so to pass a keyword argument named '{name}', use '{name}=...')".format(name=name)
                     suggestion = (name + keyword_match.group(0), name + "=")
                 elif other_local is not None:
@@ -27466,7 +27530,7 @@ else:
         if self.interpreter_names is not None:
             name_sets.append(set(other for other in self.interpreter_names if self.is_interpreter_name(other)))
         is_called = (
-            re.match(r"[$(]|[ \t]*`", after) is not None
+            re.match(r"[ \t]*[$(`]", after) is not None
             or re.search(r"(?:>|\.\.|`)[ \t]*\Z", before) is not None
             or is_next_to_value and self.after_value_regex.search(before) is None
         )
@@ -27922,30 +27986,30 @@ else:
 
     # an immutable literal, or a tuple of them, where strings have been replaced with references to them
     simple_literal_pattern = (
-        r"(?:[-+]?[ \t]*(?:0[xXoObB]\w+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][-+]?\d+)?[jJ]?)"
+        r"(?:[-+]?[ \t\f]*(?:0[xXoObB]\w+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][-+]?\d+)?[jJ]?)"
         + r"|[bBrR]{0,2}" + re.escape(strwrapper) + r"\d+" + re.escape(unwrapper) + r"|True|False|None|\.\.\.)(?![\w.])"
     )
-    literal_or_tuple_pattern = r"(?:{literal}|\([ \t]*(?:(?:{literal}[ \t]*,[ \t]*)+(?:{literal}[ \t]*)?)?\))".format(literal=simple_literal_pattern)
+    literal_or_tuple_pattern = r"(?:{literal}|\([ \t\f]*(?:(?:{literal}[ \t\f]*,[ \t\f]*)+(?:{literal}[ \t\f]*)?)?\))".format(literal=simple_literal_pattern)
     # the operators that sections do exactly the same thing with (as opposed to and, or, and ??, which only evaluate what's after
     #  them if they need it, and which type checkers know more about in a lambda)
-    lambda_section_op_pattern = r"(?:\*\*|//|<<|>>|[=!<>]=|[-+*/%@&^|<>]|(?:not[ \t]+)?in\b|is(?:[ \t]+not)?\b)"
+    lambda_section_op_pattern = r"(?:\*\*|//|<<|>>|[=!<>]=|[-+*/%@&^|<>]|(?:not[ \t\f]+)?in\b|is(?:[ \t\f]+not)?\b)"
     # a lambda that's just an operator section or an implicit partial with attributes, a method call, or an index (calling the
     #  function for more than one of those is slower than calling the lambda), up to where its body ends
     lambda_partial_regex = lazy_compile_regex(
         (
-            r"(?:(?P<paren>\([ \t]*)?(?P<param>[^\W\d]\w*)[ \t]*(?(paren),?[ \t]*\)[ \t]*)(?:=>|\u21d2|->|\u2192)|lambda[ \t]+(?P<old_param>[^\W\d]\w*)[ \t]*:)[ \t]*"
-            + r"(?P<body>(?P<body_paren>\([ \t]*)?(?:"
-            + r"(?:{param}[ \t]*(?P<right_op>{op})[ \t]*(?P<right>{literal})"
-            + r"|(?P<left>{literal})[ \t]*(?P<left_op>{op})[ \t]*{param})(?!\w)"
-            + r"|{param}(?P<partial>(?:\.[^\W\d]\w*)+"
-            + r"|\.[^\W\d]\w*\([ \t]*(?:(?:[^\W\d]\w*[ \t]*=[ \t]*)?{literal}[ \t]*(?:,[ \t]*(?!\))|(?=\))))*\)"
-            + r"|\[[ \t]*(?:(?P<int_index>[-+]?[ \t]*\d+)|{literal}|{slice_end}:[ \t]*{slice_end}(?::[ \t]*{slice_end})?)[ \t]*\])"
-            + r")(?(body_paren)[ \t]*\)))(?=[ \t]*(?:[)\]}},;\n\f#" + lnwrapper + openindent + closeindent + r"]|<[*?]*\||\Z))"
+            r"(?:(?P<paren>\([ \t\f]*)?(?P<param>[^\W\d]\w*)[ \t\f]*(?(paren),?[ \t\f]*\)[ \t\f]*)(?:=>|\u21d2|->|\u2192)|lambda[ \t\f]+(?P<old_param>[^\W\d]\w*)[ \t\f]*:)[ \t\f]*"
+            + r"(?P<body>(?P<body_paren>\([ \t\f]*)?(?:"
+            + r"(?:{param}[ \t\f]*(?P<right_op>{op})[ \t\f]*(?P<right>{literal})"
+            + r"|(?P<left>{literal})[ \t\f]*(?P<left_op>{op})[ \t\f]*{param})(?!\w)"
+            + r"|{param}(?P<partial>(?:[ \t\f]*\.[^\W\d]\w*)+"
+            + r"|[ \t\f]*\.[^\W\d]\w*[ \t\f]*\([ \t\f]*(?:(?:[^\W\d]\w*[ \t\f]*=[ \t\f]*)?{literal}[ \t\f]*(?:,[ \t\f]*|(?=\))))*\)"
+            + r"|[ \t\f]*\[[ \t\f]*(?:(?P<int_index>[-+]?[ \t\f]*\d+)|{literal}|{slice_end}:[ \t\f]*{slice_end}(?::[ \t\f]*{slice_end})?)[ \t\f]*\])"
+            + r")(?(body_paren)[ \t\f]*\)))(?=[ \t\f]*(?:[)\]}},;\n#" + lnwrapper + openindent + closeindent + r"]|<[*?]*\||\Z))"
         ).format(
             param=r"(?:(?P=param)|(?P=old_param))(?!\w)",
             op=lambda_section_op_pattern,
             literal=literal_or_tuple_pattern,
-            slice_end=r"(?:(?:[-+]?[ \t]*\d+|None)[ \t]*)?",
+            slice_end=r"(?:(?:[-+]?[ \t\f]*\d+|None)[ \t\f]*)?",
         ),
         re.U,
     )
@@ -27982,7 +28046,9 @@ else:
                 return None
             partial = "(" + (". " + op + " " + literal if match.group("right_op") else literal + " " + op + " .") + ")"
         else:
-            partial = match.group("partial")
+            # (without any spaces or line breaks that it doesn't need)
+            partial = match.group("partial").strip()
+            partial = re.sub(r"\s+(?=\()", "", partial, count=1) if partial.endswith(")") else partial if partial.startswith("[") else "".join(partial.split())
             names = self.attr_name_regex.findall(partial)
             # (Python mangles private names in classes, and Coconut already warns about piping into methods like .sort())
             if any(is_private_name(name) or partial.endswith(")") and name in in_place_method_alternatives for name in names):
@@ -28019,14 +28085,17 @@ else:
         if lambda_partial is None:
             return None
         start, end, partial, has_parens = lambda_partial
-        lambda_code, partial = (self.reformat(code, ignore_errors=True) for code in (original[start:end], partial))
+        partial = self.reformat(on_one_line(partial), ignore_errors=True)
         return self.strict_err_or_warn(
-            "needless lambda '{lambda_code}' (use '{partial}' instead, which is faster)".format(lambda_code=lambda_code, partial=partial),
+            "needless lambda '{lambda_code}' (use '{partial}' instead, which is faster)".format(
+                lambda_code=self.reformat(on_one_line(original[start:end]), ignore_errors=True),
+                partial=partial,
+            ),
             original,
             start,
             noqa_able=True,
             endpoint=end,
-            suggestion=(lambda_code, partial[1:-1] if has_parens else partial),
+            suggestion=(self.reformat(original[start:end], ignore_errors=True), partial[1:-1] if has_parens else partial),
             raise_err_func=self.deferred_error,
         )
 
@@ -28058,15 +28127,16 @@ else:
     before_piped_into_regex = lazy_compile_regex(r"(?:[(\[{,;:=\n" + openindent + closeindent + r"]|\breturn|\A)\Z")
     after_piped_into_regex = lazy_compile_regex(r"[)\]},;\n#" + lnwrapper + openindent + closeindent + r"]|\|[*?]*>|\Z")
     # what the function that map is given has before it
-    map_func_before_regex = lazy_compile_regex(r"(?<![\w.])map\$?\([ \t\f(]*\Z")
+    map_func_before_regex = lazy_compile_regex(r"(?<![\w.])map[ \t]*\$?[ \t]*\([ \t\f(]*\Z")
     # what the key of sorted, max, etc. has before it
-    key_before_regex = lazy_compile_regex(r"[(,][ \t\f]*key[ \t]*=[ \t(]*\Z")
+    key_before_regex = lazy_compile_regex(r"[(,][ \t\f]*key[ \t\f]*=[ \t\f(]*\Z")
     # what an argument of a partial has before it, or of one that's piped into
-    partial_before_regex = lazy_compile_regex(r"\$\((?:[^()]|\([^()]*\))*(?:(?<!\w)\([ \t\f(]*)?\Z", re.U)
-    piped_partial_before_regex = lazy_compile_regex(r"\|>[ \t]*[\w.]+[ \t]*" + partial_before_regex.pattern, re.U)
+    partial_before_regex = lazy_compile_regex(r"\$[ \t]*\((?:[^()]|\([^()]*\))*(?:(?<!\w)\([ \t\f(]*)?\Z", re.U)
+    piped_partial_before_regex = lazy_compile_regex(r"\|>[ \t\f]*[\w.]+[ \t]*" + partial_before_regex.pattern, re.U)
     # the name of an attribute (as opposed to what's in a method call's arguments)
     attr_name_regex = lazy_compile_regex(r"\.([^\W\d]\w*)", re.U)
     # (an argument of setattr can be a method of a class too)
+    setattr_start_regex = lazy_compile_regex(r"\bsetattr\s*\(\s*\Z")
     setattr_before_regex = lazy_compile_regex(r"\bsetattr[ \t]*\([^\n]*\Z")
     # (the default of a parameter or field, which something else could be given for)
     default_before_regex = lazy_compile_regex(r"\b(?:def|data)\b(?:[ \t]+[\w.\\]+)?[ \t]*(?:\[[^\]]*\])?[ \t]*\((?:[^()]|\([^()]*\))*(?:(?<!\w)\([ \t\f(]*)?\Z", re.U)
@@ -28242,14 +28312,15 @@ else:
             return
         arg_end = arg_start + len(raw_arg)
 
-        # build each version from the original source, so that it keeps its spacing
+        # build each version from the original source, so that it keeps its spacing (other than any line breaks)
+        raw_arg = on_one_line(raw_arg)
         if "right partial" in tok_grp:
             op_start = int(op_start)
             partial_loc = original.rfind(".", 0, op_start)
             # (skip the check if the stored locations don't line up with the partial)
             if partial_loc == -1 or original[partial_loc + 1:op_start].strip():
                 return
-            raw_op = original[partial_loc + 1:arg_start]
+            raw_op = on_one_line(original[partial_loc + 1:arg_start])
             raw_partial = "(." + raw_op + raw_arg + ")"
             raw_means = "x" + raw_op + "(" + raw_arg + ")"
             raw_reads_as = "x" + raw_op + raw_arg
@@ -28260,7 +28331,7 @@ else:
             if not original[op_end:].startswith("."):
                 return
             partial_loc = arg_start
-            raw_op = original[arg_end:op_end]
+            raw_op = on_one_line(original[arg_end:op_end])
             raw_partial = "(" + raw_arg + raw_op + ".)"
             raw_means = "(" + raw_arg + ")" + raw_op + "x"
             raw_reads_as = raw_arg + raw_op + "x"

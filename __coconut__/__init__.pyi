@@ -626,6 +626,9 @@ class filter(_builtins.filter[_T]):
     #  partials that return Any, which are also partials that return bool, unlike partials of type guards)
     @_t.overload
     def __new__(cls, function: _t.Union[__coconut.operator._coconut_complex_partial_of[bool], __coconut.operator._coconut_left_section[_t.Any]], iterable: _t.Iterable[_T]) -> filter[_T]: ...
+    # (the same goes for anything else that returns Any, such as a composition like .age ..> (. > 0))
+    @_t.overload
+    def __new__(cls, function: _t.Callable[[_T], _coconut_unknown], iterable: _t.Iterable[_T]) -> filter[_T]: ...
     @_t.overload
     def __new__(cls, function: _t.Callable[[_S], _TypeGuard[_T]], iterable: _t.Iterable[_S]) -> filter[_T]: ...
     @_t.overload
@@ -816,6 +819,8 @@ class takewhile(_coconut_base_while[_T]):
     def __new__(cls, predicate: _coconut_is_not_none, iterable: _t.Iterable[_t.Optional[_T]]) -> takewhile[_T]: ...
     @_t.overload
     def __new__(cls, predicate: _t.Union[__coconut.operator._coconut_complex_partial_of[bool], __coconut.operator._coconut_left_section[_t.Any]], iterable: _t.Iterable[_T]) -> takewhile[_T]: ...
+    @_t.overload
+    def __new__(cls, predicate: _t.Callable[[_T], _coconut_unknown], iterable: _t.Iterable[_T]) -> takewhile[_T]: ...
     @_t.overload
     def __new__(cls, predicate: _t.Callable[[_S], _TypeGuard[_T]], iterable: _t.Iterable[_S]) -> takewhile[_T]: ...
     @_t.overload
@@ -2075,6 +2080,8 @@ class _coconut_filter_partial(_coconut_partial_of_func[_Tco]):
     @_t.overload
     def __call__(self: _coconut_filter_partial[_t.Union[__coconut.operator._coconut_complex_partial_of[bool], __coconut.operator._coconut_left_section[_t.Any]]], iterable: _t.Iterable[_T], /) -> filter[_T]: ...
     @_t.overload
+    def __call__(self: _coconut_filter_partial[_t.Callable[[_t.Any], _coconut_unknown]], iterable: _t.Iterable[_T], /) -> filter[_T]: ...
+    @_t.overload
     def __call__(self: _coconut_filter_partial[_t.Callable[[_S], _TypeGuard[_T]]], iterable: _t.Iterable[_S], /) -> filter[_T]: ...
     @_t.overload
     def __call__(self: _coconut_filter_partial[_t.Callable[[_S], _TypeIs[_T]]], iterable: _t.Iterable[_S], /) -> filter[_T]: ...
@@ -2089,6 +2096,8 @@ class _coconut_takewhile_partial(_coconut_partial_of_func[_Tco]):
     def __call__(self: _coconut_takewhile_partial[_coconut_is_not_none], iterable: _t.Iterable[_t.Optional[_T]], /) -> takewhile[_T]: ...
     @_t.overload
     def __call__(self: _coconut_takewhile_partial[_t.Union[__coconut.operator._coconut_complex_partial_of[bool], __coconut.operator._coconut_left_section[_t.Any]]], iterable: _t.Iterable[_T], /) -> takewhile[_T]: ...
+    @_t.overload
+    def __call__(self: _coconut_takewhile_partial[_t.Callable[[_t.Any], _coconut_unknown]], iterable: _t.Iterable[_T], /) -> takewhile[_T]: ...
     @_t.overload
     def __call__(self: _coconut_takewhile_partial[_t.Callable[[_S], _TypeGuard[_T]]], iterable: _t.Iterable[_S], /) -> takewhile[_T]: ...
     @_t.overload
@@ -2295,13 +2304,15 @@ _coconut_generic = _t.Union[
 
 # what comes after the first function in a composition, as (func, number of stars, whether none-aware)
 _coconut_then = _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[False]]
-_coconut_then_or_generic = _t.Tuple[_t.Union[_coconut_generic, _t.Callable[[_T], _U]], _t.Literal[0], _t.Literal[False]]
+_coconut_then_generic = _t.Tuple[_coconut_generic, _t.Literal[0], _t.Literal[False]]
 _coconut_then_or_generic_func = _t.Tuple[_t.Union[_coconut_generic_func, _t.Callable[[_T], _U]], _t.Literal[0], _t.Literal[False]]
 _coconut_none_then = _t.Tuple[_t.Callable[[_T], _U], _t.Literal[0], _t.Literal[True]]
 _coconut_star_then = _t.Tuple[_Callable, _t.Literal[1, 2], bool]
 _coconut_star_or_none_then = _t.Union[_coconut_star_then, _t.Tuple[_Callable, _t.Literal[0], _t.Literal[True]]]
-# (not using _coconut_star_or_none_then, since MyPy doesn't find the type variables with a union in a union)
-_coconut_then_or_unchecked = _t.Union[_coconut_then_or_generic[_T, _U], _coconut_star_then, _t.Tuple[_Callable, _t.Literal[0], _t.Literal[True]]]
+# (not using _coconut_star_or_none_then, since MyPy doesn't find the type variables with a union in a union; for Pyright, generic
+#  functions have a tuple of their own, and after _coconut_then, since it would otherwise take every lambda and implicit partial to
+#  be generic, and so not check what comes after them)
+_coconut_then_or_unchecked = _t.Union[_coconut_then[_T, _U], _coconut_then_generic, _coconut_star_then, _t.Tuple[_Callable, _t.Literal[0], _t.Literal[True]]]
 _coconut_then_or_unchecked_func = _t.Union[_coconut_then_or_generic_func[_T, _U], _coconut_star_then, _t.Tuple[_Callable, _t.Literal[0], _t.Literal[True]]]
 _coconut_any_then = _t.Tuple[_Callable, int, bool]
 
