@@ -17334,7 +17334,9 @@ if TYPE_CHECKING:
         ):
             # (a generator expression always gets a scope of its own)
             elem_vars = [self.get_temp_var("comp_elem", (loc, i)) for i in range(len(elems))]
-            comp = "for " + ", ".join(elem_vars) + " in (" + (elems[0] if len(elems) == 1 else tuple_str_of(elems)) + " " + comp + ")"
+            comp = self.allow_nested_async_comps(": ".join(elems), comp)
+            is_async = get_comp_async_kind(self.with_f_str_exprs(": ".join(elems) + " " + comp)) is not None
+            comp = ("async " if is_async else "") + "for " + ", ".join(elem_vars) + " in (" + (elems[0] if len(elems) == 1 else tuple_str_of(elems)) + " " + comp + ")"
             elems = elem_vars
         return elems, self.allow_nested_async_comps(": ".join(elems), comp)
 
@@ -19806,7 +19808,9 @@ if TYPE_CHECKING:
             # (which can't be awaited or yielded in the function that builds it)
             self.yield_or_await_regex.search(self.with_f_str_exprs(params))
             if self.enclosing_expr_setnames() else
-            isinstance(original, InnerText) or self.evaluated_before_regex.search(original, stmt_start, loc)
+            isinstance(original, InnerText)
+            or self.evaluated_before_regex.search(original, stmt_start, loc)
+            or self.evaluated_after_regex.search(original, loc, max(loc, original.find("\n", loc)))
         ):
             params, default_args, default_vars = self.extract_lambda_defaults(params, loc)
             defined_in_place = defined_in_place or bool(default_args)
@@ -19922,7 +19926,9 @@ if TYPE_CHECKING:
     binds_in_expr_regex = lazy_compile_regex(r":=|\b(?:as|while)\b")
     # what can run code before a lambda that comes after it in the same statement, or keep the lambda from being evaluated, or have
     #  it be evaluated more than once
-    evaluated_before_regex = lazy_compile_regex(r"[)\]}?]|:=|\b(?:as|and|or|then|else|if|elif|while|except)\b|\b(?:assert|with)\b.*,", re.S)
+    evaluated_before_regex = lazy_compile_regex(r"[)\]}?]|:=|::|\(\||\b(?:as|and|or|then|else|if|elif|while|except)\b|\b(?:assert|with)\b.*,", re.S)
+    # what can do that from after the lambda
+    evaluated_after_regex = lazy_compile_regex(r"\bif\b|::")
     # what get_code_names finds in the code for a function that isn't a variable
     not_variable_regex = lazy_compile_regex(r"(?:" + "|".join(keyword_vars + const_vars + reserved_vars + ("copyclosure", "matchsig", "matchdefaults", "matchself", "TYPE_CHECKING")) + r")\Z")
     # a default that's the same no matter when it's evaluated
@@ -25597,6 +25603,12 @@ else:
         scopes = self.parsing_context["expr_scope"]
         if "no_assignment_expr" in scopes:
             return False
+        # a comprehension in the body of a class in a function might have to go in the iterable of another one, where there can't be
+        #  any assignment expressions, even in lambdas (see breaks_names_in_class_body)
+        if "class" in scopes:
+            class_ind = len(scopes) - 1 - scopes[::-1].index("class")
+            if scopes[class_ind + 1:class_ind + 2] == ["comprehension"] and "function" in scopes[:class_ind]:
+                return False
         # assignment expressions in comprehensions bind in the enclosing scope, which can't be a class body
         in_comprehension = False
         for scope in reversed(scopes):

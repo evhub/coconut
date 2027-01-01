@@ -77,6 +77,11 @@ def statement_lambda_test() -> bool:
         base = 2
         three = logged(1) + (def (x=base) => x)()
     assert Defaults.size is False and Defaults.three == 3
+    del log[:]
+    assert ((def (x=logged(1)) => x)() if logged(0) else 2) == 2
+    lazy = (| (def (x=logged(1)) => x)(), 0 |) :: [(def (x=logged(1)) => x)()]
+    assert log == [0]
+    assert list(lazy) == [1, 0, 1] and log == [0, 1, 1]
     if logged(0):
         pass
     elif (def (x=logged(1)) => x)():
@@ -150,6 +155,18 @@ def none_aware_test() -> bool:
     return True
 
 
+def class_comp_test() -> bool:
+    """Test functions in comprehensions in classes in functions, which have to be compiled differently (see breaks_names_in_class_body)."""
+    def make(v):
+        class Comp:
+            opt = [(def () => ident(. + v)?(1))() for v in [5]]
+            opt_lam = {1: (x => ident(. + v)?(x))(2) for v in [5]}[1]
+            def get_v(self) = v
+        return Comp
+    assert make(1).opt == [6] and make(1).opt_lam == 7 and make(1)().get_v() == 1
+    return True
+
+
 def type_expr_test() -> bool:
     """Test type expressions in code that can't see the variables of the class that it's in."""
     class InClass:
@@ -187,6 +204,7 @@ def combinations_test() -> bool:
     assert statement_lambda_test() is True
     assert copyclosure_test() is True
     assert none_aware_test() is True
+    assert class_comp_test() is True
     assert type_expr_test() is True
     assert where_test() is True
     return True

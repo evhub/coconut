@@ -6700,6 +6700,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
             err_has="found Python 3.16 'yield from' in an async generator in an expression that isn't always evaluated exactly once before the rest of its statement",
         )
         assert parse(yield_from_code.format(sometimes_stmt), "lenient")
+    # (what an asynchronous comprehension that has to go in another one compiles to is asynchronous too)
+    assert "[_coconut_comp_elem_0 async for _coconut_comp_elem_0 in (" in parse("async def f(v, g, xs):\n    class A(g([(def () => v) async for v in xs])): pass", "lenient")
     # below 3.8, None-aware operators on anything but a name are compiled to lambdas, except in the body of a class or for what
     #  can't be in a lambda (see also test_same_on_every_target)
     assert "lambda _coconut_x" in parse("x = f()?.y", "block")
