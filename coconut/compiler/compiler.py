@@ -19393,6 +19393,7 @@ if TYPE_CHECKING:
                 internal_assert(followed_by == "", "invalid stmt_lambdef followed_by", followed_by)
                 if len(stmts_toks) == 2:
                     self.check_stmt_lambdef_commas(original, loc, int(end_loc), is_expr="tests" in stmts_toks)
+                self.check_stmt_lambdef_lines(original, loc, int(end_loc))
 
             is_async = False
             add_kwds = []
@@ -19718,6 +19719,72 @@ if TYPE_CHECKING:
                 loc,
                 endpoint=end_loc,
             )
+
+    # what can end a statement in a statement lambda or the line that it's on, the brackets around what can't, what starts the
+    #  first statement, and what starts another statement lambda
+    stmt_lambdef_line_regex = lazy_compile_regex(r"[()\[\]{};\x0c]|[=-]>|[\u21d2\u2192]|\bdef\b", re.U)
+    indent_regex = lazy_compile_regex(r"[ \t]*")
+    # what an expression can end with (or a keyword)
+    after_expr_regex = lazy_compile_regex(r"(\w+|[)\]}" + unwrapper + r"])[ \t\x0c]*\Z", re.U)
+
+    def check_stmt_lambdef_lines(self, original, loc, end_loc):
+        """Warn if a line of the statement lambda in original[loc:end_loc] starts with a ( or [ and is indented just like the line that
+        starts the statement before it, as in 'def (x) =>' followed by 'y = f(x)' and '[y, 1]' on separate lines in brackets, where
+        that gets an item of f(x) rather than being a statement of its own."""
+        if original.find("\x0c", loc, end_loc) == -1:
+            return
+        # (keeping everything in the same place)
+        text = self.comment_ref_regex.sub(lambda match: " " * len(match.group()), original[loc:end_loc])
+        start = self.stmt_lambdef_start_regex.match(text).end()
+        depth = 0
+        # (the indentation of the line that the current statement starts on, if it isn't the one that the lambda does, and
+        #  of the line that we're on)
+        stmt_ind = line_ind = None
+        line_start = stmt_start = start
+        for match in self.stmt_lambdef_line_regex.finditer(text, start):
+            tok = match.group()
+            if tok in ("(", "[", "{"):
+                depth += 1
+            elif tok in (")", "]", "}"):
+                depth -= 1
+            elif depth:
+                pass
+            # (the lines after another statement lambda are in that one)
+            elif tok == "def":
+                return
+            elif tok == ";":
+                stmt_start = match.end()
+                stmt_ind = line_ind
+            elif tok != "\x0c":
+                # (the arrow of another lambda is in the same statement)
+                if line_ind is None:
+                    stmt_start = match.end()
+            else:
+                ind_match = self.indent_regex.match(text, match.end())
+                line_ind, next_start = ind_match.group(), ind_match.end()
+                if not text[stmt_start:match.start()].strip():
+                    stmt_ind = line_ind
+                elif stmt_ind == line_ind and text[next_start:next_start + 1] in ("(", "["):
+                    expr_match = self.after_expr_regex.search(text, line_start, match.start())
+                    if expr_match is not None and expr_match.group(1) not in keyword_vars:
+                        self.warn_stmt_lambdef_line(original, loc + line_start, loc + expr_match.end(1), loc + next_start)
+                        return
+                line_start = next_start
+
+    def warn_stmt_lambdef_line(self, original, line_start, line_end, next_start):
+        """Warn that the line of a statement lambda that starts at next_start continues the one in original[line_start:line_end]."""
+        line = self.reformat(original[line_start:line_end], ignore_errors=True)
+        is_short = "\n" not in line and len(line) <= 40
+        self.strict_err_or_warn(
+            "found a line in a statement lambda that starts with '" + original[next_start] + "', which "
+            + ("calls" if original[next_start] == "(" else "subscripts") + " what the line before it ends with (to end the statement there, add a ';' after "
+            + ("'" + line + "'" if is_short else "it") + ")",
+            original,
+            line_start,
+            endpoint=line_end,
+            noqa_able=True,
+            suggestion=(line, line + ";") if "\n" not in line else None,
+        )
 
     def is_call_paren(self, text, paren_index):
         """Determine whether the ( at paren_index in text starts the arguments of a call."""

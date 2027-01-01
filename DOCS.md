@@ -463,6 +463,7 @@ The issues which will cause `--strict` to throw an error are below. Coconut also
 - mixing of tabs and spaces
 - use of `"hello" "world"` implicit string concatenation (use explicit `+` instead)
 - [implicit function application or coefficient syntax](#implicit-function-application-and-coefficients) between items on separate lines in brackets (which is likely a missing `,`)
+- lines of a [statement lambda](#statement-lambdas) that start with a `(` or `[` but continue the line before them (which is likely missing a `;`)
 - use of `from __future__` imports (Coconut does these automatically), other than `from __future__ import annotations`, which [keeps annotations as strings](#enhanced-type-annotation)
 - inheriting from `object` in classes (Coconut does this automatically)
 - use of `u` to denote Unicode strings (all Coconut strings are Unicode strings)
@@ -2655,6 +2656,13 @@ The syntax for a statement lambda is
 where `arguments` can be standard function arguments or [pattern-matching function definition](#pattern-matching-functions) arguments and `statement` can be any non-compound statement—that is, any statement that doesn't open a code block below it (so `def x => assert x` is fine but `def x => if x: True` is not). Note that the `async`, `match`, and [`copyclosure`](#copyclosure-functions) keywords can be combined and can be in any order.
 
 If the last `statement` (not followed by a semicolon) in a statement lambda is an `expression`, it will automatically be returned.
+
+The statements can be on separate lines if the statement lambda is in brackets, but, since a new line there doesn't end a statement, they still need the `;` between them. Without it, a statement that starts with a `(` or `[` calls or subscripts what the line before it ends with, so Coconut will warn about a line that starts with one and has the same indentation as the statement before it, as in
+```
+f = (def (x) =>
+    y = g(x)  # this should end with a ;
+    [y, 1])
+```
 
 Statement lambdas also support implicit lambda syntax such that `def => _` is equivalent to `def (_=None) => _` as well as explicitly marking them as pattern-matching such that `match def (x) => x` will be a pattern-matching function.
 

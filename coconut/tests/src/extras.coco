@@ -9869,6 +9869,10 @@ def f[T](x):
         ('b = 1\nxs = [\n    "a"\n    b,\n]\n', ('"a"', '"a",')),
         #  (where, in a statement lambda, it's a ';' that's missing)
         ("L = [2]\nM = L |> map$(def (x) =>\n    y = 1/x\n    y * 2)\n", ("x", "x;")),
+        #  (and where the next line only looks like a statement because it starts with a bracket)
+        ("f = (def (x) =>\n    y = f(x)  # comment\n    [y, 1])\n", ("y = f(x)", "y = f(x);")),
+        ("f = (def (x) =>\n    x;\n    y = f(\n        x\n    )\n\n    # comment\n    (y, 1))\n", None),
+        ("def g(x) = [x] |> map$(def (x) => z = x;\n    a = x; y = 'a'\n    [a, y, z])\n", ("a = x; y = 'a'", "a = x; y = 'a';")),
     ):
         with collect_warnings() as collected:
             parse(deprecated_code)
@@ -9888,6 +9892,20 @@ def f[T](x):
         with collect_warnings() as collected:
             parse(impl_call_code)
         assert not collected, (impl_call_code, collected)
+    #  (nor for brackets in a statement lambda that aren't on a line of their own with the indentation of a statement)
+    assert "starts with '[', which subscripts" in error_of("# coconut: --strict\nf = (def (x) =>\n    y = f(x)\n    [y, 1])\n").bare_message
+    for lambda_lines_code in (
+        "f = (def (x) =>\n    y = f(x);\n    [y, 1])\n",
+        "f = (def (x) =>\n    y = f(x)\n        [0])\n",
+        "f = (def (x) => f\n     (x))\n",
+        "f = (def (x) =>\n    x in\n    [1, 2])\n",
+        "f = (def (x) =>\n    (x)\n    .index(1))\n",
+        "f = (def (x) =>\n    y = f(x)  # NOQA\n    [1])\n",
+        "f = (def (x) =>\n    y = f(x,\n    [1]);\n    y)\n",
+    ):
+        with collect_warnings() as collected:
+            parse(lambda_lines_code)
+        assert not collected, (lambda_lines_code, collected)
     # (but assigning to a variable named 'match' isn't a pattern, so it gets no such warning)
     for match_var_code in ("match = 1\n", "match = {}\nmatch[1] = 2\n", "# coconut: --strict\nmatch = 1\nprint(match)\n"):
         with collect_warnings() as collected:
