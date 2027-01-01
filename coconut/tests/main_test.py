@@ -4149,6 +4149,44 @@ case def views:
     case(k, (n => n + k) -> n) = n
     case((def (x) => x) -> n, 6) = n
     case(only_str -> n, 7) = n
+# (one that can't take what's being matched might raise a MatchError, which just means that the view pattern doesn't match, but
+#  any other errors in the code for one are still errors)
+case def only_int:
+    type(x: int) -> int
+    case(int(x)) = x
+class OnlyInt:
+    case def get:
+        type(self, x: int) -> int
+        case(_, int(x)) = x
+def view_stmt(x: int | str, getter: OnlyInt) -> int:
+    match x:
+        case (only_int -> n): return n
+        case (getter.get -> n): return n
+        case (two_args$(1) -> n): return n
+        case (two_args -> n): return n  # ERR-IN-CALL
+        case (getter.missing -> n): return n  # ERR-IN-CALL
+    return 0
+def view_expr(x: int | str) -> int = match x:
+    case (only_int -> n) = n
+    case _ = 0
+def view_matches(x: int | str) -> bool = x matches (only_int -> _)
+def view_comp(xs: list[int | str]) -> list[int] = [n match for (only_int -> n) in xs]
+case def view_untyped:
+    case(int() | str() as x and (only_int -> n)) = n
+match def view_def(int() | str() as x and (only_int -> n)) = n
+'''
+
+# (there's no way to only have Pyright ignore a call that none of a function's type signatures match, as it also uses that error for
+#  calls with too few arguments)
+mypy_case_def_types_snip = '''
+case def int_or_bytes:
+    type(x: int) -> int
+    type(x: bytes) -> bytes
+    case(x) = x
+def view_overloaded(x: int | str) -> int:
+    match x:
+        case (int_or_bytes -> n): return n
+    return 0
 '''
 
 # (these need a specific target)
@@ -8446,15 +8484,24 @@ print('{"generalDiagnostics": ["no threads"]}')
                 case_def_coco = os.path.join(case_def_dir, "case_def_test.coco")
                 # (type checkers see the cases as match statements from 3.10, and as if statements below it)
                 for target_args in ([], ["--target", "3.5"], ["--target", "3.9", "--no-wrap-types", "--no-tco"], ["--target", "sys"]):
-                    case_def_snip = case_def_types_snip + (py35_case_def_types_snip if target_args else "")
-                    with open(case_def_coco, "w") as case_def_file:
-                        case_def_file.write(case_def_snip)
                     for checker_args in [["--pyright"], ["--mypy", "--cache-dir", os.path.join(case_def_dir, ".mypy_cache"), "--warn-unused-ignores"]] + both_checkers_args(target_args):
+                        case_def_snip = (
+                            case_def_types_snip
+                            + (py35_case_def_types_snip if target_args else "")
+                            + (mypy_case_def_types_snip if "--mypy" in checker_args else "")
+                        )
+                        with open(case_def_coco, "w") as case_def_file:
+                            case_def_file.write(case_def_snip)
+                        # (Pyright takes MyPy's type: ignores to be for all errors, so it doesn't see the ERR-IN-CALL ones then)
                         expected_errors = [
                             i + 1 for i, line in enumerate(case_def_snip.splitlines())
                             if "# ERR" in line and (
                                 "--mypy" in checker_args
-                                or not ("# ERR-TYPED-YIELD" in line and not target_args or "# ERR-IN-FUNC" in line and target_args != ["--target", "sys"])
+                                or not (
+                                    "# ERR-TYPED-YIELD" in line and not target_args
+                                    or "# ERR-IN-FUNC" in line and target_args != ["--target", "sys"]
+                                    or "# ERR-IN-CALL" in line and "--use-mypy-types" in checker_args
+                                )
                             )
                         ]
                         stdout, stderr, retcode = call_output(
@@ -8468,6 +8515,7 @@ print('{"generalDiagnostics": ["no threads"]}')
                         assert not re.search(r"case_def_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
                         # (nothing that only exists in the compiled code should be in what's reported)
                         assert "_coconut" not in output, (target_args, checker_args, output)
+                        assert not re.search(r"not\s+covered\s+by", output), (target_args, checker_args, output)
             finally:
                 shutil.rmtree(case_def_dir)
 

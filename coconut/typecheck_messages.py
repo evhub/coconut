@@ -513,6 +513,8 @@ internal_var_regex = re.compile(r"\s*_coconut\w* = ")
 #  Coconut puts on the definitions of methods (see Compiler.annotate_union_self, Compiler.ignore_data_op_errs, and
 #  Compiler.ignore_untyped_def)
 internal_ignore_note_regex = re.compile(r'not\s+covered\s+by\s+"type:\s+ignore\[(?:misc|(?:override|no-untyped-def),\s+unused-ignore)\]"\s+comment')
+# the same for the ones that it puts on the calls of the functions of view patterns (see Matcher.match_view)
+view_ignore_note_regex = re.compile(r'not\s+covered\s+by\s+"type:\s+ignore\[arg-type,\s+call-overload,\s+unused-ignore\]"\s+comment')
 # type checkers' messages about a function that can end without returning anything, which are about its def, or, if it's tail
 #  recursive, about the return None that Coconut puts at its end (Pyright's come first)
 missing_return_regex = re.compile(r'Function with declared return type "[^\n]*" must return value on all code paths|Missing return statement(?=\s|$)')
@@ -711,7 +713,7 @@ def is_internal_note(message, compiled_lines, line_ind):
         return True
     if internal_ignore_note_regex.search(message):
         line_regex = method_def_regex
-    elif unchecked_annotation_regex.search(message):
+    elif unchecked_annotation_regex.search(message) or view_ignore_note_regex.search(message):
         line_regex = internal_var_regex
     elif protocol_variance_regex.search(message):
         line_regex = type_param_class_regex
