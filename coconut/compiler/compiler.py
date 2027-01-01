@@ -331,6 +331,7 @@ from coconut.compiler.parse_errors import (
     lambda_blocks,
     opening_bracket,
     unclosed_bracket,
+    in_pattern,
     closing_bracket,
     in_comprehension_item,
     top_level_text,
@@ -12590,6 +12591,7 @@ if TYPE_CHECKING:
     lambda_regex = lazy_compile_regex(r"=>|->|\blambda\b")
     # the headers of blocks that come after other blocks in the same statement, are evaluated more than once, or are guards
     later_header_regex = lazy_compile_regex(r"\s*(?:(?:elif|while|except)\b|(?:case|match)\b.*\bif\b|assert\b.*,|(?:async[ \t]+)?with\b.*,)", re.S)
+    parenthesized_with_regex = lazy_compile_regex(r"(?:^|[\n" + openindent + closeindent + r"])\s*(?:async[ \t]+)?with[ \t]*\Z")
 
     def is_evaluated_first(self, original, loc):
         """Whether the expression at loc is always evaluated exactly once, before anything that it can depend on in the statement
@@ -12612,6 +12614,8 @@ if TYPE_CHECKING:
             sep_match = self.expr_sep_regex.search(after)
             after = after[:sep_match.start()] if sep_match else after
             if self.short_circuit_regex.search(part) or len(self.comparison_regex.findall(part)) >= 2 or re.search(r"\bif\b", after):
+                return False
+            if in_pattern(original, loc) or open_index is not None and "," in before and self.parenthesized_with_regex.search(original[max(0, open_index - max_call_arg_lookbehind):open_index]):
                 return False
             if open_index is not None:
                 if self.none_aware_part_regex.search(top_level_text(original[max(0, open_index - max_call_arg_lookbehind):open_index])):
@@ -25556,8 +25560,12 @@ else:
     def in_async_func_body(self):
         """Determine whether the code being compiled is directly in the body of an async function
         (and not in a lambda, comprehension, or class inside of it)."""
+        # (the base classes of a class are evaluated outside of it; see class_bases_manage)
+        in_bases = "assigns_to" in self.current_parsing_context("scope")
         for scope in reversed(self.parsing_context["expr_scope"]):
-            if scope != "no_assignment_expr":
+            if scope == "class" and in_bases:
+                in_bases = False
+            elif scope != "no_assignment_expr":
                 if scope != "function":
                     return False
                 break

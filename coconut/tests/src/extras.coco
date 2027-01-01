@@ -6663,6 +6663,7 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         "x = a?.b + c((yield from g()))",
         "x = 1 if (yield from g()) else 2",
         "if a: x = (yield from g())",
+        "class A((yield from g())): pass",
         "if (yield from g()): pass",
         "assert (yield from g()), a",
         "with (yield from g()) as c: pass",
@@ -6684,7 +6685,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
         "if a: pass\n    elif (yield from g()): pass",
         "assert a, (yield from g())",
         "with a as b, (yield from g()) as c: pass",
+        "with (\n        a as b,\n        (yield from g()) as c,\n    ): pass",
         "match x:\n        case 1 if (yield from g()): pass",
+        "match x:\n        case [1, ==((yield from g()))]: pass",
+        "match [1, ==((yield from g()))] in x: pass",
         """x = a or f"{(yield from g())}" """,
     ):
         assert_raises(
