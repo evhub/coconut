@@ -145,48 +145,57 @@ class int(_coconut_py_int):
     _coconut_is_int = True
     __doc__ = getattr(_coconut_py_int, "__doc__", "<see help(py_int)>")
     class __metaclass__(type):
+        # (subclasses have this metaclass too, but are normal classes)
         def __instancecheck__(cls, inst):
-            return _coconut.isinstance(inst, (_coconut_py_int, _coconut_py_long))
+            return _coconut.isinstance(inst, (_coconut_py_int, _coconut_py_long)) if "_coconut_is_int" in cls.__dict__ else _coconut_type.__instancecheck__(cls, inst)
         def __subclasscheck__(cls, subcls):
-            return _coconut.issubclass(subcls, (_coconut_py_int, _coconut_py_long))
+            return _coconut.issubclass(subcls, (_coconut_py_int, _coconut_py_long)) if "_coconut_is_int" in cls.__dict__ else _coconut_type.__subclasscheck__(cls, subcls)
         def __eq__(cls, other):
-            if other is _coconut_py_int or other is _coconut_py_long:
-                return True
-            # (the one that another file compiled with --standalone defines)
-            if _coconut.isinstance(other, _coconut_type) and "_coconut_is_int" in cls.__dict__ and "_coconut_is_int" in other.__dict__:
+            if "_coconut_is_int" in cls.__dict__ and (
+                other is _coconut_py_int or other is _coconut_py_long
+                # (the one that another file compiled with --standalone defines)
+                or _coconut.isinstance(other, _coconut_type) and "_coconut_is_int" in other.__dict__
+            ):
                 return True
             return _coconut_type.__eq__(cls, other)
+        def __ne__(cls, other):
+            return not cls == other
         def __hash__(cls):
-            return _coconut.hash(_coconut_py_int)
+            return _coconut.hash(_coconut_py_int) if "_coconut_is_int" in cls.__dict__ else _coconut_type.__hash__(cls)
 class bytes(_coconut_py_bytes):
     __slots__ = ()
     _coconut_is_bytes = True
     __doc__ = getattr(_coconut_py_bytes, "__doc__", "<see help(py_bytes)>")
     class __metaclass__(type):
+        # (subclasses have this metaclass too, but are normal classes)
         def __instancecheck__(cls, inst):
-            return _coconut.isinstance(inst, _coconut_py_bytes)
+            return _coconut.isinstance(inst, _coconut_py_bytes) if "_coconut_is_bytes" in cls.__dict__ else _coconut_type.__instancecheck__(cls, inst)
         def __subclasscheck__(cls, subcls):
-            return _coconut.issubclass(subcls, _coconut_py_bytes)
+            return _coconut.issubclass(subcls, _coconut_py_bytes) if "_coconut_is_bytes" in cls.__dict__ else _coconut_type.__subclasscheck__(cls, subcls)
         def __eq__(cls, other):
-            if other is _coconut_py_bytes:
-                return True
-            # (the one that another file compiled with --standalone defines)
-            if _coconut.isinstance(other, _coconut_type) and "_coconut_is_bytes" in cls.__dict__ and "_coconut_is_bytes" in other.__dict__:
+            if "_coconut_is_bytes" in cls.__dict__ and (
+                other is _coconut_py_bytes
+                # (the one that another file compiled with --standalone defines)
+                or _coconut.isinstance(other, _coconut_type) and "_coconut_is_bytes" in other.__dict__
+            ):
                 return True
             return _coconut_type.__eq__(cls, other)
+        def __ne__(cls, other):
+            return not cls == other
         def __hash__(cls):
-            return _coconut.hash(_coconut_py_bytes)
-    def __new__(self, source=b"", encoding=None, errors=None):
+            return _coconut.hash(_coconut_py_bytes) if "_coconut_is_bytes" in cls.__dict__ else _coconut_type.__hash__(cls)
+    def __new__(cls, source=b"", encoding=None, errors=None):
         if encoding is not None or errors is not None:
-            return source.encode("utf-8" if encoding is None else encoding, "strict" if errors is None else errors)
+            out = source.encode("utf-8" if encoding is None else encoding, "strict" if errors is None else errors)
         elif _coconut.isinstance(source, _coconut.int):
-            return b"\x00" * source
+            out = b"\x00" * source
         elif _coconut.isinstance(source, _coconut.bytes):
-            return _coconut_py_bytes(source)
+            out = _coconut_py_bytes(source)
         elif _coconut.hasattr(_coconut_type(source), "__bytes__"):
-            return source.__bytes__()
+            out = source.__bytes__()
         else:
-            return _coconut_py_bytes(_coconut.bytearray(source))
+            out = _coconut_py_bytes(_coconut.bytearray(source))
+        return out if "_coconut_is_bytes" in cls.__dict__ else _coconut_py_bytes.__new__(cls, out)
 class range(object):
     __slots__ = ("_xrange",)
     __doc__ = getattr(_coconut_py_xrange, "__doc__", "<see help(py_xrange)>")
@@ -628,6 +637,7 @@ def aiter(*args, **kwargs):
 
 # (like the built-in dict's on Python 3.9+, copy and | give a dict, not a subclass, and | only takes dicts)
 _finish_dict_def = '''
+    _coconut_is_dict = True
     def copy(self):
         return _coconut_backport_dict(self)
     def __or__(self, other):
@@ -646,10 +656,11 @@ _finish_dict_def = '''
         self.update(other)
         return self
 class _coconut_dict_meta(type):
+    # (subclasses have this metaclass too, but are normal classes)
     def __instancecheck__(cls, inst):
-        return _coconut.isinstance(inst, _coconut_py_dict)
+        return _coconut.isinstance(inst, _coconut_py_dict) if "_coconut_is_dict" in cls.__dict__ else _coconut_type.__instancecheck__(cls, inst)
     def __subclasscheck__(cls, subcls):
-        return _coconut.issubclass(subcls, _coconut_py_dict)
+        return _coconut.issubclass(subcls, _coconut_py_dict) if "_coconut_is_dict" in cls.__dict__ else _coconut_type.__subclasscheck__(cls, subcls)
 dict = _coconut_backport_dict = _coconut_dict_meta(py_str("dict"), _coconut_dict_base.__bases__, _coconut_dict_base.__dict__.copy())
 '''
 
