@@ -330,6 +330,7 @@ from coconut.compiler.parse_errors import (
     lambda_blocks,
     opening_bracket,
     unclosed_bracket,
+    in_pattern,
     closing_bracket,
     in_comprehension_item,
     top_level_text,
@@ -2706,7 +2707,9 @@ class Compiler(Grammar, CompilerSettings):
         names = []
         code_pieces = list(code_pieces)
         while code_pieces:
-            code, _ = self.unhide_code(self.with_raw_funcdefs(code_pieces.pop(0)))
+            # (without what marks a function that matches patterns, scoping.py knows that it's one)
+            code = self.raw_funcdef_prefix_regex.sub("", self.with_raw_funcdefs(code_pieces.pop(0)))
+            code, _ = self.unhide_code(code)
             first_new_name = len(names)
             for name in word_regex.findall(code):
                 if name not in names:
@@ -2786,7 +2789,10 @@ class Compiler(Grammar, CompilerSettings):
         a copyclosure function. (Its nonlocal statements are only changed in the string, since a where
         statement that the function is in might still rename the variables around it.)"""
         run_code = NonlocalToGlobal(self).change_declarations(code) if "nonlocal" in code else code
-        wrapped = self.wrap_str_of(self.reformat_post_deferred_code_proc(self.handler_declarations_proc(run_code)))
+        # (the other postprocs don't change what code does, or look in exec_str_code themselves)
+        for proc in (self.class_temp_vars_proc, self.narrowing_assert_proc, self.handler_declarations_proc):
+            run_code = proc(run_code)
+        wrapped = self.wrap_str_of(self.reformat_post_deferred_code_proc(run_code))
         self.exec_str_code[wrapped[len(strwrapper):-len(unwrapper)]] = code
         return wrapped
 
@@ -9044,6 +9050,11 @@ if TYPE_CHECKING:
 
     def replace_add_code_before_name(self, name, replacement, code):
         """Replace the given add_code_before name with the given replacement in code."""
+        default = name + "=" + name
+        if default in code and not re.match(r"\w+\Z", replacement):
+            # (a lambda that Coconut made has a default for a name that it might not be able to see (see make_lambda), which it
+            #  doesn't need if what the name gets replaced with isn't a name)
+            code = re.sub(r", " + default + r"(?=[,:])|(?<=\blambda) " + default + r"(?=:)|(?<=\blambda )" + default + r", ", "", code)
         return replace_name(name, replacement, code, and_spaces=name in self.add_code_before_spaced_names)
 
     # (the names are all of temporary variables (see get_temp_var and none_aware_temp_var), and looking for the underscore that
@@ -9799,7 +9810,7 @@ if TYPE_CHECKING:
     header_class_regex = lazy_compile_regex(r"_coconut(?:\.\w+)+\Z")
     name_in_code_regex = lazy_compile_regex(r"(?<![\w.])(?!\d)\w+", re.U)
     dotted_class_name_regex = lazy_compile_regex(r"(?!\d)\w+(?:\.\w+)*(?:\[[\w\s.,|\[\]()]*\])?\Z", re.U)
-    type_expr_ref_regex = lazy_compile_regex(r"_coconut\.Annotated\[[^\[\]]*, *(?P<name>_coconut_type_expr_\w+)\]\Z", re.U)
+    type_expr_ref_regex = lazy_compile_regex(r"_coconut\.Annotated\[[^\[\]]*, *(?P<name>_coconut_type_expr_\w+)(?:\[0\])?\]\Z", re.U)
 
     def isinstance_calls_proc(self, inputstring, **kwargs):
         """Have both the isinstance checks of class patterns (_coconut_isinstance) and the user's own calls of isinstance and
@@ -12662,6 +12673,54 @@ if TYPE_CHECKING:
         self.docstring = self.reformat(moduledoc, ignore_errors=False) + "\n\n"
         return endline
 
+    # what ends the part of an expression that what comes after it can depend on
+    expr_sep_regex = lazy_compile_regex(r"[,;]|(?<![:?]):(?![:=])|:=|(?<![=<>!:])=(?![=>])")
+    # what can keep what comes after it in the same expression from being evaluated
+    short_circuit_regex = lazy_compile_regex(r"\b(?:and|or|then|else)\b|\?\?")
+    comparison_regex = lazy_compile_regex(r"(?<![<>=!|.*?~+-])(?:[<>]=?|[=!]=)(?![<>=|*.])|\b(?:in|is)\b")
+    # the start of something after a '?' that isn't evaluated if what's before it is None
+    none_aware_part_regex = lazy_compile_regex(r"(?<!\?)\?(?:[\w.$ \t\x0c" + strwrapper + unwrapper + r"]|\([ ]*\)|\[[ ]*\])*\Z")
+    # lambdas, whose bodies aren't evaluated where they are
+    lambda_regex = lazy_compile_regex(r"=>|->|\blambda\b")
+    # the headers of blocks that come after other blocks in the same statement, are evaluated more than once, or are guards
+    later_header_regex = lazy_compile_regex(r"\s*(?:(?:elif|while|except)\b|(?:case|match)\b.*\bif\b|assert\b.*,|(?:async[ \t]+)?with\b.*,)", re.S)
+    parenthesized_with_regex = lazy_compile_regex(r"(?:^|[\n" + openindent + closeindent + r"])\s*(?:async[ \t]+)?with[ \t]*\Z")
+
+    def is_evaluated_first(self, original, loc):
+        """Whether the expression at loc is always evaluated exactly once, before anything that it can depend on in the statement
+        that it's in, such that evaluating it before the statement instead can't change whether or what it's evaluated with."""
+        end = original.find("\n", loc)
+        text_end = len(original) if end == -1 else end
+        while True:
+            open_index = unclosed_bracket(original, loc, stop_at="\n")
+            start = open_index + 1 if open_index is not None else max(original.rfind(c, 0, loc) for c in ("\n", openindent, closeindent)) + 1
+            before = top_level_text(original[start:loc])
+            if open_index is None and self.later_header_regex.match(before) and not re.search(r"(?<!:):(?![:=])", before):
+                return False
+            part = before[max([match.end() for match in self.expr_sep_regex.finditer(before)] or [0]):]
+            if self.none_aware_part_regex.search(before):
+                return False
+            if self.lambda_regex.search(part):
+                return True
+            # (the condition of a conditional expression comes after what it's the condition for)
+            after = top_level_text(original[loc:text_end])
+            closed_at = re.search(r"[)\]}]", re.sub(r"[(\[{] *[)\]}]", lambda match: " " * len(match.group()), after))
+            after = after[:closed_at.start()] if closed_at else after
+            sep_match = self.expr_sep_regex.search(after)
+            after = after[:sep_match.start()] if sep_match else after
+            if self.short_circuit_regex.search(part) or len(self.comparison_regex.findall(part)) >= 2 or re.search(r"\bif\b", after):
+                return False
+            if in_pattern(original, loc) or open_index is not None and "," in before and self.parenthesized_with_regex.search(original[max(0, open_index - max_call_arg_lookbehind):open_index]):
+                return False
+            if open_index is not None:
+                loc = open_index
+            elif isinstance(original, InnerText):
+                original, loc = original.outer_original, original.outer_loc
+                end = original.find("\n", loc)
+                text_end = len(original) if end == -1 else end
+            else:
+                return True
+
     def yield_from_handle(self, original, loc, tokens, is_stmt=False):
         """Process yield from, which needs a backport below Python 3.3 and,
         in async generators (PEP 828), below Python 3.16."""
@@ -12720,6 +12779,21 @@ for {item} in {delegator}:
 
         if is_stmt:
             return loop
+        # (the loop has to go before the whole statement, so that has to be the same as evaluating it where it is)
+        # (nothing can go before the body of a lambda)
+        if self.inner_expr_scopes() or not self.is_evaluated_first(original, loc):
+            in_async = self.in_async_func_body()
+            # (there's no target to suggest for an async generator, since no supported version of Python has it in those yet)
+            return self.raise_or_wrap_error(
+                CoconutSyntaxError if in_async else CoconutTargetError,
+                "found Python {version} 'yield from'{where} in an expression that isn't always evaluated exactly once before the rest of its statement (put it in a statement of its own, as in 'x = yield from ...', where it should be evaluated)".format(
+                    version="3.16" if in_async else "3.3",
+                    where=" in an async generator" if in_async else "",
+                ),
+                original,
+                loc,
+                **({} if in_async else {"target": "33"})  # no comma for py2
+            )
         self.add_code_before[result] = loop
         return result
 
@@ -12795,10 +12869,20 @@ for {item} in {delegator}:
             return name + " = " + op_name + "(" + name + ", (" + item + "))"
         elif op == "::=":
             ichain_var = self.get_temp_var("lazy_chain", loc)
+            class_vars = self.class_vars_before(original, loc)
             # this is necessary to prevent a segfault caused by self-reference
             return (
                 ichain_var + " = " + name + "\n"
-                + name + " = _coconut_chain(" + make_lazy_list(loc, [ichain_var, "(" + item + ")"], self.with_f_str_exprs) + ")"
+                # (as in name :: item, names are looked up immediately, since in a loop, ichain_var would otherwise refer to itself
+                #  once it's assigned to again)
+                + name + " = _coconut_chain(" + make_lazy_list(
+                    loc,
+                    [ichain_var, item if plain_name_regex.match(item) else "(" + item + ")"],
+                    self.with_f_str_exprs,
+                    in_class=self.hoisted_scope_kind() == "class",
+                    eager_names=True,
+                    class_vars=None if class_vars is None else class_vars + [ichain_var],
+                ) + ")"
             )
         elif op == "@=" and self.target_info < (3, 5):
             setup, target = self.split_augassign_target(loc, name)
@@ -12932,7 +13016,7 @@ else:
                 ),
                 loc,
             )
-        return "(" + make_lambda(lambda_body, none_coalesce_var) + ")(" + value + ")"
+        return "(" + make_lambda(lambda_body, none_coalesce_var, in_class=self.hoisted_scope_kind() == "class") + ")(" + value + ")"
 
     def none_coalesce_handle(self, original, loc, tokens):
         """Process the None-coalescing operator."""
@@ -12940,13 +13024,20 @@ else:
 
     none_coalesce_handle.ignore_one_token = True
 
+    def is_non_none_atom(self, code):
+        """Whether the given compiled code is just an atom that can't be None, such as a list."""
+        # (any names and patterns in it have already been checked)
+        with self.disable_checks():
+            with logger.collect_warnings():
+                return match_in(self.just_non_none_atom, code)
+
     def none_coalesce_code(self, loc, tokens):
         """Compile the None-coalescing operator."""
         if len(tokens) == 1:
             return tokens[0]
         elif tokens[0] == "None":
             return self.none_coalesce_code(loc, tokens[1:])
-        elif match_in(self.just_non_none_atom, tokens[0]):
+        elif self.is_non_none_atom(tokens[0]):
             return tokens[0]
         else:
             else_expr = self.none_coalesce_code(loc, tokens[1:])
@@ -17273,7 +17364,7 @@ if TYPE_CHECKING:
     match_comp_call_regex = lazy_compile_regex(r"in \((" + reserved_prefix + r"_\w*)\(")
 
     # what comes before the def of a function that proc_funcdef hasn't processed yet, other than async
-    raw_funcdef_prefix_regex = lazy_compile_regex(r"\b(?:(?:copyclosure|recursive|addpattern)\s+|(?:matchsig|matchself|case)\s+\d+" + unwrapper + r")+(?=(?:async\s+)?def\b)")
+    raw_funcdef_prefix_regex = lazy_compile_regex(r"\b(?:(?:copyclosure|recursive|addpattern)\s+|(?:matchsig|matchdefaults|matchself|case)\s+\d+" + unwrapper + r")+(?=(?:async\s+)?def\b)")
 
     def show_names_used_in_code_added_before(self, code, names, inside=()):
         """Replace the functions in the given compiled code whose definitions get added before it (those of statement lambdas
@@ -17296,9 +17387,10 @@ if TYPE_CHECKING:
         finder.go_through(self.show_names_used_in_code_added_before(func_code, names, inside + (func_name,)), Scope("root"))
         return sorted(set(use.name for use in finder.uses if finder.is_root_var(use)))
 
-    def finish_comp(self, original, loc, elems, comp):
+    def finish_comp(self, original, loc, elems, comp, can_unpack=False):
         """Do what can only be done once all of the comprehension at loc with the given (compiled) elements and clauses has been
-        handled, returning (the elements, the clauses)."""
+        handled, returning (the elements, the clauses). If can_unpack, it can also return ([a generator expression], None), which
+        makes the elements (or (key, value) pairs of them)."""
         own_clauses = find_comp_clauses(comp)[0] if self.match_comp_funcs else ()
         # (any other comprehensions inside of this one have already done this for their own patterns)
         match_calls = [self.match_comp_call_regex.match(comp, clause_loc) for _, _, clause_loc in own_clauses]
@@ -17335,7 +17427,11 @@ if TYPE_CHECKING:
         ):
             # (a generator expression always gets a scope of its own)
             elem_vars = [self.get_temp_var("comp_elem", (loc, i)) for i in range(len(elems))]
-            comp = "for " + ", ".join(elem_vars) + " in (" + (elems[0] if len(elems) == 1 else tuple_str_of(elems)) + " " + comp + ")"
+            gen = "(" + (elems[0] if len(elems) == 1 else tuple_str_of(elems)) + " " + comp + ")"
+            if can_unpack and ":=" in self.with_f_str_exprs(gen):
+                # (Python doesn't allow assignment expressions in the iterables of a comprehension, even in lambdas)
+                return [gen], None
+            comp = "for " + ", ".join(elem_vars) + " in " + gen
             elems = elem_vars
         return elems, self.allow_nested_async_comps(": ".join(elems), comp)
 
@@ -17347,7 +17443,8 @@ if TYPE_CHECKING:
         expression). If a function in the comprehension (which can be one that Coconut makes, as for 'f(x) ?? x') uses one of its
         variables, though, and a function that the class is in has a variable of the same name, whatever else in the class body
         uses that (including methods) raises a NameError, gets the wrong value, or even crashes Python."""
-        if not self.parsing_context["func"] or not self.in_class_expr():
+        # (the bases of a class are evaluated outside of it)
+        if not self.parsing_context["func"] or not self.in_class_expr() or "assigns_to" in self.current_parsing_context("scope"):
             return False
         for expr_scope in reversed(self.parsing_context["expr_scope"]):
             if expr_scope == "class":
@@ -17546,8 +17643,8 @@ if TYPE_CHECKING:
             err = self.check_stored_lambdas(original, loc, [elem], comp)
         if err is not None:
             return err
-        (elem,), comp = self.finish_comp(original, loc, [elem], comp)
-        return elem + " " + comp
+        (elem,), comp = self.finish_comp(original, loc, [elem], comp, can_unpack=True)
+        return "*" + elem if comp is None else elem + " " + comp
 
     def normal_dict_comp_handle(self, original, loc, tokens):
         """Process standard dictionary comprehension."""
@@ -17557,7 +17654,10 @@ if TYPE_CHECKING:
             err = self.check_stored_lambdas(original, loc, [key, val], comp)
         if err is not None:
             return err
-        (key, val), comp = self.finish_comp(original, loc, [key, val], comp)
+        elems, comp = self.finish_comp(original, loc, [key, val], comp, can_unpack=True)
+        if comp is None:
+            return "_coconut_mk_dict(_coconut.iter(" + elems[0] + "))"
+        key, val = elems
         # on < 3.9 have to use _coconut.dict since it's different than py_dict (through _coconut_mk_dict, which it is
         #  at runtime, and the _coconut.iter, which doesn't do anything to a generator, since otherwise Pyright
         #  would give the values of {k: 0 for k in ks} the type Literal[0], rather than int)
@@ -19674,7 +19774,7 @@ if TYPE_CHECKING:
         """Process lazy lists."""
         groups, has_star, _ = split_star_expr_tokens(tokens)
         if not has_star:
-            return make_lazy_list(loc, groups[0] if groups else [], self.with_f_str_exprs)
+            return make_lazy_list(loc, groups[0] if groups else [], self.with_f_str_exprs, in_class=self.hoisted_scope_kind() == "class")
         # (each item gets a tuple of its own, since it shouldn't be evaluated before it's needed)
         iterables = []
         for g in groups:
@@ -19682,19 +19782,19 @@ if TYPE_CHECKING:
                 iterables += [tuple_str_of([item]) for item in g]
             else:
                 iterables.append(g)
-        return make_lazy_list(loc, iterables, self.with_f_str_exprs, unpack=True)
+        return make_lazy_list(loc, iterables, self.with_f_str_exprs, in_class=self.hoisted_scope_kind() == "class", unpack=True)
 
     def lazy_comp_handle(self, loc, tokens):
         """Process lazy list comprehensions."""
         comp, = tokens
-        return make_lazy_comp(loc, comp, self.with_f_str_exprs)
+        return make_lazy_comp(loc, comp, self.with_f_str_exprs, in_class=self.hoisted_scope_kind() == "class")
 
     def chain_handle(self, original, loc, tokens):
         """Process chain calls."""
         if len(tokens) == 1:
             return tokens[0]
         else:
-            return "_coconut_chain(" + make_lazy_list(loc, tokens, self.with_f_str_exprs, eager_names=True, class_vars=self.class_vars_before(original, loc)) + ")"
+            return "_coconut_chain(" + make_lazy_list(loc, tokens, self.with_f_str_exprs, in_class=self.hoisted_scope_kind() == "class", eager_names=True, class_vars=self.class_vars_before(original, loc)) + ")"
 
     def class_vars_before(self, original, loc):
         """Get the names that the class body that the expression at loc is evaluated directly in is known to bind before the statement
@@ -19799,6 +19899,25 @@ if TYPE_CHECKING:
             if in_class_body or self.is_call_arg_position(original, loc):
                 type_checking_lambda = self.stmt_lambdef_type_checking_lambda(params, stmts_toks[1])
 
+        # (if when it's defined matters, a function that builds it gets called there, with its defaults)
+        stmt_start = max(original.rfind(c, 0, loc) for c in ("\n", openindent, closeindent)) + 1
+        is_copyclosure = "copyclosure" in got_kwds.asList()
+        defined_in_place = is_copyclosure and not self.enclosing_expr_setnames() and (
+            isinstance(original, InnerText) or self.binds_in_expr_regex.search(original, stmt_start, max(loc, original.find("\n", loc))) is not None
+        )
+        default_args = []
+        default_vars = []
+        if isinstance(params, str) and (
+            # (which can't be awaited or yielded in the function that builds it)
+            self.yield_or_await_regex.search(self.with_f_str_exprs(params))
+            if self.enclosing_expr_setnames() else
+            isinstance(original, InnerText)
+            or self.evaluated_before_regex.search(original, stmt_start, loc)
+            or self.evaluated_after_regex.search(original, loc, max(loc, original.find("\n", loc)))
+        ):
+            params, default_args, default_vars = self.extract_lambda_defaults(params, loc)
+            defined_in_place = defined_in_place or bool(default_args)
+
         # avoid regenerating the code if we already built it on a previous call
         if name not in self.add_code_before:
             if followed_by == ",":
@@ -19860,7 +19979,7 @@ if TYPE_CHECKING:
             funcdef = " ".join(add_kwds + [funcdef])
 
             funcdef_code = self.decoratable_funcdef_stmt_handle(original, loc, [decorators, funcdef], is_async, is_stmt_lambda=True)
-            if defined_in_class and type_checking_lambda is None and self.can_define_lambda_outside_class(original, funcdef, params, typedef):
+            if defined_in_class and type_checking_lambda is None and not defined_in_place and self.can_define_lambda_outside_class(original, funcdef, params, typedef):
                 outside_def = self.mark_start_with_ln("if TYPE_CHECKING:\n" + openindent + funcdef_code + closeindent, lineno(loc, original))
                 self.parsing_context["class"][-1].setdefault("outside_lambdas", OrderedDict())[name] = (
                     # (as code to add before, so that the function's name in it doesn't add the code for the function again)
@@ -19886,14 +20005,61 @@ if TYPE_CHECKING:
                     )
                     funcdef_code = "if not TYPE_CHECKING:\n" + openindent + funcdef_code + closeindent
                 else:
-                    funcdef_code = if_type_checking.format(type_checking_lambda) + "else:\n" + openindent + funcdef_code + closeindent
+                    # (where it's defined, they wouldn't know what was just checked about what the defaults use)
+                    defined_lambda = self.stmt_lambdef_type_checking_lambda(params, stmts_toks[1]) if default_args else None
+                    funcdef_code = if_type_checking.format(defined_lambda or type_checking_lambda) + "else:\n" + openindent + funcdef_code + closeindent
             self.add_code_before[name] = funcdef_code
 
-        runtime = self.handle_expr_scope_closure(name, loc, hide_from_type_checkers=type_checking_lambda is not None)
+        runtime = self.handle_expr_scope_closure(
+            name,
+            loc,
+            hide_from_type_checkers=type_checking_lambda is not None,
+            defined_in_place=defined_in_place,
+            is_copyclosure=is_copyclosure,
+            default_args=default_args,
+            default_vars=default_vars,
+        )
         # (the lambda has to be right there for type checkers to give its parameters types, e.g. from the call that it's in)
         if type_checking_lambda is not None:
             return "(" + type_checking_lambda + " if TYPE_CHECKING else " + runtime + ")"
         return runtime
+
+    # what can bind a name in the statement that a lambda is in before the lambda (which, as in 'f(lambda) if (x := y) else z', can
+    #  come before it in the code), or make a name have another value the next time that the lambda is evaluated
+    binds_in_expr_regex = lazy_compile_regex(r":=|\b(?:as|while)\b")
+    # what can run code before a lambda that comes after it in the same statement, or keep the lambda from being evaluated, or have
+    #  it be evaluated more than once
+    evaluated_before_regex = lazy_compile_regex(r"[)\]}?]|:=|::|\(\||\b(?:as|and|or|then|else|if|elif|while|except)\b|\b(?:assert|with)\b.*,", re.S)
+    # what can do that from after the lambda
+    evaluated_after_regex = lazy_compile_regex(r"\bif\b|::")
+    # what get_code_names finds in the code for a function that isn't a variable
+    not_variable_regex = lazy_compile_regex(r"(?:" + "|".join(keyword_vars + const_vars + reserved_vars + ("copyclosure", "matchsig", "matchdefaults", "matchself", "TYPE_CHECKING")) + r")\Z")
+    # a default that's the same no matter when it's evaluated
+    constant_default_regex = lazy_compile_regex(r"\s*(?:-?[\d.][\w.]*|None|True|False|\.\.\.|\(\)|\[\]|\{\}|" + strwrapper + r"\d+" + unwrapper + r")\s*\Z")
+
+    def extract_lambda_defaults(self, params, loc):
+        """Get (the given (compiled) parameters of a statement lambda with each of their defaults that could be different, or raise
+        an error, depending on when it's evaluated replaced by a variable, those defaults, those variables)."""
+        # (this has to skip the commas and defaults of any lambdas in the defaults)
+        params = params[1:-1]
+        default_args = []
+        default_vars = []
+        out = []
+        kept_to = 0
+        default_start = None
+        for tok, end in list(self.separators(params, 0, len(params))) + [(",", len(params) + 1)]:
+            if tok == "=" and default_start is None:
+                default_start = end
+            elif tok == ",":
+                default = None if default_start is None else params[default_start:end - 1]
+                if default is not None and not self.constant_default_regex.match(self.with_f_str_exprs(default)):
+                    default_var = self.get_temp_var("lambda_default", (loc, len(default_vars)))
+                    default_args.append(default)
+                    default_vars.append(default_var)
+                    out += [params[kept_to:default_start], default_var]
+                    kept_to = end - 1
+                default_start = None
+        return "(" + "".join(out) + params[kept_to:] + ")", default_args, default_vars
 
     def can_define_lambda_outside_class(self, original, funcdef, params, typedef):
         """Whether type checkers can be shown the given definition of a statement lambda that is directly in a class body before
@@ -20689,7 +20855,10 @@ def {builder_name}({params}):
                 self.warn_implicit_partial_operand(original, loc, item.display, matches_kwd, is_match_test=True)
 
         # a test with a pattern that always matches is always True, which is almost certainly a mistake
-        if always_matches(pattern, self.data_type_fields):
+        #  (but a pattern before a backtick that isn't the one that ends the section it's in is only the start of an infix pattern, as
+        #  in 'x matches _ `. > 2`', that got handled as the whole pattern in a parse that won't get used)
+        is_partly_parsed = not is_section and original[int(pattern_end):].startswith("`")
+        if always_matches(pattern, self.data_type_fields) and not is_partly_parsed:
             result = "False" if negate else "True"
             if "var" in pattern and pattern[0] != wildcard:
                 msg = (
@@ -20717,7 +20886,8 @@ def {builder_name}({params}):
         matcher.could_match_text = False
         matcher.match(pattern, match_to_var)
         self.check_early_uses(original, int(pattern_start), matcher)
-        self.check_inner_pattern_names(matcher, original, pattern_start, pattern, pattern_end, inner_names, inner_kind)
+        if not is_partly_parsed:
+            self.check_inner_pattern_names(matcher, original, pattern_start, pattern, pattern_end, inner_names, inner_kind)
         match_code = matcher.build()
         disallow_yield_and_await(self.with_f_str_exprs(match_code), loc, "a 'matches' pattern", "patterns in expressions are matched in a function of their own")
 
@@ -20989,14 +21159,16 @@ def {name}({params}):{type_comment}
 
         contexts[-1]["callbacks"].append(setnames_callback)
 
-    def handle_expr_scope_closure(self, name, loc, hide_from_type_checkers=False):
+    def handle_expr_scope_closure(self, name, loc, hide_from_type_checkers=False, defined_in_place=False, is_copyclosure=False, default_args=(), default_vars=()):
         """Extracts the definition of a name to a separate function that closes on the values that
         all the variables of the enclosing lambdas and comprehensions have where it's defined.
 
         If hide_from_type_checkers, type checkers don't need to see it (which they don't in a class body, where it would be
-        one of the class's methods)."""
+        one of the class's methods). If defined_in_place, the separate function is needed even if there aren't any enclosing lambdas
+        or comprehensions, so that the name is defined where it's used, rather than before the statement that it's in, with the
+        default_vars that its definition uses set to what the default_args are there. is_copyclosure is whether it copies its closure."""
         contexts = self.enclosing_expr_setnames()
-        if not contexts:
+        if not contexts and not defined_in_place:
             return name
 
         # (statement lambdas are parsed in their own function parsing context; see func_manage)
@@ -21016,7 +21188,7 @@ def {name}({params}):{type_comment}
             #  are there (the actual code for the function will automatically be added by add_code_before for name)
             builder_ref = builder_name
             builder_code = "".join(
-                ["def " + builder_name + "(" + (locals_var + ", " + refs_var if names else "") + "):\n" + openindent]
+                ["def " + builder_name + "(" + ", ".join(([locals_var, refs_var] if names else []) + list(default_vars)) + "):\n" + openindent]
                 + ([
                     # (type checkers just see all of the variables as Any, without looking at the builder's
                     #  arguments, which they'd otherwise see as those of a method in a class body)
@@ -21039,18 +21211,36 @@ def {name}({params}):{type_comment}
             # locals() only has the variables of the enclosing lambdas and comprehensions that the code where
             #  it's called refers to, so we refer to all of them in the lambda used to look up non-local names
             #  (which type checkers can't be shown, since they object to the names that aren't bound yet)
-            self.add_code_before_replacements[builder_name] = (
-                builder_ref + "("
-                + (
-                    "_coconut.locals(), TYPE_CHECKING or (lambda: ("
-                    + "".join("lambda: " + setname + ", " for setname in names)
-                    + "))" if names else ""
+            args = [
+                "_coconut.locals()",
+                "TYPE_CHECKING or (lambda: (" + "".join("lambda: " + setname + ", " for setname in names) + "))",
+            ] if names else []
+            if contexts:
+                self.add_code_before_replacements[builder_name] = (
+                    "_coconut.functools.partial(" + builder_ref + "".join(", " + arg for arg in args) + ")"
+                    if default_args else
+                    builder_ref + "(" + ", ".join(args) + ")"
                 )
-                + ")"
-            )
+            elif builder_ref != builder_name:
+                self.add_code_before_replacements[builder_name] = builder_ref
+            return args
 
-        self.when_expr_setnames_known(builder_name, contexts, define_builder)
-        return builder_name
+        # (the defaults go right here, rather than in a replacement, since code can also be added for them)
+        default_args = [default.strip() for default in default_args]
+        if contexts:
+            self.when_expr_setnames_known(builder_name, contexts, define_builder)
+            return builder_name + ("(" + ", ".join(default_args) + ")" if default_args else "")
+        else:
+            # (in a class body, the builder can't see the variables of the class that a copyclosure lambda copies)
+            used_names = []
+            if is_copyclosure and func_context.get("in_class_body", False):
+                func_code = self.add_code_before[name]
+                used_names = Renamer(self, set(
+                    used_name for used_name in self.get_code_names(func_code)
+                    if not used_name.startswith(reserved_prefix) and not self.not_variable_regex.match(used_name)
+                )).get_outer_names(code for code, _ in self.code_used_by([func_code]))
+            args = define_builder(used_names)
+            return builder_name + "(" + ", ".join(args + default_args) + ")"
 
     def decoratable_funcdef_stmt_handle(self, original, loc, tokens, is_async=False, is_stmt_lambda=False):
         """Wrap the given function for later processing."""
@@ -23723,6 +23913,9 @@ async with {iter_item} as {temp_var}:
             next_item = re.match(r"\\|\w+", original[sep_end:], re.U)
             if next_item is None or next_item.group(0) in keyword_vars or next_item.group(0) in reserved_vars:
                 return
+            # (nor if what's before it is the end of something else, as in '(f x,\n    y)' or '(f x+\n    y)')
+            if re.match(r"[\w)\]}$.?]", original[item_end - 1:item_end], re.U) is None and original[item_end - 1:item_end] != unwrapper:
+                return
             if "\x0c" in original[item_end:sep_end]:
                 break
             item_end = sep_end
@@ -24840,6 +25033,7 @@ else:
                 # (in_function since MyPy only allows what looks like a type in the first argument to cast, which something from
                 #  _coconut.globals() doesn't)
                 code, ref = self.def_for_class_lambda("type_expr", name, code, loc_in_context, in_function=True, class_ind=-2 if in_class_bases else -1)
+                self.checked_types[ref.partition("[")[0]] = typedef_code
             self.add_code_before[name] = needed_code + code
             ref = ", ".join([ref + subscript] + args)
             if ref == name:
@@ -25469,8 +25663,16 @@ else:
     def in_async_func_body(self):
         """Determine whether the code being compiled is directly in the body of an async function
         (and not in a lambda, comprehension, or class inside of it)."""
+        # (the base classes of a class are evaluated outside of it; see class_bases_manage)
+        in_bases = "assigns_to" in self.current_parsing_context("scope")
+        setnames_contexts = self.parsing_context["expr_setnames"][:]
         for scope in reversed(self.parsing_context["expr_scope"]):
-            if scope != "no_assignment_expr":
+            # (so are a lambda's defaults and a comprehension's first iterable; see outside_expr_scope_manage)
+            if scope in ("lambda", "comprehension") and setnames_contexts.pop()["outside"]:
+                continue
+            elif scope == "class" and in_bases:
+                in_bases = False
+            elif scope != "no_assignment_expr":
                 if scope != "function":
                     return False
                 break
@@ -25486,6 +25688,12 @@ else:
         scopes = self.parsing_context["expr_scope"]
         if "no_assignment_expr" in scopes:
             return False
+        # a comprehension in the body of a class in a function might have to go in the iterable of another one, where there can't be
+        #  any assignment expressions, even in lambdas (see breaks_names_in_class_body)
+        if "class" in scopes:
+            class_ind = len(scopes) - 1 - scopes[::-1].index("class")
+            if scopes[class_ind + 1:class_ind + 2] == ["comprehension"] and "function" in scopes[:class_ind]:
+                return False
         # assignment expressions in comprehensions bind in the enclosing scope, which can't be a class body
         in_comprehension = False
         for scope in reversed(scopes):

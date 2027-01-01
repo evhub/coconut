@@ -3284,6 +3284,9 @@ def test_other_language_errors() -> bool:
         ("y = match x:\n    case _ tag = 1", "expected ',' between patterns"),
         ("union A:\n    data B()\n    with:\n        x = 1\nwith:\n    pass", "expected an expression after 'with'"),
         ("x = f(if a then b)", "expected 'else' after 'if ... then ...'"),
+        ("x = f(if a then y => b else c)", "a lambda between 'then' and 'else' has to be in parentheses"),
+        ("x = if a then lambda: b else c", "a lambda between 'then' and 'else' has to be in parentheses"),
+        ("x = if a then if b then c else d else e", "a conditional expression between 'then' and 'else' has to be in parentheses"),
         ("x = if a then b +", "expected an expression after '+'"),
         ("x = {a: 1, b}", "a '{...}' literal can't mix 'key: value' items and plain items"),
         ("x = {'a': 1\n     where: 2}", "expected ',' between the items of a dict"),
@@ -4584,6 +4587,8 @@ line 6''')
     assert_raises(=> parse_with_state("x matches Foo"), CoconutStyleError, err_has="use 'matches ==Foo'")
     assert_raises(=> parse_with_state("x not matches _"), CoconutStyleError, err_has="always False")
     assert parse_with_state("x matches Foo  # NOQA")
+    # (but what's before the backtick of an infix pattern isn't the whole pattern, even where it first gets parsed as if it were)
+    assert parse_with_state("x |> (v => v matches _ `. > 2`)") and parse_with_state("x |> (def v => v matches _ `. > 2`)")
     # as is a not pattern whose pattern always matches
     assert_raises(=> parse_with_state("match not y in x: pass"), CoconutStyleError, err_has="'not y' never matches, since a bare name in a pattern matches anything")
     assert_raises(=> parse_with_state("match [a, not (b and _)] in x: pass"), CoconutStyleError, err_has="always matches")
@@ -6612,6 +6617,10 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     setup(line_numbers=False, target="3.4")
     assert_raises(=> parse("async def f(): yield 1"), CoconutTargetError)
 
+    setup(line_numbers=False, target="2.7")
+    assert "_coconut_yield_from(g())" in parse("def gen(g, x):\n    x = (yield from g()) or 1", "block")
+    assert_raises(=> parse("def gen(g, x):\n    x = x or (yield from g())", "block"), CoconutTargetError, err_has="(pass --target 3.3 to fix)")
+
     setup(line_numbers=False, target="3.5")
     assert parse("async def f(): yield 1")
     # case def exhaustiveness checks have to handle annotations the same way the case def's type signatures do
@@ -6649,6 +6658,63 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
     yield lambda: (yield from range(3))""", "block")
     # (coroutines can already return values)
     assert "_coconut_async_gen_return" not in parse("async def f():\n    return 1", "block")
+    # a yield from that gets turned into a loop before its statement has to always be evaluated exactly once, before what it
+    #  can depend on
+    yield_from_code = "def gen(a, b, c, g, x):\n    yield 1\n    {}\n"
+    for once_stmt in (
+        "x = [1, (yield from g())]",
+        "x = (yield from g()) and a",
+        "x = a == b, (yield from g())",
+        "x = a(b or c, (yield from g()))",
+        "x = a?.b + c((yield from g()))",
+        "x = 1 if (yield from g()) else 2",
+        "if a: x = (yield from g())",
+        "x = a(((b=(yield from g())) => b)(), [y for y in (yield from g())])",
+        "class A((yield from g())): pass",
+        "if (yield from g()): pass",
+        "assert (yield from g()), a",
+        "with (yield from g()) as c: pass",
+        "match (yield from g()):\n        case 1 if a and b: pass",
+        "return match x:\n        case 1 = (yield from g())",
+        "x = (yield from g()) where:\n        a = b or 1",
+    ):
+        assert "_yield_from(g())" in parse("async " + yield_from_code.format(once_stmt), "lenient")
+    for sometimes_stmt in (
+        "x = a and (yield from g())",
+        "x = a or [1, (yield from g())]",
+        "x = (yield from g()) if a else b",
+        "x = a if b else (yield from g())",
+        "x = if a then b else (yield from g())",
+        "x = a ?? (yield from g())",
+        "x = a?.b(1).c[(yield from g())]",
+        "x = dict(a=b?((yield from g())), b=1)",
+        "x = a < b < (yield from g())",
+        "while (yield from g()): pass",
+        "if a: pass\n    elif (yield from g()): pass",
+        "assert a, (yield from g())",
+        "with a as b, (yield from g()) as c: pass",
+        "with (\n        a as b,\n        (yield from g()) as c,\n    ): pass",
+        "match x:\n        case 1 if (yield from g()): pass",
+        "match x:\n        case [1, ==((yield from g()))]: pass",
+        "match [1, ==((yield from g()))] in x: pass",
+        """x = a or f"{(yield from g())}" """,
+    ):
+        assert_raises(
+            => parse("async " + yield_from_code.format(sometimes_stmt), "lenient"),
+            CoconutSyntaxError,
+            err_has="found Python 3.16 'yield from' in an async generator in an expression that isn't always evaluated exactly once before the rest of its statement",
+        )
+        assert parse(yield_from_code.format(sometimes_stmt), "lenient")
+    setup(line_numbers=False, target="2.7")
+    for bad_stmt in ("x = a?((yield from g()), b)", "x = (() => (yield from g()))()"):
+        assert_raises(
+            => parse(yield_from_code.format(bad_stmt), "lenient"),
+            CoconutTargetError,
+            err_has="found Python 3.3 'yield from' in an expression that isn't always evaluated exactly once",
+        )
+    setup(line_numbers=False, target="3.6")
+    # (the bases of a class are evaluated outside of it, so what they use isn't in its scope)
+    assert "_coconut_comp_elem" not in parse("async def f(v, g, xs):\n    class A(g([(def () => v) async for v in xs])): pass", "lenient")
     # below 3.8, None-aware operators on anything but a name are compiled to lambdas, except in the body of a class or for what
     #  can't be in a lambda (see also test_same_on_every_target)
     assert "lambda _coconut_x" in parse("x = f()?.y", "block")
@@ -10030,8 +10096,14 @@ def f[T](x):
     assert error_of("# coconut: --strict\nx = 1\nmatch x:\n    case =x:\n        pass\n").suggestion == ("=", "==")
     assert parse("# coconut: --strict\nx = 1\nmatch x:\n    case =x:  # NOQA\n        pass\n")
     assert error_of("# coconut: --strict\na = b = 1\nxs = [\n    a\n    b\n]\n").suggestion == ("a", "a,")
-    #  (though not for implicit function application on one line, or with a method call on the next line)
-    for impl_call_code in ("a = b = 1\nxs = [\n    a b\n]\n", "xs = [1]\nys = (xs\n    .count(1) 2)\n", "a = b = 1\nxs = [\n    a  # NOQA\n    b\n]\n"):
+    #  (though not for implicit function application on one line, with what ends it already at the end of the line, or with a
+    #  method call on the next line)
+    for impl_call_code in (
+        "f = x = 1\nxs = [\n    f x,\n    x,\n    2 x,\n    x,\n    f x +\n    x,\n]\n",
+        "a = b = 1\nxs = [\n    a b\n]\n",
+        "xs = [1]\nys = (xs\n    .count(1) 2)\n",
+        "a = b = 1\nxs = [\n    a  # NOQA\n    b\n]\n",
+    ):
         with collect_warnings() as collected:
             parse(impl_call_code)
         assert not collected, (impl_call_code, collected)
@@ -11651,6 +11723,9 @@ def f[T](x):
             parse(code)
         [warn.bare_message for warn in collected if "operator partial" in warn.bare_message]
     assert partial_warnings("f = (.%2==0)") |> .[0] |> .startswith("ambiguous operator partial '(.%2==0)', which means 'x => x%(2==0)', not 'x => x%2==0'")
+    #  (but not operands with None-aware operators in them that bind more tightly, whose temporary variables have different names)
+    for code in ("f = (. + g(x)?.a)", "f = (. `g` g(x)?[0]?.a)", "f = (g(x)?.a == .)", "f = (g(x)?.a?(1) |> .)"):
+        assert partial_warnings(code) == [], code
     #  (backticks work as parentheses)
     for code in ("match xs:\n    case [*_, n `. % 2 == 0`]: pass", "y = 5 `. % 2 == 0`"):
         assert partial_warnings(code) |> .[0] |> .startswith("ambiguous operator partial '`. % 2 == 0`', which means 'x => x % (2 == 0)', not 'x => x % 2 == 0', since its operand extends to the closing backtick")

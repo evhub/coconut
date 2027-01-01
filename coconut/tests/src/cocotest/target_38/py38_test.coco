@@ -378,6 +378,23 @@ def py38_test() -> bool:
         case(_) = num
     assert default_assigns(0) == 6 and default_assigns(1) == 7
 
+    # a statement lambda is defined where it is in its statement, so it sees what's already been assigned there
+    assert ((got := 8), (copyclosure def (x) => x + got)(1), (def (x=got) => x)()) == (8, 9, 8)
+    assert ((copyclosure def (x) => x + got)(1) if (got := 9) else None) == 10
+    class Assigned:
+        size = 1
+        sizes = (size := 2), (def (x=size) => x)()
+    assert Assigned.sizes == (2, 2)
+
+    # (also in a comprehension in a class in a function, which has to be compiled differently)
+    def make(v):
+        class InComp:
+            assigned = [(() => (new := ident(v)) + new)() for v in [1, 2]]
+            by_key = {v: (() => (new := ident(v)) + new)() for v in [1, 2]}
+            def get_v(self) = v
+        return InComp
+    assert make(5).assigned == [2, 4] and make(5).by_key == {1: 2, 2: 4} and make(5)().get_v() == 5
+
     # what type checkers get shown for nested calls still includes the assignment expressions in them
     assert walrus_pipes([1, 2, 3, 4], 2) == ([8], [6, 7])
     return True

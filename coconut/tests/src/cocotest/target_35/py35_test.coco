@@ -104,6 +104,9 @@ def py35_test() -> bool:
     async def aiter_test():
         range(10) |> toa |> fmap$(l.append) |> aconsume |> await
         arange_(10) |> fmap$(l.append) |> aconsume |> await
+        awaited = ayield(given) |> await where:  # (await isn't given where)
+            given = 3
+        assert awaited == 3
     loop.run_until_complete(aiter_test())
     assert l == list(range(10)) + list(range(10))
     async def anext_test():
