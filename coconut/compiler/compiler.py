@@ -6970,6 +6970,9 @@ class Compiler(Grammar, CompilerSettings):
         num_func_args = len(func_args.split(",")) if func_args else 0
         if func_args == rebind_args:
             tre_recurse = "continue"
+        # (all that the mock of a pattern-matching function does is split up the arguments, which takes longer)
+        elif func_args == match_to_args_var + ", " + match_to_kwargs_var and is_plain_positional_args(rebind_args):
+            tre_recurse = tuple_str_of_str(func_args) + " = " + tuple_str_of_str(rebind_args) + ", {}\ncontinue"
         # the arguments can only be rebound directly if they're exactly the function's positional arguments; anything else
         #  (defaults, keyword or starred arguments, or the wrong number of arguments, which has to raise a TypeError) goes
         #  through the mock, which binds the arguments the way the function does

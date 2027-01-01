@@ -4150,11 +4150,11 @@ def is_called_at(code, start, end):
     )
 
 
-def is_plain_positional_args(args, num_args):
-    """Determine whether the given (compiled) arguments of a call are just num_args positional arguments,
+def is_plain_positional_args(args, num_args=None):
+    """Determine whether the given (compiled) arguments of a call are just num_args positional arguments (any number if it's None),
     with no keyword or starred arguments."""
     arg_list = [arg for arg in split_at_top_level(args, ",")[0] if arg.strip()]
-    return len(arg_list) == num_args and not any(
+    return num_args in (None, len(arg_list)) and not any(
         arg.lstrip().startswith("*") or find_top_level_assign(arg) != -1
         for arg in arg_list
     )
