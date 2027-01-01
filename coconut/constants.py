@@ -360,8 +360,15 @@ starred_data_var = reserved_prefix + "_data_starred"
 comp_var_prefix = reserved_prefix + "_comp_"
 # (the base class of a union, which type checkers see as the Union of its variants, has this before its name)
 union_base_prefix = reserved_prefix + "_union_"
+# (and the variable that makes type checkers look at it before its base class has this)
+union_type_prefix = reserved_prefix + "_union_type_"
+# the class that makes them look at a generic union before its variants, and the alias for Never that makes them look at what the
+#  variants are tuples of before it, have these (see Compiler.recursive_union_types)
+type_first_prefix = reserved_prefix + "_type_first_"
+union_never_prefix = reserved_prefix + "_never_"
 data_fields_prefix = reserved_prefix + "_data_fields_"
 data_items_prefix = reserved_prefix + "_data_items_"
+data_tuple_prefix = reserved_prefix + "_data_tuple_"
 data_pattern_prefix = reserved_prefix + "_data_pattern_"
 # (for the fields that MyPy sees keyword patterns for an Expected as matching)
 named_field_prefix = reserved_prefix + "_named_"

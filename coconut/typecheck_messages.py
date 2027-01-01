@@ -297,6 +297,10 @@ tuple_method_hints = {
 own_contains_regex = re.compile(r'^(Method "__contains__" overrides class ")contains"')
 # how type checkers show the fields of a data type with its own __iter__ or __getitem__, which are just a tuple in the Coconut code
 data_fields_of_regex = re.compile(r'"(?:_coconut\.)?data_fields_of\[([^"]*)\]"')
+# how Pyright shows the Never that the type of a field that's just a generic union is in a Union with (see
+#  Compiler.recursive_union_types), which adds nothing to the type (unless Coconut puts it there, Pyright leaves it out itself)
+union_never_type = r"(?:(?:\w+\.)*_coconut_never_\w+|NoReturn|Never)"
+union_never_regex = re.compile(r"(?<![\w.])" + union_never_type + r" \| | \| " + union_never_type + r"(?![\w.\[])", re.U)
 union_method_message = 'Definition of "{method}" in union "{union}" is incompatible with definition in base class "{base}"'
 union_tuple_method_message = 'Definition of "{method}" in union "{union}" is incompatible with the one that its data variants get from "tuple"{hint}'
 union_method_copy_regex = re.compile(r'Definition of "\w+" in union "\w+" is incompatible with ')
@@ -1273,6 +1277,7 @@ def clean_message(message):
     message = rewrite_compose_message(message)
     message = own_contains_regex.sub(r'\1tuple"', message)
     message = data_fields_of_regex.sub(r'"\1"', message)
+    message = union_never_regex.sub("", message)
     message = add_tuple_method_hint(message)
     message = add_iterator_hint(message)
     message = add_no_match_args_hint(message)

@@ -3357,6 +3357,109 @@ def bad_box_down(b: Box[int]) -> Box[bool] = b  # ERR
 def bad_handler_up(h: Handler[bool]) -> Handler[int] = h  # ERR
 '''
 
+# (FIRST is replaced with the type that Pyright looks at before any of the unions, since what it makes of them can depend on that;
+#  this is just for Pyright, since to MyPy, the type parameters of anything that inherits from a tuple of them are invariant, as for
+#  any generic NamedTuple, which is because of what it thinks of tuple.__lt__ and NamedTuple._replace)
+recursive_unions_snip = '''
+import typing as T
+def first(x: FIRST) -> int = 1
+union Parser[A]:
+    data Pure(x: A)
+    data Lazy(thunk: () -> Parser[A])
+    data Alt(left: Parser[A], right: Parser[A])
+    data Many(parsers: T.Sequence[Parser[A]], label: str)
+    data Choice(*parsers: Parser[A])
+    with:
+        @staticmethod
+        def of(x: int) -> Parser[int] = Pure(x)
+        def me(self) -> Parser[A] = self
+        def map[B](self, f: A -> B) -> Parser[B] = Lazy(() => Alt(self.map(f), self.map(f)))
+union Bare[A]:
+    data Opaque(x: T.Any)
+    data Both(l: Bare, r: Bare)
+union Stmt[A]:
+    data Ex(e: Expr[A])
+    data Then(s: Stmt[A], t: Stmt[A])
+union Expr[A]:
+    data Lit(x: A)
+    data Do(s: Stmt[A])
+    union Binary:
+        data Add(l: Expr[A], r: Expr[A])
+        data Neg(x: Binary[A])
+class Base
+class Outer:
+    union Tree[K, V] from Base:
+        data Leaf()
+        data Fork(l: Tree[K, V], item: (K; V), r: Tree[K, V])
+        data Indexed(trees: T.Sequence[Tree[K, V]]):
+            def __getitem__(self, i: int) -> Outer.Tree[K, V] = self.trees[i]
+            def __len__(self) -> int = 1
+            def __iter__(self) -> T.Iterator[Outer.Tree[K, V]] = iter(self.trees)
+union Sink[A]:
+    data Each(f: A -> None)
+    data Tee(a: Sink[A], b: Sink[A])
+union Cell[A]:
+    data Empty(x: A)
+    data Next(c: Cell[A], d: Cell[A])
+    with:
+        def put(self, x: A) -> Cell[A] = self
+def parser_up(p: Parser[int]) -> Parser[int | str] = p
+def parser_down(p: Parser[int | str]) -> Parser[int] = p  # ERR
+def alt_up(p: Alt[int]) -> Alt[int | str] = p
+def bare_up(b: Bare[int]) -> Bare[int | str] = b
+def stmt_up(s: Stmt[int]) -> Stmt[int | str] = s
+def stmt_down(s: Stmt[int | str]) -> Stmt[int] = s  # ERR
+def expr_up(e: Expr[int]) -> Expr[int | str] = e
+def expr_down(e: Expr[int | str]) -> Expr[int] = e  # ERR
+def binary_up(b: Binary[int]) -> Expr[int | str] = b
+def tree_up(t: Outer.Tree[int, int]) -> Outer.Tree[int | str, int?] = t
+def tree_down(t: Outer.Tree[int, int?]) -> Outer.Tree[int, int] = t  # ERR
+def sink_down(s: Sink[int | str]) -> Sink[int] = s
+def sink_up(s: Sink[int]) -> Sink[int | str] = s  # ERR
+def cell_up(c: Cell[int]) -> Cell[int | str] = c  # ERR
+def cell_down(c: Cell[int | str]) -> Cell[int] = c  # ERR
+def unpacked(p: Alt[int]) -> Parser[int]:
+    a, b = p
+    return b if a is b else a
+def unpacked_wrong(p: Alt[int]) -> Parser[str]:
+    a, b = p
+    return a  # ERR
+def indexed(p: Alt[int]) -> Parser[int] = p[0].me()
+def indexed_wrong(p: Alt[int]) -> Parser[str] = p[0]  # ERR
+def indexed_attr(p: Alt[int]) -> int = p[0].nope  # ERR
+def field_wrong(p: Alt[int]) -> Parser[str] = p.left  # ERR
+def starred(p: Choice[int]) -> Parser[int] = p[0]
+def starred_wrong(p: Choice[int]) -> Parser[str] = p[0]  # ERR
+def iterated(p: Alt[int]) -> Parser[int][] = [q for q in p]
+def iterated_wrong(p: Alt[int]) -> Parser[str][] = [q for q in p]  # ERR
+def own_item(t: Outer.Indexed[int, str]) -> Outer.Tree[int, str] = t[0]
+def own_item_wrong(t: Outer.Indexed[int, str]) -> Outer.Tree[int, int] = t[0]  # ERR
+def neg_wrong(e: Neg[int]) -> Binary[str] = e[0]  # ERR
+def matched(p: Parser[int]) -> int:
+    match p:
+        case Pure(x):
+            return x
+        case Lazy(thunk):
+            return matched(thunk())
+        case Alt(a, b):
+            return matched(a) + matched(b)
+        case Many(ps, label):
+            return matched(ps[0]) + len(label)
+        case Choice(*ps):
+            return matched(ps[0])
+def matched_item(p: Alt[int]) -> int:
+    match p[0]:
+        case Pure(x):
+            return x
+        case Lazy(*_) | Alt(*_) | Many(*_) | Choice(*_):
+            return 1
+def unhandled(p: Parser[int]) -> int:
+    case p:  # ERR
+        match Pure(x):
+            return x
+    return 0
+'''
+
 # (lines marked "# ERR" should get errors from both type checkers on every target, except that Pyright doesn't check what a
 #  generator yields against a return type that's in a type comment, as it is on the default target ("# ERR-TYPED-YIELD"), and
 #  that cases with functions in them that could be for several type signatures aren't checked for Pyright below 3.10
@@ -8455,6 +8558,32 @@ print('{"generalDiagnostics": ["no threads"]}')
                         assert not re.search(r"generic_data_test\.py:[0-9]+: error:", output), (target_args, checker_args, output)
             finally:
                 shutil.rmtree(generic_data_dir)
+
+        def test_recursive_unions_type_check(self):
+            recursive_unions_dir = tempfile.mkdtemp()
+            try:
+                # (each combination of a target and what's looked at first is a file of its own)
+                all_firsts = ["int", "Parser[int]", "Alt[int]", "Choice[int]", "Bare[int]", "Do[int]", "Binary[int]", "Outer.Tree[int, int]", "Outer.Leaf[int, int]"]
+                expected_errors = set(i + 1 for i, line in enumerate(recursive_unions_snip.splitlines()) if "# ERR" in line)
+                for target_args in [[], ["--target", "3.9"], ["--target", "sys"]] + [["--target", "sys"] + args[:1] for args in both_checkers_args(["--target", "sys"])]:
+                    # (Pyright can't get to the variants of a union in a class from its type statement while it's still looking at them)
+                    firsts = all_firsts + (["Outer.Indexed[int, int]"] if "sys" not in target_args else [])
+                    for i, first in enumerate(firsts):
+                        with open(os.path.join(recursive_unions_dir, "recursive_unions_test_" + str(i) + ".coco"), "w") as recursive_unions_file:
+                            recursive_unions_file.write(recursive_unions_snip.replace("FIRST", first))
+                    stdout, stderr, retcode = call_output(
+                        ["coconut", recursive_unions_dir, "--force", "--no-cache"] + target_args + ["--pyright"],
+                        color=False,
+                    )
+                    output = "".join(stdout + stderr)
+                    for i, first in enumerate(firsts):
+                        error_lines = set(int(ln) for ln in re.findall(r"recursive_unions_test_" + str(i) + r"\.coco:([0-9]+): error:", output))
+                        assert error_lines == expected_errors, (target_args, first, error_lines, expected_errors, output)
+                    assert not re.search(r"\.py:[0-9]+: error:", output), (target_args, output)
+                    # (including how the types are shown)
+                    assert "NoReturn" not in output and "_coconut_" not in output, (target_args, output)
+            finally:
+                shutil.rmtree(recursive_unions_dir)
 
         def test_type_alias_type_checks(self):
             type_alias_dir = tempfile.mkdtemp()
