@@ -18713,6 +18713,16 @@ def test_formatter() -> bool:
         ("x = a ?? b |> f |> g ?? h\n", "x = (\n    (a ?? b)\n    |> f\n    |> (g ?? h)\n)\n"),
         #   (unless it looks like it was meant to be a default for the result of a pipe)
         ("x = a |> .b ?? 1\ny = a |?> f ?? 1\n", "x = a |> .b ?? 1\ny = a |?> f ?? 1\n"),
+        # (the lines of a passthrough are indented relative to the one that it starts on, other than the ones in its strings)
+        (
+            "def f(x):\n  if x:\n    \\(y = 1\n    if y:\n      y = \"\"\"a\n    b\n\"\"\"\n\n  # c\n    )\n    return  y\n",
+            "def f(x):\n    if x:\n        \\(y = 1\n        if y:\n          y = \"\"\"a\n    b\n\"\"\"\n\n  # c\n        )\n        return y\n",
+        ),
+        ("class A:\n\t\\\\x = (1,\n\t  2,\n3)\n\ty=1\n", "class A:\n    \\\\x = (1,\n      2,\n3)\n    y = 1\n"),
+        (
+            "def f(x):\n        return (\"\"\"a\n  b\"\"\" +\\((1 +\n    2)) +\n          \\((1 +\n         2)))\n",
+            "def f(x):\n    return (\"\"\"a\n  b\"\"\" + \\((1 +\n    2)) +\n      \\((1 +\n         2)))\n",
+        ),
         ("if not a ?? b and (. == a ?? 1)(c): pass\n", "if not (a ?? b) and (. == (a ?? 1))(c): pass\n"),
         ("x = [(a ??\n  (b ?? c in d)), 2] < y\n", "x = [(a ??\n  ((b ?? c) in d)), 2] < y\n"),
         ("x = a ?? b + 1 if a ?? b else (a ?? b) == 1\nx ??= a ?? b\n", "x = a ?? b + 1 if a ?? b else (a ?? b) == 1\nx ??= a ?? b\n"),
