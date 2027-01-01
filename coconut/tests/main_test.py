@@ -2186,6 +2186,24 @@ def bound_in_loop(shapes: Shape[]) -> None:
                     1 + ""  # ERR
         x = None
         y = 1
+def bound_in_some_alternatives(digit: str, num: int | str, unknown: object) -> None:
+    other = None
+    "1" as one or "2" as other = "1"
+    reveal_type(one)  # TYPE Literal['1']
+    if other is None:
+        1 + ""  # ERR
+    text = None
+    match num:
+        case int(n) or str(text):
+            reveal_type(n)  # TYPE int
+            if text is None:
+                1 + ""  # ERR
+    match unknown:
+        case [int(item), _] or str(text) or not int(item):
+            if text is None:
+                1 + ""  # ERR
+            if item is None:
+                1 + ""  # ERR
 def bound_outside(shape: Shape) -> None:
     global level
     match shape:

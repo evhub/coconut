@@ -17974,18 +17974,22 @@ if TYPE_CHECKING:
         would e.g. have them think that nothing after 'if name is None:' can be reached. MyPy sees all of the names as Any anyway."""
         if self.use_mypy_types:
             return []
+        rebound_names = self.get_rebound_names(original, loc, matcher.all_names(), failed_case_spans, (loc, pattern_end))
+        return [" = ".join(rebound_names) + " = _coconut_sentinel"] if rebound_names else []
+
+    def get_rebound_names(self, original, loc, names, failed_case_spans=(), own_span=None):
+        """Get which of the names that a pattern at loc binds might already be bound to something else before it (see
+        might_be_bound_before for the other arguments)."""
         scope = self.current_parsing_context("scope")
         loop = self.outermost_loop(scope)
         text, outer_loc = outer_text(original, loc)
-        rebound_names = []
-        for name in matcher.all_names():
-            if (
-                self.might_be_bound_before(name, scope, loc, failed_case_spans, loop, (loc, pattern_end))
+        return [
+            name for name in names if (
+                self.might_be_bound_before(name, scope, loc, failed_case_spans, loop, own_span)
                 or self.declares_nonlocal(text, name)
                 or loop is not None and self.is_bound_in_rest_of_loop(text, outer_loc, loop, name)
-            ):
-                rebound_names.append(name)
-        return [" = ".join(rebound_names) + " = _coconut_sentinel"] if rebound_names else []
+            )
+        ]
 
     block_level_regex = lazy_compile_regex(r"[" + openindent + closeindent + r"]")
     line_start_regex = lazy_compile_regex(r"[ \t" + openindent + closeindent + r"]*")

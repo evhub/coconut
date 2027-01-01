@@ -1559,6 +1559,15 @@ class Matcher(object):
             names.update(child.all_names() if child.hidden_from_type_checkers else child.names_hidden_from_type_checkers())
         return names
 
+    def old_valued_names(self):
+        """Get the names that this matcher doesn't always bind when it succeeds (since only some alternatives of an or pattern do)
+        and that might already be bound to something else before it, which they can then still be after it. Type checkers see
+        those as Any, since if they thought that they could only be what it binds them to, they could e.g. think that nothing
+        after 'if name is None:' can be reached."""
+        definite_names = self.definite_names()
+        names = [name for name in self.all_names() if name not in definite_names]
+        return self.comp.get_rebound_names(self.original, self.loc, names) if names and not self.comp.use_mypy_types else []
+
     def all_type_checking_decls(self, declared=None, hidden_names=()):
         """Get the type_checking_decls and escaping_temp_decls of this matcher and all its children that type checkers see,
         and declarations of the variables that store what their names get bound to, other than those of names in declared or
@@ -4695,6 +4704,7 @@ except _coconut.Exception as _coconut_view_func_exc:
         if self.comp.target_info < (3, 10):
             return "", []
         bound = list(old_names)
+        old_valued_names = self.old_valued_names()
         match_stmts = []
         for tokens, item in self.top_level_matches:
             if not shadow_subject_regex.match(item):
@@ -4716,7 +4726,7 @@ except _coconut.Exception as _coconut_view_func_exc:
                 which type checkers see as Any, since they could be bound to anything.
                 (The pass keeps MyPy from calling the body unreachable when an earlier case always matches.)"""
                 code = "pass\n"
-                never_names = [name for name in names if other_names is not None and name not in other_names]
+                never_names = [name for name in names if other_names is not None and name not in other_names and name not in old_valued_names]
                 if never_names:
                     code += " = ".join(never_names) + " = _coconut.typing.cast(_coconut.typing.NoReturn, None)\n"
                 any_names = [name for name in names if name not in never_names]
@@ -5149,7 +5159,10 @@ if {matched}{old_rules_used}:
                     assigned_name_matches = [assigned_name_regex.match(line) for line in type_checking_lines]
                     declared = set(assigned_name_match.group(1) for assigned_name_match in assigned_name_matches if assigned_name_match is not None)
                     declarations = type_checking_declarations([self], unavailable=self.names_assigned_by_checks() - declared)
-            names_lines = [name + " = " + self.get_unmatched(name in hidden_names) for name in self.all_names()]
+            names_lines = []
+            if self.all_names():
+                any_names = hidden_names.union(self.old_valued_names())
+                names_lines = [name + " = " + self.get_unmatched(name in any_names) for name in self.all_names()]
             if type_checking_lines or declarations or names_lines:
                 out[type_checking_ind] = (
                     "if TYPE_CHECKING:\n" + openindent
