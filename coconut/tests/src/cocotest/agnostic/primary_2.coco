@@ -5197,7 +5197,9 @@ def reveal(obj):
     """Everything that a function can tell about obj."""
     if type(obj) in (type(()), type([]), type(frozenset()), OneField):
         return (type(obj), [reveal(x) for x in obj])
-    elif callable(obj) or type(obj) in (type(1), type(10 ** 30), type(1.0), type(1j), type(""), type(b""), type(slice(1)), type(range(1)), type(fd{})):
+    elif type(obj) is type(slice(1)):
+        return (type(obj), reveal((obj.start, obj.stop, obj.step)))
+    elif callable(obj) or type(obj) in (type(1), type(10 ** 30), type(1.0), type(1j), type(""), type(b""), type(range(1)), type(fd{})):
         return (type(obj), repr(obj))
     else:
         return (type(obj), id(obj))
@@ -5220,6 +5222,10 @@ def builtin_subclasses_test() -> bool:
             for j, cls2 in enumerate(classes):
                 assert (cls1 == cls2) is (not cls1 != cls2) is (i == j), (cls1, cls2)
         assert len(set(classes)) == 4
+    # (even on Python 2, where such a large number isn't an int)
+    big = 10 ** 30
+    assert int(big) == int(str(big)) == int("1" + "0" * 30) == int(1e3) ** 10 == int("1" + "0" * 30, 10) == big
+    assert int("ff", 16) == 255 == int("ff", base=16) and int() == 0 and isinstance(int(big), int)
     return True
 
 

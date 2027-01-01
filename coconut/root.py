@@ -26,7 +26,7 @@ import sys as _coconut_sys
 VERSION = "3.4.0"
 VERSION_NAME = None
 # False for release, int >= 1 for develop
-DEVELOP = 134
+DEVELOP = 135
 ALPHA = False  # for pre releases rather than post releases
 
 assert DEVELOP is False or DEVELOP >= 1, "DEVELOP must be False or an int >= 1"
@@ -162,6 +162,9 @@ class int(_coconut_py_int):
             return not cls == other
         def __hash__(cls):
             return _coconut.hash(_coconut_py_int) if "_coconut_is_int" in cls.__dict__ else _coconut_type.__hash__(cls)
+    def __new__(cls, *args, **kwargs):
+        # (what doesn't fit in an int has to be able to be a long)
+        return _coconut_py_int(*args, **kwargs) if "_coconut_is_int" in cls.__dict__ else _coconut_py_int.__new__(cls, *args, **kwargs)
 class bytes(_coconut_py_bytes):
     __slots__ = ()
     _coconut_is_bytes = True

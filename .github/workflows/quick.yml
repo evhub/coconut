@@ -22,7 +22,10 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - run: make install
-      - run: make test-univ
+      - run: python -m coconut.tests --strict --keep-lines --force
+      - run: python ./coconut/tests/dest/runner.py
+      - run: python ./coconut/tests/dest/extras.py
+        if: ${{ !cancelled() }}
       - name: Run the docs' examples
         if: ${{ !cancelled() && !contains(matrix.python-version, '2.7') }}
         run: python coconut/tests/docs_examples.py
