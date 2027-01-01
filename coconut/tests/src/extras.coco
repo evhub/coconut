@@ -13011,9 +13011,9 @@ def test_xarray() -> bool:
     da = xr.DataArray([10, 11;; 12, 13], dims=["x", "y"])
     ds = xr.Dataset({"a": da, "b": da + 10})
     assert ds$[0] == "a"
-    ds_ = [da.rename("a"); da.rename("b") + 10]
+    ds_ = [xr.Dataset({"a": da}); xr.Dataset({"b": da + 10})]
     assert ds `dataset_equal` ds_ and list(ds_) == ["a", "b"]
-    ds__ = [da.rename("a"); da.rename("b") |> fmap$(.+10)]
+    ds__ = [xr.Dataset({"a": da}); da.rename("b") |> fmap$(.+10)]
     assert ds `dataset_equal` ds__ and list(ds__) == ["a", "b"]
     assert ds `dataset_equal` (ds |> fmap$(ident))
     assert da.to_numpy() `np.array_equal` (da |> fmap$(ident) |> .to_numpy())  # pyright: ignore[reportAttributeAccessIssue]
@@ -13025,6 +13025,7 @@ def test_xarray() -> bool:
     assert rows.x.values.tolist() == ["b", "a", "b", "a", "a"] and rows.lat.values.tolist() == [1.5, 2.5, 1.5, 2.5, 2.5]
     assert rows.name == "da2" and rows.attrs == {"units": "m"}
     assert [da ;; da].identical(xr.concat([da, da], dim="x"))
+    assert [da ; da + 10].identical(xr.concat([da, da + 10], dim="y"))
     assert [da[0] ; da[1]].identical(xr.concat([da[0], da[1]], dim="y"))
     assert [da ; \np.array([1;; 2])].identical(xr.DataArray([10, 11, 1;; 12, 13, 2], dims=["x", "y"]))
     assert [1, 2 ;; da].identical(xr.DataArray([1, 2;; 10, 11;; 12, 13], dims=["x", "y"]))

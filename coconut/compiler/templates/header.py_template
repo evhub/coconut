@@ -860,8 +860,6 @@ def _coconut_xarray_concat(arrs, axis):
                 new_dims[i] = num_new_dims
             elif _coconut_get_base_module(arrs[i]) in _coconut.pandas_modules + _coconut.xarray_modules:
                 return None
-        if axis == 1 and _coconut.len(new_dims) == _coconut.len(arrs) and _coconut.all(a.ndim == 2 for a in arrs):{COMMENT.which_makes_a_Dataset_with_each_DataArray_as_a_variable}
-            return None
         dims = _coconut.max([arrs[i].dims for i in _coconut.sorted(new_dims)], key=_coconut.len)
         arrs = [
             xarray.DataArray(_coconut.numpy.asarray(a), dims=dims) if i not in new_dims
