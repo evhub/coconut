@@ -1458,11 +1458,12 @@ class Matcher(object):
             bound_names = set(bound_names)
             later_names = dict(dict((name, True) for name in get_all_match_names(match[1])), **later_names)
         as_names = match[1:] if "as" in match else ()
-        later_names = dict(later_names, **dict((name, False) for name in as_names))
+        if as_names:
+            later_names = dict(later_names, **dict((name, False) for name in as_names))
         code_pieces = [code for flag in self.matchers if flag in match for code in self.get_used_code(flag, match)[0]]
         # (an infix check that uses names from its own pattern comes after it)
         comes_after = "infix" in match and self.infix_uses_own_names(match)
-        if not comes_after:
+        if code_pieces and not comes_after:
             add_uses(code_pieces, get_all_match_names(match))
         if "var" in match:
             bound_names.add(match[0])

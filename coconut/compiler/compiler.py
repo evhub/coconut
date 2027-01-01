@@ -1182,6 +1182,9 @@ class TypeTable(object):
 
     def get_info(self, name):
         """Get everything that's known about what the given name means here."""
+        # (most names aren't those of any type)
+        if name not in self.comp.type_info_names:
+            return {}
         info, _ = self.comp.find_type_info(name, self.types_only)
         return info
 
@@ -1480,6 +1483,8 @@ class Compiler(Grammar, CompilerSettings):
         self.annotation_subscript_locs = set()
         # what each TypeTable below has for what's defined at module level (what's defined in other scopes is in those; see find_type_info)
         self.module_type_infos = {}
+        # every name that any scope has type_infos for
+        self.type_info_names = set()
         # names of all the fields of the data types defined so far, by data type name, with a * before a starred one (or None if
         #  we don't know them), which pattern-matching uses to tell type checkers how the data types will be matched
         self.data_type_fields = TypeTable(self, "fields")
@@ -6572,6 +6577,14 @@ class Compiler(Grammar, CompilerSettings):
         for next_line_is_real, line in literal_lines(inputstring, True, yield_next_line_is_real=True):
             line, comment = split_comment(line.strip())
 
+            # (most lines don't have any indentation markers on them, so they don't need any of the rest)
+            if openindent not in line and closeindent not in line and openindent not in comment and closeindent not in comment:
+                if line:
+                    line = " " * self.tabideal * (level + int(is_fake)) + line.rstrip()
+                out_lines.append((line + comment).rstrip())
+                is_fake = not next_line_is_real
+                continue
+
             indent, line = split_leading_indent(line)
             level += ind_change(indent)
             if level < 0:
@@ -6654,7 +6667,14 @@ class Compiler(Grammar, CompilerSettings):
         lines_with_src_lns = []  # (line, source line number or None, whether the line had a line number)
         line_spans = {}  # index of the line -> the line_span of its line number (see wrap_line_number), if it has one
         ln = 1  # line number in pre-processed original
+        last_ln = last_src_ln = None
         for line in literal_lines(inputstring):
+            # (many lines don't have a line number, and then come from the same line as the one before them)
+            if lnwrapper not in line:
+                if ln != last_ln:
+                    last_ln, last_src_ln = ln, self.adjust(ln)
+                lines_with_src_lns.append((line, last_src_ln, False))
+                continue
             add_one_to_ln = False
             src_ln = None
             has_wrapped_ln = False
@@ -6662,19 +6682,18 @@ class Compiler(Grammar, CompilerSettings):
 
                 # extract line number information
                 lnwrapper_split = line.split(lnwrapper)
-                has_wrapped_ln = len(lnwrapper_split) > 1
-                if has_wrapped_ln:
-                    line = lnwrapper_split.pop(0).rstrip()
-                    for ln_str in lnwrapper_split:
-                        internal_assert(ln_str.endswith(unwrapper), "invalid wrapped line number in", line)
-                        ln_str, _, line_span = ln_str[:-1].partition(".")
-                        new_ln = int(ln_str)
-                        # note that it is possible for this to decrease the line number,
-                        #  since there are circumstances where the compiler will reorder lines
-                        ln = new_ln
-                        add_one_to_ln = True
-                    if line_span:
-                        line_spans[len(lines_with_src_lns)] = tuple(int(line_ind) for line_ind in line_span.split("."))
+                has_wrapped_ln = True
+                line = lnwrapper_split.pop(0).rstrip()
+                for ln_str in lnwrapper_split:
+                    internal_assert(ln_str.endswith(unwrapper), "invalid wrapped line number in", line)
+                    ln_str, _, line_span = ln_str[:-1].partition(".")
+                    new_ln = int(ln_str)
+                    # note that it is possible for this to decrease the line number,
+                    #  since there are circumstances where the compiler will reorder lines
+                    ln = new_ln
+                    add_one_to_ln = True
+                if line_span:
+                    line_spans[len(lines_with_src_lns)] = tuple(int(line_ind) for line_ind in line_span.split("."))
 
                 src_ln = self.adjust(ln)
 
@@ -6694,6 +6713,8 @@ class Compiler(Grammar, CompilerSettings):
         out_lines = []
         split_lines = {}
         comment_lines = {}
+        # {line of the source: what ln_comment gives for it}
+        ln_comments = {}
         if not reformatting:
             if self.line_numbers and self.continued_lines:
                 split_lines = self.split_by_source_line(lines_with_src_lns, line_spans)
@@ -6705,10 +6726,10 @@ class Compiler(Grammar, CompilerSettings):
                     out_lines.append(part + self.ln_comment(part_ln))
                 continue
             out_lines += comment_lines.get((i, 0), [])
-            if src_ln is not None:
+            if src_ln is not None and (not reformatting or has_wrapped_ln):
                 try:
                     # (lines that are just generated comments, e.g. a function's type comment, don't need the source line's comments)
-                    if (not reformatting or has_wrapped_ln) and not line.lstrip().startswith("#"):
+                    if not line.lstrip().startswith("#"):
                         if line.strip() or (
                             src_ln not in src_lns_with_content
                             and src_ln not in src_lns_with_blank_comments
@@ -6716,9 +6737,12 @@ class Compiler(Grammar, CompilerSettings):
                         ):
                             if self.comments[src_ln] and not line.strip():
                                 src_lns_with_blank_comments.add(src_ln)
-                            line = self.add_comments_to(line, self.comments[src_ln])
-                    if not reformatting and line.rstrip() and not line.lstrip().startswith("#"):
-                        line += self.ln_comment(src_ln)
+                            if self.comments[src_ln]:
+                                line = self.add_comments_to(line, self.comments[src_ln])
+                        if not reformatting and line and not line.isspace() and not line.lstrip().startswith("#"):
+                            if src_ln not in ln_comments:
+                                ln_comments[src_ln] = self.ln_comment(src_ln)
+                            line += ln_comments[src_ln]
                 except CoconutInternalException as err:
                     if not ignore_errors:
                         complain(err)
@@ -6919,8 +6943,11 @@ class Compiler(Grammar, CompilerSettings):
         """Add back strings and comments (strings as they were written if show_passthroughs)."""
         out = []
         loc = 0
+        # {the index of a comment: its text}
+        comment_refs = {}
+        find_marker = self.str_or_comment_marker_regex.search
         while True:
-            marker = self.str_or_comment_marker_regex.search(inputstring, loc)
+            marker = find_marker(inputstring, loc)
             code = inputstring[loc:] if marker is None else inputstring[loc:marker.start()]
             if code:
                 out.append(code)
@@ -6931,7 +6958,9 @@ class Compiler(Grammar, CompilerSettings):
             try:
 
                 if comment is not None:
-                    ref = self.get_ref("comment", comment)
+                    ref = comment_refs.get(comment)
+                    if ref is None:
+                        ref = comment_refs[comment] = self.get_ref("comment", comment)
                     # (a comment on a line of its own stays indented as it is)
                     if out and not out[-1].rstrip(" ").endswith("\n"):
                         # (all the spaces at the end of a comment before this one, but at most one at the end of code)
@@ -7399,7 +7428,8 @@ else:
             tre_ref_inds = set()  # the indices of the function's references to itself in this line that TRE is done on
             is_inner_def_line = False  # whether this is the line that an inner function's definition starts on
 
-            level += ind_change(indent)
+            if indent:
+                level += ind_change(indent)
 
             # update disabled_until_level and func_until_level
             if disabled_until_level is not None and level <= disabled_until_level:
@@ -7411,8 +7441,11 @@ else:
             #  right before the line it's in)
             shown_ln = next_lns[line_ind] if line_ln is None and next_lns else line_ln
 
+            # (checking for what each of these regexes needs first is much faster, and this runs for every line of every function)
+            is_return = base.startswith("return") and self.return_regex.match(base) is not None
+
             # detect inner functions
-            if self.def_regex.match(base):
+            if "def" in base and self.def_regex.match(base):
                 if func_until_level is None:
                     func_until_level = level
                     is_inner_def_line = True
@@ -7428,7 +7461,7 @@ else:
 
             # tco and tre shouldn't touch scopes that depend on actual return statements
             #  or scopes where we can't insert a continue
-            if find_disabled_blocks and disabled_until_level is None:
+            if find_disabled_blocks and disabled_until_level is None and base.startswith(("try", "async", "with", "for", "while")):
                 disable_match = self.tco_disable_regex.match(base)
                 if disable_match:
                     disabled_until_level = level
@@ -7449,7 +7482,7 @@ else:
             if not normal_func and func_until_level is None:
 
                 # handle generator/async returns
-                if self.return_regex.match(base):
+                if is_return:
                     new_return = universalize_return(base)
                     if new_return != base:
                         line = indent + new_return + comment + dedent
@@ -7470,7 +7503,7 @@ else:
 
             # attempt tco/tre
             if disabled_until_level is None and (attempt_tre or attempt_tco):
-                if self.return_regex.match(base):
+                if is_return:
                     new_base, _ = tail_transform_expr(assert_remove_prefix(base, "return").strip(), 0, tre_ref_inds)
                 else:
                     new_base, _ = tail_transform(base)
@@ -7502,7 +7535,7 @@ else:
                     next((kind for start, end, kind in reversed(hidden) if start <= ref_match.start() < end), None)
                     for ref_match in ref_matches
                 ]
-                if hidden_kinds.count(None) > len(tre_ref_inds) and self.return_regex.match(base):
+                if hidden_kinds.count(None) > len(tre_ref_inds) and is_return:
                     returned = assert_remove_prefix(base, "return").strip()
                     tail_calls = self.tail_call_refs(returned, tre_return_grammar, self_ref_regex, is_async)
                     unawaited_tail_calls = self.tail_call_refs(returned, tre_return_grammar, self_ref_regex) if is_async else ()
@@ -8181,10 +8214,14 @@ else:
         # extract information about the function
         with self.complain_on_err():
             try:
-                split_func_tokens = self.cached_parse("proc_funcdef", self.split_func, def_stmt)
+                # (many functions, like all pattern-matching ones, have the same parameters as others, which then only have to be parsed once)
+                simple_def_match = self.simple_def_regex.match(def_stmt)
+                split_func_tokens = self.cached_parse("proc_funcdef", self.split_func, def_stmt if simple_def_match is None else "def _" + simple_def_match.group(2))
 
                 self.internal_assert(len(split_func_tokens) == 2, original, loc, "invalid function definition splitting tokens", split_func_tokens)
                 func_name, func_arg_tokens = split_func_tokens
+                if simple_def_match is not None:
+                    func_name = simple_def_match.group(1)
 
                 func_paramdef = ", ".join("".join(arg) for arg in func_arg_tokens)
 
@@ -9038,13 +9075,18 @@ if TYPE_CHECKING:
 
     def with_raw_funcdefs(self, inputstring):
         """Replace the deferred functions in the given code with their unprocessed definitions, for inspecting what the code defines."""
+        if funcwrapper not in inputstring:
+            return inputstring
         out = []
         for raw_line in literal_lines(inputstring, True):
-            bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
-            if line.startswith(funcwrapper):
-                func_id = int(assert_remove_prefix(line, funcwrapper))
-                line = "".join(self.get_raw_funcdef(func_id))
-            out += [bef_ind, line, aft_ind]
+            if funcwrapper in raw_line:
+                bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
+                if line.startswith(funcwrapper):
+                    func_id = int(assert_remove_prefix(line, funcwrapper))
+                    line = "".join(self.get_raw_funcdef(func_id))
+                out += [bef_ind, line, aft_ind]
+            else:
+                out.append(raw_line)
         return "".join(out)
 
     del_regex = lazy_compile_regex(r"\bdel\b")
@@ -9134,16 +9176,18 @@ if TYPE_CHECKING:
         is_decorated = False
         # how many pieces of code have been added at the start (if add_code_at_start), in order, since later ones can use earlier ones
         num_at_start = 0
+        has_errs = errwrapper in inputstring
         raw_lines = tuple(literal_lines(inputstring, True))
         for i, raw_line in enumerate(raw_lines):
             bef_ind, line, aft_ind = split_leading_trailing_indent(raw_line)
-            depth += ind_change(bef_ind)
+            if bef_ind:
+                depth += ind_change(bef_ind)
             # (what a line ends with can have a line number after it)
             end_depth = depth + ind_change(line) + ind_change(aft_ind)
-            continues_stmt = is_decorated or self.continuing_clause_regex.match(line) is not None
+            continues_stmt = is_decorated or line.startswith(("elif", "except")) and self.continuing_clause_regex.match(line) is not None
 
             # look for deferred errors
-            while errwrapper in raw_line and unwrapper in raw_line.split(errwrapper, 1)[1]:
+            while has_errs and errwrapper in raw_line and unwrapper in raw_line.split(errwrapper, 1)[1]:
                 pre_err_line, err_line = raw_line.split(errwrapper, 1)
                 err_ref, post_err_line = err_line.split(unwrapper, 1)
                 if not ignore_errors:
@@ -9162,7 +9206,8 @@ if TYPE_CHECKING:
             # look for add_code_before names
             else:
                 inner_ignore_names = ignore_names
-                for name, raw_code in self.add_code_before_in_line_order(line) if self.add_code_before else ():
+                # (looking for what all of the names have in them first is much faster)
+                for name, raw_code in self.add_code_before_in_line_order(line) if self.add_code_before and "_coconut_" in line else ():
                     # (replacing an earlier name can change the line)
                     if not has_name(name, line):
                         continue
@@ -10188,8 +10233,9 @@ if TYPE_CHECKING:
 
         new_names = {}
         next_nums = {}
-        for match in reserved_name_regex.finditer(inputstring):
-            name = temp_var_in(match.group())
+        # (most of these are in the code many times, but only have to be looked at once; this gets each one in the order of where it first is)
+        names_in = OrderedDict((found, temp_var_in(found)) for found in OrderedDict.fromkeys(reserved_name_regex.findall(inputstring)))
+        for name in names_in.values():
             if name is None or name in new_names:
                 continue
             base_name = temp_var_bases[name]
@@ -10206,14 +10252,13 @@ if TYPE_CHECKING:
         if not class_temp_vars and all(old_name == new_name for old_name, new_name in new_names.items()):
             return inputstring
 
-        def rename(match):
-            found = match.group()
-            name = temp_var_in(found)
-            if name is None:
-                return found
-            new_name = new_names[name] + found[len(name):]
-            return "_" + new_name + "__" if name in class_temp_vars else new_name
-        return reserved_name_regex.sub(rename, inputstring)
+        replacements = {}
+        for found, name in names_in.items():
+            replacements[found] = found
+            if name is not None:
+                new_name = new_names[name] + found[len(name):]
+                replacements[found] = "_" + new_name + "__" if name in class_temp_vars else new_name
+        return reserved_name_regex.sub(lambda match: replacements[match.group()], inputstring)
 
     def polish(self, inputstring, final_endline=True, **kwargs):
         """Does final polishing touches."""
@@ -11855,6 +11900,7 @@ if TYPE_CHECKING:
     def get_own_type_infos(self, name):
         """Get the dictionaries for what's known about the data type, union, or type alias of the given name whose definition, which
         has a scope of its own, is being compiled."""
+        self.type_info_names.add(name)
         scope = self.current_parsing_context("scope")
         scope = scope["parent"] if scope is not None else None
         infos = []

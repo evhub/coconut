@@ -4781,6 +4781,8 @@ class Grammar(object):
             - parameters_tokens
             - rparen.suppress()
         )
+        # what split_func parses for a function with an undotted name and without any brackets, comments, or line breaks in its parameters
+        simple_def_regex = lazy_compile_regex(r"def (" + base_name_regex + r")(\([^()\[\]{}#\\\n" + non_syntactic_newline + r"]*\))")
 
         # (for each parameter, any stars before it, its name, its type, its default (after an equals sign), and its type comment,
         #  which can come after the comma)

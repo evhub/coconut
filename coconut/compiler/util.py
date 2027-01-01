@@ -4459,6 +4459,12 @@ def split_trailing_indent(inputstr, max_indents=None, handle_comments=True):
 
 def split_leading_trailing_indent(line, symmetric=False, **kwargs):
     """Split leading and trailing indent."""
+    # (nearly every line doesn't have anything but whitespace around it, which is much faster to find)
+    if not symmetric and not kwargs and openindent not in line and closeindent not in line:
+        main = line.lstrip()
+        base = main.rstrip()
+        if "\n" not in base:
+            return line[:len(line) - len(main)], base, main[len(base):]
     leading_indent, line = split_leading_indent(line, **kwargs)
     if symmetric:
         kwargs["max_indents"] = leading_indent.count(openindent)
@@ -4649,6 +4655,10 @@ def normalize_indent_markers(lines):
     """Normalize the location of indent markers to the earliest equivalent location."""
     new_lines = lines[:]
     for i in range(1, len(new_lines)):
+        # (most lines don't start with any)
+        first_char = new_lines[i][:1]
+        if not first_char.isspace() and first_char not in indchars:
+            continue
         indent, line = split_leading_indent(new_lines[i])
         if indent:
             j = i - 1  # the index to move the initial indent to
