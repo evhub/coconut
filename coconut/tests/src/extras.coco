@@ -18384,6 +18384,9 @@ def test_formatter() -> bool:
             "y = match x:\n    case ==a = 1\n    case b, ==c = match b:\n        case f(d=1) = 2\n        case _ = 3\n    case _ = 4\n",
         ),
         ("def f[T <= int, U: str, V: (int, str)](x: T) = x\n", "def f[T <: int, U <: str, V: (int, str)](x: T) = x\n"),
+        # (including for operators and dotted names)
+        ("operator ><\n\n\ndef (><)[T<:int,U: str](x: T,y: U) = x\n", "operator ><\n\n\ndef (><)[T <: int, U <: str](x: T, y: U) = x\n"),
+        ("class A:\n    def (+)[T<:int](self, x: T)=x\n\n\ndef A.f[T<=int](self, x: T)=x\n", "class A:\n    def (+)[T <: int](self, x: T) = x\n\n\ndef A.f[T <: int](self, x: T) = x\n"),
         ("case x:\n    match 1:\n        y = 1\nelse:\n    y = 3\n", "match x:\n    case 1:\n        y = 1\nelse:\n    y = 3\n"),
         ("match a:\n    case 1:\n        match b:\n            case 2:\n                pass\n", "match a:\n    case 1:\n        match b:\n            case 2:\n                pass\n"),
         ("match x is int in y: pass\n", "match x is int in y: pass\n"),

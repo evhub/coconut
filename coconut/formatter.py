@@ -828,6 +828,26 @@ def indent_width(indent):
     return len(indent.replace("\t", indent_unit))
 
 
+def comes_after_defined_name(tokens, i):
+    """Whether what's right before tokens[i] is the name of what a definition defines, so that a [ there starts its type parameters,
+    as in 'def f', 'class A', 'def A.f', or 'def (><)'."""
+    if i < 2:
+        return False
+    i -= 1
+    if tokens[i].kind == NAME:
+        if tokens[i - 1].text in ("class", "data", "union", "type"):
+            return True
+        while i > 1 and tokens[i - 1].kind == DOT and tokens[i - 2].kind == NAME:
+            i -= 2
+    elif tokens[i].text == ")":
+        # (an operator's name can be two words, as in 'not in')
+        while i > 0 and tokens[i].text != "(":
+            i -= 1
+    else:
+        return False
+    return i > 0 and tokens[i - 1].text == "def"
+
+
 def is_atom_end(tok):
     """Whether tok can end an operand, making an operator after it binary."""
     if tok is None:
@@ -1127,7 +1147,8 @@ class Formatter(object):
             nexts[i] = nxt
             if tokens[i].kind not in (COMMENT, BACKSLASH):
                 nxt = tokens[i]
-        prev = prev_prev = None  # the previous tokens that aren't comments or backslashes
+        prev = None  # the previous token that isn't a comment or backslash
+        prevs = []  # all of them
         for i, tok in enumerate(tokens):
             if tok.kind in (COMMENT, BACKSLASH):
                 tok.role = tok.kind
@@ -1141,7 +1162,7 @@ class Formatter(object):
             # update the brackets
             if tok.kind == OPEN:
                 frame.items.append(tok)
-                kind = self.bracket_kind(tok, prev, prev_prev)
+                kind = self.bracket_kind(tok, prev, prevs)
                 frames.append(Frame(kind, kind == "subscript" and i in closes and self.is_complex_subscript(tokens, i, closes[i])))
             elif tok.kind == CLOSE:
                 if len(frames) > 1:
@@ -1158,7 +1179,8 @@ class Formatter(object):
                 elif tok.text == "import":
                     in_from_import = False
                 frame.items.append(tok)
-            prev_prev, prev = prev, tok
+            prevs.append(tok)
+            prev = tok
 
     @staticmethod
     def starts_with_soft_keyword(tokens, closes):
@@ -1213,10 +1235,10 @@ class Formatter(object):
         return has_slice and is_complex
 
     @staticmethod
-    def bracket_kind(tok, prev, prev_prev):
-        """Get what kind of brackets an opening bracket starts."""
+    def bracket_kind(tok, prev, prevs):
+        """Get what kind of brackets an opening bracket starts, given the tokens before it."""
         if tok.text == "[":
-            if prev is not None and prev.kind == NAME and prev_prev is not None and prev_prev.text in ("def", "class", "data", "union", "type"):
+            if comes_after_defined_name(prevs, len(prevs)):
                 return "type params"
             if is_atom_end(prev) or prev is not None and (prev.text in ("$", "?") or prev.role == "partial"):
                 return "subscript"
@@ -3080,17 +3102,11 @@ def deprecated_syntax_fixes(tokens):
             fixes.append([(i, None, "==")])
 
     # type parameters: T <= bound -> T <: bound, and T: bound -> T <: bound (':' is for constraints, which are tuples)
-    for n, i in enumerate(meaningful):
-        tok = tokens[i]
-        if not (
-            (tok.kind == KEYWORD and tok.text in ("def", "class") or tok.kind == NAME and tok.text in ("data", "union", "type"))
-            and n + 2 < len(meaningful)
-            and tokens[meaningful[n + 1]].kind == NAME
-            and tokens[meaningful[n + 2]].kind == OPEN and tokens[meaningful[n + 2]].text == "["
-        ):
+    meaningful_tokens = [tokens[i] for i in meaningful]
+    for m, tok in enumerate(meaningful_tokens):
+        if tok.text != "[" or not comes_after_defined_name(meaningful_tokens, m):
             continue
         depth = 0
-        m = n + 2
         while m < len(meaningful):
             j = meaningful[m]
             inner = tokens[j]
