@@ -4493,6 +4493,7 @@ line 6''')
     # (and form feeds at the start of a line don't count toward its indentation, and lines of just form feeds are page breaks)
     assert parse_with_state("if True:\n\x0c    x = 1\n    y = 2\n") == parse_with_state("if True:\n    x = 1\n    y = 2\n")
     assert parse_with_state("# coconut: --strict\nx = 1\n\x0c\ny = 2\n")
+    assert_raises(=> parse_with_state("# a\x0cb\u2028c\n# coconut: --strict\nx = (lambda y: y)\n"), CoconutStyleError, err_has="(line 3)")
     assert_raises(=> parse_with_state("# coconut: --strict\nx = 1\x0c\n"), CoconutStyleError, err_has="trailing whitespace")
 
     setup(line_numbers=False, strict=True)
@@ -14056,6 +14057,23 @@ def test_non_sequences_taken() -> bool:
     return True
 
 
+def test_split_lines() -> bool:
+    from coconut.command.util import rem_encoding
+    from coconut.tracebacks import register_coconut_source, get_source_lines
+    from coconut.util import split_lines
+    # (only where Python splits lines, unlike str.splitlines)
+    for text in ("", "a", "a\n", "a\n\nb", "a\r\nb\rc\n\r", "\n", "\r\n"):
+        for keep_newlines in (False, True):
+            assert split_lines(text, keep_newlines) == text.splitlines(keep_newlines), (text, keep_newlines)
+    odd_line = "x = 'a\x0cb\x85c\u2028d'"
+    assert split_lines(odd_line + "\r\ny") == [odd_line, "y"]
+    assert split_lines(odd_line + "\r\ny", keep_newlines=True) == [odd_line + "\r\n", "y"]
+    assert rem_encoding("# -*- coding: utf-8 -*-\n" + odd_line + "\ny") == odd_line + "\ny"
+    register_coconut_source("<test_split_lines>", source="\x0c\n" + odd_line + "\ny")
+    assert get_source_lines("<test_split_lines>", "<test_split_lines>") == ["\x0c", odd_line, "y"]
+    return True
+
+
 def test_interpreter_input() -> bool:
     from coconut.command import Command
     from coconut.command.util import clean_pasted_code
@@ -19564,6 +19582,7 @@ def test_extras() -> bool:
     assert test_item_functions() is True
     assert test_reused_iterators() is True
     assert test_non_sequences_taken() is True
+    assert test_split_lines() is True
     assert test_interpreter_input() is True
     assert test_wrong_super_warnings() is True
     assert test_interpreter_warnings() is True

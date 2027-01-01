@@ -69,6 +69,7 @@ from coconut.util import (
     compile_string_cached,
     ensure_dir,
     write_atomically,
+    split_lines,
 )
 from coconut.tracebacks import get_compiled_file_source, read_header_lines
 from coconut.constants import (
@@ -333,7 +334,7 @@ def stale_compiled_files_in(dest_dir, source_dirs):
 
 def rem_encoding(code):
     """Remove encoding declarations from compiled code so it can be passed to exec."""
-    old_lines = code.splitlines()
+    old_lines = split_lines(code)
     new_lines = []
     for i in range(min(2, len(old_lines))):
         line = old_lines[i]
@@ -363,7 +364,7 @@ def register_code(code, filename):
     if not isinstance(filename, py_str):
         filename = filename.encode(sys.getfilesystemencoding() or "utf-8")
     # (an mtime of None stops linecache.checkcache from clearing the entry)
-    linecache.cache[filename] = (len(code), None, code.splitlines(True), filename)
+    linecache.cache[filename] = (len(code), None, split_lines(code, keep_newlines=True), filename)
     return filename
 
 

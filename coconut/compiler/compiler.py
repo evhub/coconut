@@ -204,6 +204,7 @@ from coconut.util import (
     disabled_gc,
     clip,
     literal_lines,
+    split_lines,
     get_target_info,
     get_clock_time,
     get_name,
@@ -5188,7 +5189,7 @@ class Compiler(Grammar, CompilerSettings):
     def get_file_directives(self, inputstring, codepath=None):
         """Get the compiler attributes to set from the "# coconut: <flags>" directives in the comments at the top of the given code."""
         directives = {}
-        for ln, line in enumerate(inputstring.splitlines(), 1):
+        for ln, line in enumerate(split_lines(inputstring), 1):
             stripped = line.strip()
             if not stripped:
                 continue

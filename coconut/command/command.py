@@ -134,6 +134,7 @@ from coconut.util import (
     write_atomically,
     first_import_time,
     native_filename,
+    split_lines,
 )
 from coconut.command.util import (
     clean_pasted_code,
@@ -1022,8 +1023,8 @@ class Command(object):
         """Show what formatting the given code would change."""
         import difflib  # (here since most commands don't need it, and starting up should be fast)
         logger.print("".join(difflib.unified_diff(
-            code.splitlines(True),
-            formatted.splitlines(True),
+            split_lines(code, keep_newlines=True),
+            split_lines(formatted, keep_newlines=True),
             fromfile=shown_path,
             tofile=shown_path + " (formatted)",
         )).rstrip("\n"))
@@ -2456,7 +2457,7 @@ class Command(object):
                 continue
             if source_path not in source_lines_cache:
                 try:
-                    source_lines_cache[source_path] = read_text(source_path).splitlines()
+                    source_lines_cache[source_path] = split_lines(read_text(source_path))
                 except IOError:
                     source_lines_cache[source_path] = []
             source_lines = source_lines_cache[source_path]
@@ -2491,7 +2492,7 @@ class Command(object):
         if compiled_path not in compiled_lines_cache:
             try:
                 with univ_open(compiled_path, "r") as compiled_file:
-                    compiled_lines_cache[compiled_path] = compiled_file.read().splitlines()
+                    compiled_lines_cache[compiled_path] = split_lines(compiled_file.read())
             except IOError:
                 compiled_lines_cache[compiled_path] = []
         compiled_lines = compiled_lines_cache[compiled_path]
@@ -2540,7 +2541,7 @@ class Command(object):
         key = ("source", source_path)
         if key not in compiled_lines_cache:
             try:
-                compiled_lines_cache[key] = read_text(source_path).splitlines()
+                compiled_lines_cache[key] = split_lines(read_text(source_path))
             except IOError:
                 compiled_lines_cache[key] = []
         return compiled_lines_cache[key]
