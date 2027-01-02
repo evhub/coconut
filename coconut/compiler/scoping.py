@@ -34,6 +34,7 @@ from collections import OrderedDict
 
 from coconut.constants import (
     PY2,
+    const_vars,
     openindent,
     closeindent,
     strwrapper,
@@ -101,6 +102,9 @@ made_func_name_regex = lazy_regex(reserved_prefix + r"_(?:matches|matches_sectio
 
 # what the builder of a statement lambda gets the locals of where it's called as (see Compiler.handle_expr_scope_closure)
 lambda_locals_regex = lazy_regex(reserved_prefix + r"_lambda_locals_[0-9]+\Z")
+
+# what looks like a name in a Python pattern but doesn't bind one
+not_bound_in_patterns = frozenset((wildcard, "as") + const_vars)
 
 # (is not and not in only count once)
 comparison_ops = frozenset(("<", ">", "<=", ">=", "==", "!=", "in", "is"))
@@ -1491,8 +1495,8 @@ class CodeWalker(object):
         """Go through the pattern between i and end of a case of a match statement."""
         toks = self.toks
         for i in range(i, end):
-            # (other than attributes, the names of keyword arguments, and wildcards)
-            if toks[i].kind == NAME and toks[i - 1].text != "." and toks[i + 1].text != "=" and toks[i].text != wildcard:
+            # (other than attributes, the names of keyword arguments, wildcards, and what isn't a name)
+            if toks[i].kind == NAME and toks[i - 1].text != "." and toks[i + 1].text != "=" and toks[i].text not in not_bound_in_patterns:
                 if toks[i + 1].text in (".", "("):
                     self.renamer.add_use(toks[i], scope)
                 else:

@@ -220,6 +220,37 @@ def where_test() -> bool:
     return True
 
 
+data Food(name: str, cooked: bool = False)
+data Dish(food: Food)
+
+
+case def describe_food:
+    """A match in each case of a case def, whose patterns have as and True in them and bind the same names."""
+    type(food: object) -> str
+    case(Dish(food)) =
+        on_dish = True
+        match food:
+            case Food(cooked=True, **_) as eaten = "cooked " + eaten.name + str(on_dish)
+            case class Food() as eaten = "raw " + eaten.name
+    case(class Food() as food) =
+        on_dish = False
+        match food:
+            case Food(cooked=True, **_) as eaten = "loose cooked " + eaten.name + str(on_dish)
+            case Food(name="egg", cooked=False) as eaten = "loose " + eaten.name
+            case _ = "other"
+    case(_) = str(None)
+
+
+def match_in_case_def_test() -> bool:
+    assert describe_food(Dish(Food("egg", True))) == "cooked eggTrue"
+    assert describe_food(Dish(Food("egg"))) == "raw egg"
+    assert describe_food(Food("ham", True)) == "loose cooked hamFalse"
+    assert describe_food(Food("egg")) == "loose egg"
+    assert describe_food(Food("ham")) == "other"
+    assert describe_food("ham") == "None"
+    return True
+
+
 def combinations_test() -> bool:
     assert lazy_chain_assign_test() is True
     assert statement_lambda_test() is True
@@ -230,4 +261,5 @@ def combinations_test() -> bool:
     if sys.version_info >= (3, 7):
         assert union_type_expr_test() is True
     assert where_test() is True
+    assert match_in_case_def_test() is True
     return True
