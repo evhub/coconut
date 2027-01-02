@@ -3953,6 +3953,21 @@ def kept(xs):
     return [f(1) for f in fs]
 """, "exec"), kept_vars)
     assert kept_vars["kept"]([1, 2]) == [2, 1, 2, 2]
+    # (copyclosure also copies the variables of a where block directly in a class body, where no other function can see them, as
+    #  type checkers don't know)
+    in_class_vars: dict = {}
+    exec(parse("""
+class WhereInClass:
+    res = (add_y(1), add_z(1), later(1)) where:
+        y = 2
+        copyclosure def add_y(x) = x + y
+        z = 3
+        add_z = copyclosure def (x) => x + y + z
+        copyclosure def later(x) = [x + z for _ in range(1)][0]
+        z = 4
+res = WhereInClass.res
+""", "exec"), in_class_vars)
+    assert in_class_vars["res"] == (3, 6, 4), in_class_vars["res"]
     for target in ("sys", "2.7", "3.8"):
         setup(target=target)
         for code in (
@@ -4002,6 +4017,11 @@ def kept(xs):
             "async def f(xs):\n    async for x in xs:\n        fs.append(=> x)",
             "for i in xs:\n    fs.append(=> i)\nelse:\n    print(fs)",
             "for i in xs:\n    fs.append(=> (def y => y + i))",
+            "for i in xs:\n    try: fs.append(=> i)\n    except ValueError: break",
+            "for i in xs:\n    try: g(i)\n    except ValueError: fs.append(=> i)\n    else: break",
+            "for i in xs:\n    fs.append(=> i)\n    while True:\n        if g(i): break",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        match x:\n            case 1: return 1\n            case [_]: pass\n            case _: return 2",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        match x:\n            case 1: return 1\n            case [_]: return 2",
         ):
             # (not every target has the syntax)
             if target != "3.8" and (":=" in code or "async" in code):
@@ -4030,6 +4050,12 @@ def kept(xs):
             "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        return fs",
             "def f(xs):\n    for x in xs:\n        for y in xs:\n            fs.append(=> x)\n        return fs",
             "for i in xs:\n    if i:\n        fs.append(=> i)\n    else:\n        continue\n    break",
+            # (where what always ends the loop is another kind of statement, or another clause of the one that it's in)
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        try: return g(x)\n        except ValueError: raise",
+            "def f(xs):\n    for x in xs:\n        try: fs.append(=> x)\n        except ValueError: pass\n        else: return 1",
+            "def f(xs):\n    for x in xs:\n        try: g(x)\n        except ValueError: fs.append(=> x)\n        finally: return 1",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        while True:\n            if g(x): return 1",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        match x:\n            case 1: return 1\n            case [_]: raise ValueError\n            case _: return 1",
             "for i in xs:\n    fs.append(=> i)\n    fs[0]()",
             "for i in xs:\n    fs.append(=> i)\n    g(fs)",
             "for i in xs:\n    fs.append(=> i)\n    fs.clear()",
@@ -6868,6 +6894,8 @@ class C(B):
         ("    global x\n    x = 1\nfinally:\n    x = 2", False),
         ("    x = 1\n    global x\nelse:\n    x = 2", False),
         ("    global x\n    x = 1\nelse:\n    global x\n    x = 2", False),
+        # (where the else clause has one of its own, but only for another name or after what it uses)
+        ("    global x, y\n    x = 1\nelse:\n    global y\n    x = 2", True),
     ):
         global_out = parse("def f(a):\n    try: a()\n    except E:\n" + "\n".join("    " + line for line in global_code.split("\n")), "block")
         assert (global_out.index("global x") < global_out.index("try:")) is is_moved, global_code
@@ -11901,6 +11929,9 @@ type D4 = ValueError | Point
     assert partial_warnings("x = 3 |> (.*2+1)") |> .[0] |> .startswith("ambiguous operator partial '(.*2+1)', which means 'x => x*(2+1)'")
     assert "write '(. % (2 == 0))' to keep the current meaning" in partial_warnings("f = (. % 2 == 0)")[0]
     assert partial_warnings("a, b = 1, 2\nf = (a+b*.)") |> .[0] |> .startswith("ambiguous operator partial '(a+b*.)', which means 'x => (a+b)*x'")
+    # (the lambda that it's explained as doesn't use the name of something in the partial for its parameter)
+    assert partial_warnings("x, y = 1, 2\nf = (. and x or y)") |> .[0] |> .startswith("ambiguous operator partial '(. and x or y)', which means 'z => z and (x or y)', not 'z => z and x or y'")
+    assert partial_warnings("x = 1\nf = (-x ** .)") |> .[0] |> .startswith("ambiguous operator partial '(-x ** .)', which means 'y => (-x) ** y'")
     for ambiguous in (
         "f = (.-1-1)",
         "f = (.<1<2)",

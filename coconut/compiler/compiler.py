@@ -7920,9 +7920,12 @@ else:
         """Get which of the given names might be variables of the functions that the given class scope is in."""
         outer_names = set()
         while scope is not None and scope["parent"] is not None:
-            if scope["all_vars"] is None:
+            is_func = not scope.get("is_class")
+            # (when what the class is in, such as a where block, is still being parsed, so are the functions that it's in, which could
+            #  have any of them, as their parameters are only added at the end)
+            if scope["all_vars"] is None or is_func and any(scope is unfinished for unfinished in self.parsing_context["scope"]):
                 return sorted(names - set(keyword_vars + const_vars))
-            if not scope.get("is_class"):
+            if is_func:
                 outer_names |= names & scope["all_vars"]
             scope = scope["parent"]
         return sorted(outer_names)
@@ -8934,7 +8937,7 @@ if True:
             # (locals() in a class body doesn't have the variables of the functions that the class is in)
             outer_names = []
             if annotation_scope == (True, True):
-                outer_names += self.outer_func_names(func_scope["parent"], self.get_code_names(code))
+                outer_names += self.outer_func_names(func_scope["parent"], self.get_outer_code_names(code) - set([def_name]))
                 outer_names += OrderedDict.fromkeys(name for name in self.word_regex.findall(code) if name in self.class_store_vars)
             outer_vars_code = "".join(
                 "try: " + vars_var + '.update({"' + name + '": ' + name + "})\nexcept _coconut.NameError: pass\n"
@@ -18704,6 +18707,8 @@ if TYPE_CHECKING:
         re.U,
     )
 
+    copyclosure_def_regex = lazy_compile_regex(r"[^(\[]*\bcopyclosure\s")
+
     def get_code_names(self, code, names=None, own_scope_only=False):
         """Get all the names in the given compiled code, other than attributes, including those in the functions, f-strings,
         annotations, etc. that it refers to, adding them to names if given.
@@ -18721,7 +18726,10 @@ if TYPE_CHECKING:
             elif func_index:
                 decorators, funcdef = self.get_raw_funcdef(func_index)
                 if own_scope_only:
-                    funcdef = funcdef.split(openindent, 1)[0]
+                    header = funcdef.split(openindent, 1)[0]
+                    # (a copyclosure function copies the variables that it uses from the scope that it's defined in)
+                    if not self.copyclosure_def_regex.match(header):
+                        funcdef = header
                 self.get_code_names(decorators + "\n" + funcdef, names, own_scope_only)
             elif ref_index:
                 reftype, ref = self.get_ref(None, ref_index)
@@ -18742,6 +18750,14 @@ if TYPE_CHECKING:
                     elif isinstance(part, (tuple, list)):
                         parts += part
         return names
+
+    def get_outer_code_names(self, code):
+        """Get the variables that the given compiled code, including all the code that it refers to, uses from outside of any
+        functions in it (and those that it binds itself)."""
+        return Renamer(self, set(
+            name for name in self.get_code_names(code)
+            if not name.startswith(reserved_prefix) and not self.not_variable_regex.match(name)
+        )).get_outer_names(piece for piece, _ in self.code_used_by([code]))
 
     # (looking for the keywords before looking at what's before them is much faster)
     declaration_stmt_regex = lazy_compile_regex(r"(?:global(?<!\wglobal)|nonlocal(?<!\wnonlocal))\b([^\n;]*)", re.U)
@@ -21402,11 +21418,7 @@ def {name}({params}):{type_comment}
             # (in a class body, the builder can't see the variables of the class that a copyclosure lambda copies)
             used_names = []
             if is_copyclosure and func_context.get("in_class_body", False):
-                func_code = self.add_code_before[name]
-                used_names = Renamer(self, set(
-                    used_name for used_name in self.get_code_names(func_code)
-                    if not used_name.startswith(reserved_prefix) and not self.not_variable_regex.match(used_name)
-                )).get_outer_names(code for code, _ in self.code_used_by([func_code]))
+                used_names = self.get_outer_code_names(self.add_code_before[name])
             args = define_builder(used_names)
             return builder_name + "(" + ", ".join(args + default_args) + ")"
 
@@ -29090,8 +29102,10 @@ else:
             return
         if "right partial" in tok_grp:
             op_start, op_func, arg_start, arg, arg_end = tok_grp
+            op_start = int(op_start)
         elif "left partial" in tok_grp:
             arg_start, arg, arg_end, op_func, op_end = tok_grp
+            op_end = int(op_end)
         else:
             raise CoconutInternalException("invalid operator function implicit partial token group", tok_grp)
         arg_start, arg_end = int(arg_start), int(arg_end)
@@ -29103,27 +29117,28 @@ else:
 
         # build each version from the original source, so that it keeps its spacing (other than any line breaks)
         raw_arg = on_one_line(raw_arg)
+        # (what the message calls what's given to the partial, which can't be a name that's used in it)
+        used_names = word_regex.findall(original[op_start:arg_end] if "right partial" in tok_grp else original[arg_start:op_end])
+        param = next((name for name in "xyzabcdefghijklmnopqrstuvw" if name not in used_names), "x")
         if "right partial" in tok_grp:
-            op_start = int(op_start)
             partial_loc = original.rfind(".", 0, op_start)
             # (skip the check if the stored locations don't line up with the partial)
             if partial_loc == -1 or original[partial_loc + 1:op_start].strip():
                 return
             raw_op = on_one_line(original[partial_loc + 1:arg_start])
             raw_partial = "(." + raw_op + raw_arg + ")"
-            raw_means = "x" + raw_op + "(" + raw_arg + ")"
-            raw_reads_as = "x" + raw_op + raw_arg
+            raw_means = param + raw_op + "(" + raw_arg + ")"
+            raw_reads_as = param + raw_op + raw_arg
             raw_explicit = "(." + raw_op + "(" + raw_arg + "))"
         else:
-            op_end = int(op_end)
             # (skip the check if the stored locations don't line up with the partial)
             if not original[op_end:].startswith("."):
                 return
             partial_loc = arg_start
             raw_op = on_one_line(original[arg_end:op_end])
             raw_partial = "(" + raw_arg + raw_op + ".)"
-            raw_means = "(" + raw_arg + ")" + raw_op + "x"
-            raw_reads_as = raw_arg + raw_op + "x"
+            raw_means = "(" + raw_arg + ")" + raw_op + param
+            raw_reads_as = raw_arg + raw_op + param
             raw_explicit = "((" + raw_arg + ")" + raw_op + ".)"
         means, reads_as = (self.reformat(code, ignore_errors=True).strip() for code in (raw_means, raw_reads_as))
 
@@ -29144,8 +29159,9 @@ else:
         if in_backticks:
             partial, explicit = ("`" + code[1:-1] + "`" for code in (partial, explicit))
         self.strict_err_or_warn(
-            "ambiguous operator partial '{partial}', which means 'x => {means}', not 'x => {reads_as}', since its operand extends to the closing {closing} (this will be a syntax error in Coconut v4); write '{explicit}' to keep the current meaning, or use a lambda or function composition instead".format(
+            "ambiguous operator partial '{partial}', which means '{param} => {means}', not '{param} => {reads_as}', since its operand extends to the closing {closing} (this will be a syntax error in Coconut v4); write '{explicit}' to keep the current meaning, or use a lambda or function composition instead".format(
                 partial=partial,
+                param=param,
                 means=means,
                 reads_as=reads_as,
                 closing="backtick" if in_backticks else "parenthesis",

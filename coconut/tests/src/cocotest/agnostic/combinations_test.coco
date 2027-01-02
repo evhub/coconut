@@ -133,6 +133,24 @@ def copyclosure_test() -> bool:
         return c + offset
     offset = 0
     assert destructures({"a": [1, 2], "b": 3}) == 11
+    # (in a class body, it also copies the variables of the functions that the class is in, even where the class has a field of the same name)
+    def in_func(x, *args, y=2):
+        class Where:
+            res = get() where:
+                copyclosure def get() = (x, args, y)
+        data Fields(x, y=(copyclosure def () => x + 1)()):
+            first = x
+            second = (copyclosure def () => x)()
+            copyclosure def outer_x(self, y) = (x, y)
+        class Outer:
+            data Inner(x):
+                first = x
+                copyclosure def outer_x(self) = x
+        return Where.res, Fields.first, Fields.second, Fields(0), Fields(0).outer_x(5), Outer.Inner.first, Outer.Inner(0).outer_x()
+    in_func_res = in_func(1, 3, y=4)
+    assert in_func_res[:3] == ((1, (3,), 4), 1, 1), in_func_res
+    assert tuple(in_func_res[3]) == (0, 2), in_func_res
+    assert in_func_res[4:] == ((1, 5), 1, 1), in_func_res
     return True
 
 
