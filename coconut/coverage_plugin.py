@@ -52,6 +52,7 @@ try:
 except ImportError:  # (older versions of coverage.py)
     CoverageWarning = UserWarning
 
+from coconut.util import split_lines
 from coconut.tracebacks import (
     compiled_code_section_regex,
     read_text,
@@ -573,7 +574,7 @@ class CoconutFileReporter(coverage.FileReporter):
             self._arc_analysis = (set(), {}, {})
         else:
             compiled_code, line_map, parser = self._compiled
-            self._arc_analysis = get_source_arcs(compiled_code, line_map, parser, self.source().splitlines())
+            self._arc_analysis = get_source_arcs(compiled_code, line_map, parser, split_lines(self.source()))
         return self._arc_analysis
 
     def arcs(self):
@@ -596,7 +597,7 @@ class CoconutFileReporter(coverage.FileReporter):
         translations = self.analyze()[2]
         return set(
             translations.get(i + 1, i + 1)
-            for i, line in enumerate(self.source().splitlines())
+            for i, line in enumerate(split_lines(self.source()))
             if re.search(self.plugin.partial_regex, line)
         )
 
@@ -657,7 +658,7 @@ class CoconutFileReporter(coverage.FileReporter):
         if line_tokens:
             yield line_tokens
             num_lines += 1
-        while num_lines < len(source.splitlines()):
+        while num_lines < len(split_lines(source)):
             yield []
             num_lines += 1
 

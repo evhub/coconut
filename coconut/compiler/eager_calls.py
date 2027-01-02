@@ -44,6 +44,7 @@ from coconut.constants import (
     openindent,
     closeindent,
     lnwrapper,
+    comment_chars,
     keyword_vars,
     const_vars,
     python_builtins,
@@ -357,8 +358,8 @@ class EagerCallConverter(object):
     def find_header(self, start):
         """Get (where the line that starts the block that starts at start starts, whether that's def, class, or anything else)."""
         header_start = self.original_code.rfind("\n", 0, len(self.original_code[max(0, start - 1000):start].rstrip()) + max(0, start - 1000)) + 1
-        # (there can be comments in between)
-        while header_start and self.original_code[header_start] == "#":
+        # (there can be lines with just comments or line numbers in between)
+        while header_start and self.original_code[header_start] in comment_chars:
             header_start = self.original_code.rfind("\n", 0, header_start - 1) + 1
         match = def_or_class_regex.match(self.original_code, header_start)
         return header_start, None if match is None else match.group(1)

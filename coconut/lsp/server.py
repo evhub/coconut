@@ -30,6 +30,7 @@ import time
 import traceback
 from collections import OrderedDict, deque
 
+from coconut.util import split_lines
 from coconut.lsp import docs, read_ahead
 from coconut.lsp.compiler import (
     DEFAULT_SETTINGS,
@@ -972,7 +973,7 @@ class CoconutLanguageServer(object):
         if doc.all_errors is None or not diagnostics:
             return []
         old_text, errors = doc.all_errors
-        diff = LineDiff(old_text.splitlines(), text.splitlines())
+        diff = LineDiff(split_lines(old_text), split_lines(text))
         found = set(diag["range"]["start"]["line"] for diag in diagnostics if diag.get("severity") == SEVERITY_ERROR)
         kept = []
         for diag in errors:
@@ -1088,7 +1089,7 @@ class CoconutLanguageServer(object):
             diagnostics = list(doc.diagnostics)
             version = doc.version
             if doc.mypy_diagnostics and doc.mypy_source is not None:
-                diff = LineDiff(doc.mypy_source.splitlines(), doc.text.splitlines())
+                diff = LineDiff(split_lines(doc.mypy_source), split_lines(doc.text))
                 for diag in doc.mypy_diagnostics:
                     line = diff.old_to_new(diag["range"]["start"]["line"])
                     if line is None:
@@ -1403,7 +1404,7 @@ class CoconutLanguageServer(object):
         if good is None:
             return []
         cell_of = doc.layout.find if isinstance(doc, NotebookDocument) else None
-        return document_symbols(good, LineDiff(good.source_lines, text.splitlines()).old_to_new, self.reader(doc), cell_of)
+        return document_symbols(good, LineDiff(good.source_lines, split_lines(text)).old_to_new, self.reader(doc), cell_of)
 
     def on_document_symbol(self, params):
         doc = self.get_doc(params)
@@ -1413,7 +1414,7 @@ class CoconutLanguageServer(object):
         if not symbols:
             # fall back to a quick regex scan (e.g. the file has never compiled), nested by indentation
             from coconut.lsp.symbols import scan_symbols
-            lines = doc.text.splitlines()
+            lines = split_lines(doc.text)
             stack = []  # (indent, symbol)
             for name, kind, line, col, indent in scan_symbols(doc.text):
                 rng = make_range(line, col, line, len(lines[line]) if line < len(lines) else col)
@@ -1590,7 +1591,7 @@ class CoconutLanguageServer(object):
 
     def on_code_action(self, params):
         doc = self.get_doc(params)
-        lines = doc.text.splitlines()
+        lines = split_lines(doc.text)
         context = params.get("context") or {}
         only = context.get("only")
         actions = []

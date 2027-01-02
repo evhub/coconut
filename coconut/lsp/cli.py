@@ -26,6 +26,7 @@ import json
 import os
 import sys
 
+from coconut.util import split_lines
 from coconut.notebooks import InvalidNotebook, shown_cell
 from coconut.lsp.compiler import SEVERITY_ERROR, SEVERITY_INFORMATION, make_range
 from coconut.lsp.notebook import Layout, cell_diagnostics, cells_in, combine, compile_cells, notebook_diagnostics, shifted
@@ -376,7 +377,7 @@ def loc_to_json(engine, loc):
 def format_loc(engine, loc):
     path, line, start, end = loc
     try:
-        text = engine.files.text(path).splitlines()[line].strip()
+        text = split_lines(engine.files.text(path))[line].strip()
     except Exception:
         text = ""
     path, cell, line = engine.place(path, line)

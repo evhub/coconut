@@ -36,7 +36,7 @@ from coconut.constants import (
     interpreter_uses_incremental,
     code_exts,
 )
-from coconut.util import memoize_with_exceptions
+from coconut.util import memoize_with_exceptions, split_lines
 
 # -----------------------------------------------------------------------------------------------------------------------
 # IPYTHON:
@@ -646,7 +646,7 @@ class CoconutXontribLoader(object):
         loc = getattr(err, "loc", None)
         if loc is None:
             return
-        compiled_lines = compiled.splitlines()
+        compiled_lines = split_lines(compiled)
         if not 1 <= loc.lineno <= len(compiled_lines):
             return
         ln = extract_line_num_from_comment(compiled_lines[loc.lineno - 1])
@@ -676,11 +676,11 @@ class CoconutXontribLoader(object):
             compiled, success = self.compile_code(inp, log_name="ctxvisit", exec_mode=mode == "exec")
 
             if success:
-                original_lines = tuple(inp.splitlines())
+                original_lines = tuple(split_lines(inp))
                 remaining_ln_pieces = {}
                 new_inp_lines = []
                 last_ln = 1
-                for compiled_line in compiled.splitlines():
+                for compiled_line in split_lines(compiled):
                     if not compiled_line.strip():
                         # Coconut adds blank lines (e.g. after function definitions) that don't come from any line in
                         #  the original code, and these shouldn't use up the line that the next compiled line is from

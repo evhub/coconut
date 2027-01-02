@@ -240,7 +240,9 @@ class TakeLook(IteratorLook):
         if expr is None:
             expr = self.head_expr
         if self.reads_head:
-            expr += " if TYPE_CHECKING or _coconut_type(" + self.item + ") is not _coconut.list else " + self.item
+            # (MyPy only knows that the condition is true from the type of _coconut.at_runtime)
+            at_type_checking = "not _coconut.at_runtime or TYPE_CHECKING" if self.matcher.comp.use_mypy_types else "TYPE_CHECKING"
+            expr += " if " + at_type_checking + " or _coconut_type(" + self.item + ") is not _coconut.list else " + self.item
         return self.head_var + " = " + expr
 
     def share(self, shared, view_rest):

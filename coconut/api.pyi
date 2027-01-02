@@ -47,7 +47,7 @@ def get_state(state: Optional[Command] | bool = None) -> Command:
 
 
 def cmd(
-    args: Text | bytes | Iterable,
+    args: Text | bytes | Iterable | None = None,
     *,
     state: Optional[Command] | bool = ...,
     argv: Iterable[Text] | None = None,

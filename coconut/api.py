@@ -75,14 +75,14 @@ def get_state(state=True):
         return state
 
 
-def cmd(cmd_args, **kwargs):
-    """Process command-line arguments."""
+def cmd(args=None, **kwargs):
+    """Process command-line arguments (those that the current program was run with by default)."""
     state = kwargs.pop("state", False)
     cmd_func = kwargs.pop("_cmd_func", "cmd")
     kwargs.setdefault("interact", False)
-    if isinstance(cmd_args, (str, bytes)):
-        cmd_args = cmd_args.split()
-    return getattr(get_state(state), cmd_func)(cmd_args, **kwargs)
+    if isinstance(args, (str, bytes)):
+        args = args.split()
+    return getattr(get_state(state), cmd_func)(args, **kwargs)
 
 
 def cmd_sys(*args, **kwargs):

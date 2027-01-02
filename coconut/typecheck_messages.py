@@ -186,7 +186,8 @@ custom_op_regex = re.compile(r"(?<!\w)_coconut_op((?:_U[0-9a-f]+)+)\b")
 # the names that Coconut gives the variables of where blocks and of the cases of case defs, type parameters below Python 3.12,
 #  and dotted functions, as in _coconut_where_x_0 for x (but not _coconut_case_match_to_0, which is what a case matches)
 scoped_name_regex = re.compile(r"(?<!\w)_coconut_(?:where|typevar|dotted|case(?!_match_(?:to|check)_\d|_def_exhaustiveness_check_))_(\w+?)_\d+\b", re.U)
-# (and of comprehensions that Coconut made out of map and filter, as in _coconut_comp_x or _coconut_comp_1_x for x)
+# (and of comprehensions that Coconut made out of map and filter, or whose variables it had to rename, as in _coconut_comp_x or
+#  _coconut_comp_1_x for x)
 comp_var_regex = re.compile(r"(?<!\w)_coconut_comp_(?:\d+_)?(?=[^\W\d])", re.U)
 
 # the checks that Coconut generates for type checkers to make sure that pattern-matching

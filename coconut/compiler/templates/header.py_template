@@ -3869,12 +3869,12 @@ class recursive_generator(_coconut_base_callable):
         self.reit_store = {empty_py_dict}
         _coconut_update_wrapper(self, func)
     def __call__(_coconut_self, *args, **kwargs):
-        key = (0, args, _coconut.frozenset(kwargs.items()) if kwargs else _coconut_no_kwargs)
         try:
+            key = (0, args, _coconut.frozenset(kwargs.items()) if kwargs else _coconut_no_kwargs)
             _coconut.hash(key)
         except _coconut.TypeError:
             try:
-                key = (1, _coconut.pickle.dumps(key, -1))
+                key = (1, _coconut.pickle.dumps((args, _coconut.sorted(kwargs.items())), -1))
             except _coconut.Exception:
                 raise _coconut.TypeError("recursive_generator() requires function arguments to be hashable or pickleable"){from_None}
         reit = _coconut_self.reit_store.get(key)

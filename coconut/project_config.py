@@ -58,7 +58,8 @@ deprecated_project_config_keys = {
 # PARSING:
 # -----------------------------------------------------------------------------------------------------------------------
 
-_table_header_regex = re.compile(r"^\s*\[\s*([^\[\]]+?)\s*\]\s*(?:#.*)?$")
+# (group 1 is only there for an array of tables, such as [[tool.mypy.overrides]])
+_table_header_regex = re.compile(r"^\s*(\[)?\[\s*([^\[\]]+?)\s*\](?(1)\])\s*(?:#.*)?$")
 _key_value_regex = re.compile(r"""^\s*([A-Za-z0-9_-]+|"[^"]*"|'[^']*')\s*=\s*(.*?)\s*$""")
 _simple_value_regex = re.compile(r"""^(true|false|[+-]?\d+|"(?:[^"\\]|\\.)*"|'[^']*')\s*(?:#.*)?$""")
 
@@ -91,7 +92,7 @@ def _fallback_parse_table(text, table, filepath):
     for line in text.splitlines():
         header_match = _table_header_regex.match(line)
         if header_match:
-            in_table = re.sub(r"\s*\.\s*", ".", header_match.group(1)) == header
+            in_table = not header_match.group(1) and re.sub(r"\s*\.\s*", ".", header_match.group(2)) == header
             continue
         if not in_table or not line.strip() or line.strip().startswith("#"):
             continue

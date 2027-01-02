@@ -57,7 +57,7 @@ from importlib import import_module
 
 from coconut.constants import CPYTHON
 from coconut.exceptions import CoconutException, CoconutWarning
-from coconut.util import native_filename, exiting_on_closed_output
+from coconut.util import native_filename, exiting_on_closed_output, split_lines
 from coconut.tracebacks import (
     compiled_code_section_regex,
     read_text,
@@ -527,7 +527,7 @@ def is_coconut_path(path):
 def register_lines(filename, code):
     """Make tracebacks and debuggers show the lines of the given code under the given filename that isn't a file."""
     # (an mtime of None stops linecache.checkcache from clearing the entry)
-    linecache.cache[filename] = (len(code), None, [to_native(line) for line in code.splitlines(True)], filename)
+    linecache.cache[filename] = (len(code), None, [to_native(line) for line in split_lines(code, keep_newlines=True)], filename)
 
 
 class SourceFile(object):

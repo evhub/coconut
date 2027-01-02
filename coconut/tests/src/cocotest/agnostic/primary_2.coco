@@ -2764,8 +2764,10 @@ def lazy_fmap_and_zip_test() -> bool:
         assert noted_gen(1) |> list == [(1,), {}]
         assert noted_gen(1, a=2) |> list == [(1,), {"a": 2}]
         assert noted_gen([1]) |> list == [([1],), {}]
+        assert noted_gen(b=[1], a=2) |> list == noted_gen(a=2, b=[1]) |> list == [(), {"a": 2, "b": [1]}]
     assert noted_gen(1) is noted_gen(1) is not noted_gen(1, a=2)
-    assert gen_calls == [((1,), {}), ((1,), {"a": 2}), (([1],), {})]
+    assert gen_calls == [((1,), {}), ((1,), {"a": 2}), (([1],), {}), ((), {"a": 2, "b": [1]})]
+    assert_raises(=> noted_gen(a=[=> 1]), TypeError, err_has="arguments to be hashable or pickleable")
     return True
 
 
@@ -4109,6 +4111,35 @@ def primary_test_2_part_2() -> bool:
     assert HasComps.coalesced == [1, 2] and HasComps.coalesced_set == s{1, 2} and HasComps.coalesced_dict == {1: 1, 2: 2}
     assert HasComps.nested == [[(1, 2)], [(2, 3)]] and HasComps.chains == [[1, 1], [2, 2]]
     assert [f(3) for f in HasComps.stmt_lambdas] == [(1, 3), (2, 3)]
+    # nor do those of the ones in a function with the variables around the function, or those of ones in other comprehensions with
+    #  the variables around those (which they would on Python 3.12+ if they kept their names)
+    def comps_in_func(x, xs):
+        def none_func() = None
+        def coalesced() = ([none_func() ?? x for x in xs], x)
+        def coalesced_set() = ({none_func() ?? x for x in xs}, x)
+        def coalesced_dict() = ({x: none_func() ?? x for x in xs}, x)
+        def stmt_lambdas() = ([(def (x) => x)(x) for x in xs], [(def (y) => (x, y))(3) for x in xs], x)
+        def outer_in_lambda():
+            ys = [x * 2 for x in xs]
+            return ys, map((. + x), xs) |> list, (def () => x)()
+        def outer_in_gen() = list(([(=> x)() for x in xs], x) for _ in xs)
+        def nested() = [[x for x in xs] + [x for _ in xs] for _ in (0,)]
+        return (coalesced(), coalesced_set(), coalesced_dict(), stmt_lambdas(), outer_in_lambda(), outer_in_gen(), nested())
+    assert comps_in_func(5, [1, 2]) == (
+        ([1, 2], 5),
+        (s{1, 2}, 5),
+        ({1: 1, 2: 2}, 5),
+        ([1, 2], [(1, 3), (2, 3)], 5),
+        ([2, 4], [6, 7], 5),
+        [([1, 2], 5), ([1, 2], 5)],
+        [[1, 2, 5, 5]],
+    )
+    def nested_comps(x) = [[x for x in (1, 2)] + [x for _ in (0,)] for _ in (0,)]
+    assert nested_comps(5) == [[1, 2, 5]]
+    def more_nested_comps(x):
+        def nested() = ([[[(=> x)() for x in (3, x)] + [x for _ in (0,)] for _ in (0,)] for x in (7, x)], [x for _ in (0,)])
+        return nested()
+    assert more_nested_comps(5) == ([[[3, 7, 7]], [[3, 5, 5]]], [5])
     class HasPartial:
         def f(self, x) = (self, x)
         g = f$(?, 1)
