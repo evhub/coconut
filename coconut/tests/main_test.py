@@ -8636,6 +8636,11 @@ print('{"generalDiagnostics": ["no threads"]}')
                         write(src_dir, "watch_test_pkg/unrelated.coco", "z: str = 1\n")
                         watch.wait_for("a saved file's errors", lambda: "unrelated.coco:1: error:" in watch.read_log()[seen[0]:])
                         assert "Checked" not in watch.read_log()[seen[0]:], watch.read_log()
+                        # what imports something that's deleted is checked again
+                        seen = [len(watch.read_log())]
+                        os.remove(os.path.join(src_dir, "watch_test_pkg", "middle.coco"))
+                        errors, checked = get_output(1)
+                        assert sorted(errors) == ["uses.coco:1", "watch_test_other.coco:1"], (errors, watch.read_log())
 
                         watch.stop(retcode=1)
             finally:
@@ -10951,17 +10956,68 @@ if __name__ == "__main__":
                 replace_file(new_coco + ".tmp", new_coco)
                 watch.wait_for("the file to be fine again", lambda: "Left unchanged" in watch.read_log())
 
-                # (what it was compiled to is still there)
+                call_python([new_py], assert_output="NEW", convert_to_import=False)
+
+                # what a file that's deleted or renamed was compiled to is deleted
                 os.remove(new_coco)
-                watch.wait_for("a warning about a deleted file", lambda: "was compiled from watched_new.coco, which doesn't exist" in watch.read_log())
+                watch.wait_for("what a deleted file was compiled to to be deleted", lambda: not os.path.exists(new_py))
+                watch.wait_for("a message about it", lambda: re.search(r"Deleted +\S*watched_new\.py \(since watched_new\.coco", watch.read_log()))
+                os.rename(main_coco, os.path.join(src_dir, "renamed.coco"))
+                watch.wait_for("what a renamed file was compiled to to be deleted", lambda: not os.path.exists(main_py))
+                watch.wait_for("a renamed file to be compiled", lambda: compiled(os.path.join(dest_dir, "renamed.py"), "third"))
 
                 watch.stop(retcode=1)
 
-            call_python([main_py], assert_output="THIRD", convert_to_import=False)
-            call_python([new_py], assert_output="NEW", convert_to_import=False)
+            assert compiled(sub_py, "sub")
+            assert os.path.exists(os.path.join(dest_dir, "__coconut__.py"))
+            call_python([os.path.join(dest_dir, "renamed.py")], assert_output="THIRD", convert_to_import=False)
         finally:
             # (on Windows, what --watch had started can still be using it for a moment after it's killed)
             retry_if_in_use(lambda: shutil.rmtree(watch_dir))
+
+    def test_watch_deletes_only_compiled(self):
+        # --watch only deletes what it's certain was compiled from a file that's gone
+        with using_temp_files({
+            "src/gone.coco": "x = 1\n",
+            "src/changed.coco": "x = 1\n",
+            "src/two.coco": "x = 1\n",
+            "src/two.coc": "x = 1\n",
+            "src/saved.coco": "x = 1\n",
+            "src/sub/first.coco": "x = 1\n",
+            "src/sub/second.coco": "x = 1\n",
+            "src/sub/in_python.py": "x = 1\n",
+            "src/old.coco": "x = 1\n",
+        }) as temp_dir:
+            src_dir = os.path.join(temp_dir, "src")
+
+            def compiled_files():
+                return sorted(
+                    os.path.relpath(os.path.join(dirpath, name), src_dir).replace(os.sep, "/")
+                    for dirpath, _, names in os.walk(src_dir) for name in names
+                    if name.endswith(".py") and name != "__coconut__.py"
+                )
+
+            # (with what was already gone before it started, which it can only warn about)
+            call_coconut([src_dir])
+            os.remove(os.path.join(src_dir, "old.coco"))
+            with running_watch([src_dir], os.path.join(temp_dir, "watch.log")) as watch:
+                with univ_open(os.path.join(src_dir, "changed.py"), "a") as changed:
+                    changed.write("y = 2\n")
+                os.remove(os.path.join(src_dir, "changed.coco"))
+                os.remove(os.path.join(src_dir, "two.coc"))
+                # (as an editor that saves by deleting the file first does)
+                os.remove(os.path.join(src_dir, "saved.coco"))
+                with univ_open(os.path.join(src_dir, "saved.coco"), "w") as saved:
+                    saved.write("x = 1\n")
+                watch.wait_for("a warning about a changed file", lambda: "changed.py, which was compiled from changed.coco, which doesn't exist" in watch.read_log())
+                assert compiled_files() == ["changed.py", "gone.py", "old.py", "saved.py", "sub/first.py", "sub/in_python.py", "sub/second.py", "two.py"]
+                assert "Deleted" not in watch.read_log(), watch.read_log()
+                for name in ("gone.coco", "two.coco", "sub/first.coco", "sub/second.coco"):
+                    os.remove(os.path.join(src_dir, *name.split("/")))
+                watch.wait_for("what's gone to be deleted", lambda: len(re.findall("^Deleted ", watch.read_log(), re.M)) == 4)
+                assert compiled_files() == ["changed.py", "old.py", "saved.py", "sub/in_python.py"]
+                assert watch.read_log().count("old.py, which was compiled from old.coco") == 1, watch.read_log()
+                watch.stop()
 
     if PY37:
         def test_kill_watch(self):

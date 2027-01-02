@@ -154,7 +154,7 @@ arguments.add_argument(
 arguments.add_argument(
     "-w", "--watch",
     action="store_true",
-    help="watch a directory and recompile on changes",
+    help="watch a directory and recompile on changes (and delete what was compiled from files that are deleted)",
 )
 
 arguments.add_argument(

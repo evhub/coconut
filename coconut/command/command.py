@@ -115,6 +115,8 @@ from coconut.util import (
     disabled_gc,
     discard_output,
     noop_ctx,
+    checksum,
+    retry_if_in_use,
     univ_open,
     get_ai_docs,
     get_source_encoding,
@@ -269,6 +271,7 @@ class Command(object):
     raise_errors = False  # whether to raise errors rather than showing them and exiting (as for compiling a module when it's imported)
     profile = False  # corresponds to --profile flag
     dest_to_source = {}  # maps compiled file paths to their Coconut source paths
+    watched_files = None  # with --watch, maps compiled file paths to (the paths of everything that's been compiled there, the checksum of what's there)
     dirs_missing_init = frozenset()  # the directories that --strict has already warned about not having an __init__
 
     prompt = Prompt()
@@ -700,10 +703,11 @@ class Command(object):
                     args.watch
                     or args.profile
                 )
+                self.watched_files = {} if args.watch else None
                 with self.running_jobs(exit_on_error=exit_on_error):
                     for kwargs in all_compile_path_kwargs:
                         filepaths += self.compile_path(**kwargs)
-                stale_paths = self.warn_stale_files(all_compile_path_kwargs)
+                stale_paths, _ = self.warn_stale_files(all_compile_path_kwargs)
 
                 # run type checking on compiled files
                 # (with --watch, files that don't compile get checked once they do)
@@ -976,8 +980,9 @@ class Command(object):
         return [destpath for destpath in destpaths if destpath is not None]
 
     def warn_stale_files(self, all_compile_path_kwargs, already_shown=()):
-        """Warn about what's still there from Coconut files that were deleted or renamed (other than what's in already_shown), which
-        can still be imported, in the directories that have just been compiled to, and return a set of all of it."""
+        """Delete (with --watch, if it's certain that nothing else is there; see delete_compiled_file) or warn about (other than what's
+        in already_shown) what's still there from Coconut files that were deleted or renamed, which can still be imported, in the
+        directories that have just been compiled to. Returns (the set of what's left, the list of what was deleted)."""
         source_dirs = OrderedDict()
         for kwargs in all_compile_path_kwargs:
             # (what's compiled in order to run it is in __coconut_cache__, where the import hook handles this)
@@ -987,6 +992,9 @@ class Command(object):
         stale_files = OrderedDict()
         for dest_dir in source_dirs:
             stale_files.update(stale_compiled_files_in(dest_dir, source_dirs[dest_dir]))
+        deleted = [path for path, source_path in stale_files.items() if self.delete_compiled_file(path, source_path)]
+        for path in deleted:
+            del stale_files[path]
         new_files = [(path, source_path) for path, source_path in stale_files.items() if path not in already_shown]
         if len(new_files) == 1:
             (path, source_path), = new_files
@@ -1003,7 +1011,41 @@ class Command(object):
                 ),
                 extra="if you deleted or renamed them, delete what they were compiled to too, since it can still be imported",
             )
-        return set(stale_files)
+        return set(stale_files), deleted
+
+    def note_compiled(self, destpath, codepath, compiled):
+        """With --watch, keep track of what's in a compiled file, and what it was compiled from, for delete_compiled_file."""
+        if self.watched_files is not None:
+            source_paths, _ = self.watched_files.get(fixpath(destpath), (frozenset(), None))
+            self.watched_files[fixpath(destpath)] = (source_paths | {os.path.abspath(codepath)}, checksum(compiled.encode(default_encoding)))
+
+    def delete_compiled_file(self, path, source_path):
+        """With --watch, delete what the given Coconut file, which is gone, was compiled to, but only if it's certain that that's all that
+        would be lost: we have to have compiled it (or found that it was up to date), nothing can have changed it since then, and
+        everything else that was compiled to the same path has to be gone too. Returns whether it was deleted."""
+        if self.watched_files is None:
+            return False
+        source_paths, compiled_checksum = self.watched_files.get(fixpath(path), (frozenset(), None))
+        try:
+            if (
+                os.path.abspath(source_path) not in source_paths
+                or os.path.basename(path) == "__coconut__.py"
+                # (a broken link could be to something that's only gone for now)
+                or any(os.path.lexists(old_path) for old_path in source_paths)
+                or os.path.islink(path)
+            ):
+                return False
+            with univ_open(path, "r") as opened:
+                compiled = opened.read()
+            if gethash(compiled) is None or checksum(compiled.encode(default_encoding)) != compiled_checksum:
+                return False
+            retry_if_in_use(lambda: os.remove(path))
+        except (OSError, IOError, ValueError):
+            logger.log_exc()
+            return False
+        del self.watched_files[fixpath(path)]
+        logger.show_tabulated("Deleted", showpath(path), "(since " + os.path.basename(source_path) + ", which it was compiled from, is gone).")
+        return True
 
     def coconut_files_in(self, source, exts=code_exts):
         """Get the paths of the Coconut files (or the ones with other exts) in the given file or folder (skipping hidden folders and
@@ -1282,6 +1324,7 @@ class Command(object):
                     logger.show_tabulated("Compiled", showpath(codepath), "without writing to file.")
                 else:
                     write_atomically(destpath, compiled)
+                    self.note_compiled(destpath, codepath, compiled)
                     self.remove_recorded_err(destpath)
                     logger.show_tabulated("Compiled to", showpath(destpath), ".")
                 if self.display:
@@ -2894,11 +2937,13 @@ class Command(object):
                 return
             while not compiled.empty():
                 to_check.append(compiled.get())
-            paths = sorted(set(path for path, _ in to_check))
+            # (what was compiled could have been deleted since then, as its source was)
+            paths = sorted(set(path for path, _ in to_check if path is not None and os.path.isfile(path)))
             project_paths.extend(path for path in paths if path not in project_paths)
             changed_paths.update(paths)
             with handling_type_checking_exceptions():
-                self.run_type_checking(paths, project_paths=[path for path in project_paths if os.path.isfile(path)])
+                if paths:
+                    self.run_type_checking(paths, project_paths=[path for path in project_paths if os.path.isfile(path)])
             # (only now, so that a file that's saved again while it's being checked doesn't change what its errors point to)
             for _, callback in to_check:
                 callback()
@@ -2931,10 +2976,14 @@ class Command(object):
                             type_check()
                         else:
                             time.sleep(watch_interval)
-                        # (editors can save a file by deleting it and then making it again)
-                        if removed_at[0] is not None and time.time() - removed_at[0] >= watch_removed_delay:
+                        # (editors can save a file by deleting it and then making it again, as can Git when it's checking something out)
+                        if removed_at[0] is not None and time.time() - removed_at[0] >= watch_removed_delay and not compiling:
                             removed_at[0] = None
-                            stale_paths = self.warn_stale_files(all_compile_path_kwargs, already_shown=stale_paths)
+                            # (if something that's gone comes back right as what it was compiled to is deleted, it gets compiled after that)
+                            with compile_lock:
+                                stale_paths, deleted = self.warn_stale_files(all_compile_path_kwargs, already_shown=stale_paths)
+                            # (what imports what was deleted could have errors now)
+                            changed_paths.update(deleted)
                 except KeyboardInterrupt:
                     interrupted[0] = True
                 finally:
