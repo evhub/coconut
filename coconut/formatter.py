@@ -2997,12 +2997,41 @@ class LineWrapper(object):
         text = render_tokens(tokens)
         if not self.fits(indent, tokens):
             new_lines = self.clause_lines(tokens, indent)
-            if new_lines is not None:
-                return new_lines
-            new_lines = self.right_hand_lines(tokens, indent)
+            if new_lines is None:
+                new_lines = self.pipeline_item_lines(tokens, indent)
+            if new_lines is None:
+                new_lines = self.right_hand_lines(tokens, indent)
             if new_lines is not None:
                 return new_lines
         return [indent + text]
+
+    def pipeline_item_lines(self, tokens, indent):
+        """Get the lines to split an item in brackets (with its comma, if it has one) into if its value, or what it's a lambda that
+        returns, is a pipeline that PipelineSplitter would split as the value of an assignment, as in
+
+            "names": (
+                people
+                |> map$(.name)
+                |> sorted
+            ),
+
+        or None."""
+        end = len(tokens) - (tokens[-1].kind == COMMA)
+        start = 0
+        for i in self.top_level_indices(tokens[:end], lambda tok: tok.kind == COLON or tok.text == "=" or tok.text in lambda_arrows):
+            start = i + 1
+        if start < end and tokens[start].text in ("*", "**"):
+            start += 1
+        # (a statement lambda can have any statements in it)
+        if self.top_level_indices(tokens[:start], lambda tok: tok.text in ("def", "lambda")) or not tokens[start:end] or not self.is_balanced(tokens):
+            return None
+        if PipelineSplitter.pipeline_steps(tokens[start:end]) is None:
+            return None
+        head = render_tokens(tokens[:start])
+        opening = head + ("" if not head or head.endswith(("=", "*")) else " ") + "("
+        if not self.fits(indent, tokens[:start], " ("):
+            return None
+        return [indent + opening] + self.body_lines(tokens[start:end], indent + indent_unit) + [indent + ")" + render_tokens(tokens[end:])]
 
     def clause_value_start(self, tokens):
         """If tokens are a clause of a comprehension (or the if of a conditional expression) that's split by adding parentheses

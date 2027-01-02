@@ -691,6 +691,7 @@ duplicate data field 'x' (line 1)
         ("reduce$(+, xs)", "an operator function needs its own parentheses ('(+)')"),
         ("f(x, or)", "an operator function needs its own parentheses ('(or)')"),
         ("f(is  not, x)", "an operator function needs its own parentheses ('(is not)')"),
+        ("max(xs, key=-)", "an operator function needs its own parentheses ('(-)')"),
         ("ops = {\"+\": +, \"-\": -}", "an operator function needs its own parentheses ('(+)')"),
         ("x = xs[-]", "expected an expression after '-'"),
         ("x = [<, 1]", "an operator function needs its own parentheses ('(<)')"),
@@ -793,6 +794,9 @@ duplicate data field 'x' (line 1)
         ("f = (1 matches .)", "expected a pattern after 'matches' (an operator section of 'matches' can only leave out the value, as in '(. matches <pattern>)')"),
         ("ys = filter$(x matches ., xs)", "expected a pattern after 'matches' (an operator section of 'matches' can only leave out the value"),
         # (class patterns match a single item, so they can't be one side of a split pattern on their own)
+        ("match int(a) + [b] in x: pass", "a pattern for one item needs brackets around it (as in '[int(a)] + [b]')"),
+        ("match str(a) + str(b) in x if len(b) == 1:\n    pass", "a pattern for one item needs brackets around it (as in '[str(a)] + [str(b)]')"),
+        ("match a + b in x if a in y: pass", "the patterns on both sides of '+' are names"),
         ("Comment(text) + _ = [x]", "the patterns on both sides of '+' have to match sequences, so a pattern for one item needs brackets around it (as in '[Comment(text)] + _')"),
         ("match xs:\n    case A(a) :: rest:\n        pass", "so a pattern for one item needs brackets around it (as in '[A(a)] :: rest') (line 2)"),
         ("match rest + A(B(1), b) in xs:\n    pass", "so a pattern for one item needs brackets around it (as in 'rest + [A(B(1), b)]')"),
@@ -1344,6 +1348,7 @@ duplicate data field 'x' (line 1)
         ("data Point = Point(x, \\(y), 'z')", r"use 'data Point(x, \(y), 'z')' instead of 'data Point = Point(x, \(y), 'z')'"),
         ("data Shape = Circle(r) | Square(s)", "for a data type with several variants, use 'union Shape:' with a 'data Variant(fields)' line for each one"),
         ("for x in 0 to len(xs):\n    pass", "for the numbers from 0 to len(xs), use 'range(0, len(xs) + 1)'"),
+        ("g = .a.method(1, ?)", "which the implicit partial '.a.method(...)' isn't (use a lambda instead, as in '(obj, arg) => obj.a.method(..., arg)')"),
         ("g = obj.method(1, ?)", "'?' can only be a placeholder in partial application (use 'obj.method$(...)' instead of 'obj.method(...)')"),
         ("match x:\n    case int n:\n        pass", "use 'int(n)' to match an instance of 'int' and call it 'n'"),
         ("match x:\n    case Point p:\n        pass", "use 'Point() as p' to match an instance of 'Point' and call it 'p'"),
@@ -2747,11 +2752,16 @@ def test_other_language_errors() -> bool:
     parse_block = parse_with_state$(?, "block")
     bracketed_where_msg = "'where:' can't go inside brackets (put it at the end of the whole statement, after the last bracket, as in 'x = [y] where:')"
     function_type_err = "the parameters of a function type can't have names or defaults, only types (as in '(int) -> int'; to give them names or defaults, use a typing.Protocol with a '__call__' method)"
+    union_arrow_err = "a function type in a '|' needs its own parentheses, as in 'int | (str -> int)'"
     for bad_code, expected_msg, suggestion in (
         ("match x:\n    case (x: int, y): pass", "patterns can't have type annotations (use 'int(x)' to match an instance of 'int' and call it 'x') (line 2)", ("x: int", "int(x)")),
         ("match x:\n    case Circle(r: float): pass", "patterns can't have type annotations (use 'float(r)' to match an instance of 'float' and call it 'r') (line 2)", ("r: float", "float(r)")),
         ("y = match x:\n    case n: int = 1", "patterns can't have type annotations (use 'int(n)' to match an instance of 'int' and call it 'n') (line 2)", ("n: int", "int(n)")),
         # types and definitions
+        ("type F = int | str -> int", union_arrow_err + " (line 1)", None),
+        ("x: int | None | (**P) -> int", union_arrow_err + " (line 1)", None),
+        ("def f(\n    x: str | (int; str) -> int,\n) = x", union_arrow_err + " (line 2)", None),
+        ("def f(x) -> int | str -> int = x", union_arrow_err + " (line 1)", None),
         ("def f(x: int): int[] = [x]", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(...) -> int[] = ...' (line 1)", (": int[]", " -> int[]")),
         ("def f[T](x: T): T? = x", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(...) -> T? = ...' (line 1)", (": T?", " -> T?")),
         ("def f(x: (int, str)): dict[str, list[int]][] = x", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(...) -> dict[str, list[int]][] = ...' (line 1)", (": dict[str, list[int]][]", " -> dict[str, list[int]][]")),
@@ -3088,6 +3098,10 @@ def test_other_language_errors() -> bool:
         ("y = match x:\n    case n where n > 0 = 1", "use 'if' instead of 'where' for a case's guard (as in 'case n if n > 0 = <result>') (line 2)", ("where", "if")),
         ("match x:\n    case Some x: pass", "use 'Some() as x' to match an instance of 'Some' and call it 'x' (or 'Some(x)' to match its first field) (line 2)", ("Some x", "Some() as x")),
         ("match x:\n    case int n: pass", "use 'int(n)' to match an instance of 'int' and call it 'n' (line 2)", ("int n", "int(n)")),
+        ("def f[**P](g: **P -> int) = g", "the parameters of a function type with a '**' need parentheses around them, as in '(**P) -> ...' (line 1)", ("**P ->", "(**P) ->")),
+        ("type F[**P] = (**P -> int) -> int", "the parameters of a function type with a '**' need parentheses around them, as in '(**P) -> ...' (line 1)", ("**P ->", "(**P) ->")),
+        ("def f[**P](x) -> (**P -> int) -> int = x", "the parameters of a function type with a '**' need parentheses around them, as in '(**P) -> ...' (line 1)", ("**P ->", "(**P) ->")),
+        ("type F[*Ts] = (*Ts -> int)", "the parameters of a function type with a '*' need parentheses around them, as in '(*Ts) -> ...' (line 1)", ("*Ts ->", "(*Ts) ->")),
         ("y = match x:\n    case Cons x xs = x", "a class pattern's arguments go in parentheses (as in 'Cons(x, xs)') (line 2)", ("Cons x xs", "Cons(x, xs)")),
         ("match x:\n    case 1 && y: pass", "use 'and' instead of '&&' (line 2)", ("&&", "and")),
         ("f = \\x y -> x + y", "a lambda with more than one parameter needs parentheses and commas (as in '(x, y) => ...') (line 1)", None),
@@ -4295,6 +4309,9 @@ def test_data_pattern_fields() -> bool:
         ("data Pair(a, b)\nmatch input():\n    case Pair(1): pass\n    case Pair(1, 2): pass\n    case class Pair(): pass", ["leaves out the required field 'b'", "(line 3)", "\n       ^~~~~~~/"]),
         ("data Pair(a, b)\nmatch input():\n    case class Pair(1): pass\n    case Pair(1): pass", ["leaves out the required field 'b'", "(line 4)"]),
         ("data Pair(a, b)\nmatch input():\n    case Pair([1, 2]): pass\n    case Pair(1, 2): pass\n    case Pair(): pass", ["leaves out the required field 'b'", "(line 3)"]),
+        # (and for unions, which don't have fields of their own)
+        ("union Lit:\n    data Num(n: int)\nmatch Lit(1) in input(): pass", ["pattern 'Lit(...)' always raises a TypeError", "since 'Lit' is a union", "(line 3)", "\n        ^~~~~~/"]),
+        ("union Ty:\n    union Lit:\n        data Num(n: int)\ndata Box(lit: Lit)\nmatch Box(Lit(1)) in input(): pass", ["since 'Lit' is a union", "(line 5)", "\n            ^~~~~~/"]),
         # (and for type aliases for what isinstance can't check for)
         ("type Ints = list[int]\nmatch [Ints() as x] in input(): pass", ["pattern for the type alias 'Ints' always raises a TypeError, since type arguments can't be checked (use 'list' rather than 'list[int]' in the type alias)", "(line 2)", "\n         ^~~~/"]),
         ("type Ints = (dict[str, int] | None)\nmatch class Ints() in input(): pass", "use 'dict' rather than 'dict[str, int]'"),
@@ -4332,6 +4349,14 @@ def test_data_pattern_fields() -> bool:
         "@ident\ndata Atom(value)\nmatch Atom(1, 2) in input(): pass",
         "if input():\n    data Atom(value)\nelse:\n    data Atom(a, b)\nmatch Atom(1, 2) in input(): pass",
         "from q import Atom\nmatch Atom(1, 2) in input(): pass",
+        # (unions that could have a __match_args__, and what might not be the union)
+        "union Lit:\n    data Num(n: int)\nmatch Lit() in input(): pass",
+        "union Lit:\n    data Num(n: int)\n    with:\n        __match_args__ = ('val',)\n        val = 1\nmatch Lit(1) in input(): pass",
+        "union Lit from int:\n    data Num(n: int)\nmatch Lit(1) in input(): pass",
+        "import q\nunion Lit from q.Base:\n    data Num(n: int)\nmatch Lit(1) in input(): pass",
+        "union Lit:\n    data Num(n: int)\nLit.__match_args__ = ('n',)\nmatch Lit(1) in input(): pass",
+        "union Lit:\n    data Num(n: int)\ndef f(x, Lit) = x matches Lit(1)",
+        "def f(x):\n    Lit = int\n    return x matches Lit(1)\nunion Lit:\n    data Num(n: int)",
         # (type aliases that isinstance can check for, at least for some values, or that might be something else)
         "type IntOrInts = int | list[int]\nmatch IntOrInts() in input(): pass",
         "type Opt[T] = T | None\nmatch Opt() in input(): pass",
@@ -4375,6 +4400,17 @@ def test_same_named_data_types() -> bool:
         "data Atom(a, b)\nxs = [1 for Atom in (int, str) if input() matches Atom()]",
         "data Atom(a, b)\ndef f(x):\n    def g() = x matches Atom(1)\n    data Atom(value)\n    return g()",
         "data Atom(a, b)\ndef f(x):\n    from q import Atom\n    return x matches Atom(1)",
+        # (where a pattern gives a value the name of what's a type somewhere else, or might not be one)
+        "def g():\n    data Atom(value)\n    return Atom\ndef f(x):\n    match x:\n        case (Atom, y): return Atom, y",
+        "def g():\n    class Atom\n    return Atom\ndef f(x):\n    match x:\n        case (Atom, y): return Atom, y",
+        "def g():\n    type Atom = list\n    return Atom\ndef f(x):\n    match x:\n        case (Atom, y): return Atom, y",
+        "class Foo:\n    class Atom\n    def f(self, x):\n        match x:\n            case (Atom, y): return Atom, y",
+        "class Atom\ndef g(Atom):\n    def f(x):\n        match x:\n            case (Atom, y): return Atom, y\n    return f, Atom",
+        "class Atom\ndef g(x):\n    for Atom in x:\n        print(Atom)\n    def f(x):\n        match x:\n            case (Atom, y): return Atom, y\n    return f, Atom",
+        "def g(x):\n    class Atom\n    if x:\n        Atom = x\n    def f(x):\n        match x:\n            case (Atom, y): return Atom, y\n    return f, Atom",
+        "def g(x):\n    class Atom\n    def f(x):\n        match x:\n            case (Atom, y): return Atom, y\n    Atom = f(x)\n    return f, Atom",
+        "from q import deco\n@deco\nclass Atom\ndef f(x):\n    match x:\n        case (Atom, y): return Atom, y",
+        "from q import Meta\nclass Atom(metaclass=Meta)\ndef f(x):\n    match x:\n        case (Atom, y): return Atom, y",
     ):
         assert parse(good_code), good_code
     for bad_code, expected in (
@@ -4389,8 +4425,25 @@ def test_same_named_data_types() -> bool:
         ("class Foo:\n    data Atom(value)\ndata Pair(a, b)\nmatch Pair(1) in input(): pass", leaves_out),
         # (where the pattern makes the name something else)
         ("data Atom(value)\ndef f(x):\n    match x:\n        case Atom: return 1", "to match an instance of 'Atom', use 'Atom(value)'"),
+        ("data Atom(value)\ndef f(x):\n    match x:\n        case Atom as y: return y", "to match an instance of 'Atom', use 'Atom(value)'"),
+        ("type Atom = int | str\ndef f(x):\n    match x:\n        case Atom as y: return y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("union Atom:\n    data A(x)\n    data B\ndef f(x):\n    match x:\n        case Atom as y: return y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("class Atom\ndef f(x):\n    match x:\n        case Atom as y: return y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("from dataclasses import dataclass\n@dataclass\nclass Atom:\n    value: int\ndef f(x):\n    match x:\n        case Atom as y: return y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("class Atom\ndef f(x):\n    match x:\n        case (Atom, y): return Atom, y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("def g():\n    class Atom\n    def f(x):\n        match x:\n            case (Atom, y): return Atom, y\n    return f, Atom", "to match an instance of 'Atom', use 'Atom()'"),
+        ("def g(x):\n    class Atom\n    match x:\n        case (Atom, y): return Atom, y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("from functools import total_ordering\n@total_ordering\nclass Atom\ndef f(x):\n    match x:\n        case (Atom, y): return Atom, y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("def g(Atom) = Atom\nclass Atom\ncase def f:\n    case(Atom, y) = (Atom, y)", "to match an instance of 'Atom', use 'Atom()'"),
+        ("type Atom[T] = list[T]\ndef f(x):\n    match x:\n        case Atom(): return 1", "(use 'list' rather than 'list[T]' in the type alias)"),
     ):
         assert_raises(=> parse(bad_code), CoconutStyleError, err_has=expected)
+    # (a name that isn't a type still makes the cases after it unreachable)
+    for start, expected in (
+        ("class Atom\ndef f(x):", "to match an instance of 'Atom', use 'Atom()'"),
+        ("class Atom\ndef f(Atom):", "irrefutable pattern makes the remaining cases unreachable"),
+    ):
+        assert_raises(=> parse(start + "\n    match 1:\n        case Atom: return 1\n        case _: return 2"), CoconutStyleError, err_has=expected)
 
     # what type checkers see is the same as if all of the names were different
     code_template = """
@@ -7225,7 +7278,16 @@ class C(B):
         ("f$(?, y) <?| x", "(None if x is None else (f)(x, y))"),
         ("x |> f$(a=?)", "f(a=x)"),
         ("g(x) |?> f$(?, g(y))", "(None if (__coconut_none_coalesce_0__ := g(x)) is None else (f)(__coconut_none_coalesce_0__, g(y)))"),
+        # (making these functions doesn't do anything else, so it doesn't matter when they're made)
+        ("g(x) |> f$(?, .[0])", "(f)(g(x), _coconut.operator.itemgetter((0)))"),
+        ("g(x) |> f$(?, key=(. > 2))", "(f)(g(x), key=(_coconut_complex_partial(_coconut.operator.gt, {1: 2}, 2, ())))"),
+        ("g(x) |> f$(?, f$(1))", "(f)(g(x), _coconut_partial(f, 1))"),
+        ("g(x) |> f$(?, (len ..> h))", "(f)(g(x), (_coconut_base_compose(len, (h, 0, False))))"),
+        ("g(x) |> f$(?, (+))", "(f)(g(x), (_coconut.operator.add))"),
         # (what's after the ? is evaluated first in all of these)
+        ("g(x) |> f$(?, .[h()])", "(_coconut_complex_partial(f, {1: _coconut.operator.itemgetter((h()))}, 2, ()))(g(x))"),
+        ("g(x) |> f$(?, f$(h()))", "(_coconut_complex_partial(f, {1: _coconut_partial(f, h())}, 2, ()))(g(x))"),
+        ("g(x) |> f$(?, f$(*y))", "(_coconut_complex_partial(f, {1: _coconut_partial(f, *y)}, 2, ()))(g(x))"),
         ("g(x) |> f$(?, g(y))", "(_coconut_complex_partial(f, {1: g(y)}, 2, ()))(g(x))"),
         ("g(x) |> f$(?, y.z)", "(_coconut_complex_partial(f, {1: y.z}, 2, ()))(g(x))"),
         ("x + 1 |> f$(?, g(y))", "(_coconut_complex_partial(f, {1: g(y)}, 2, ()))(x + 1)"),
@@ -7246,6 +7308,10 @@ class C(B):
         ("x[0] |>= f$(?, g(y))", "x[0] = (_coconut_complex_partial(f, {1: g(y)}, 2, ()))(x[0])"),
     ):
         assert parse("def h(x, y):\n    " + placeholder_pipe, "block") == "def h(x, y):\n    " + placeholder_call + "\n", placeholder_pipe
+    # (type checkers see some functions as lambdas)
+    for key_func, is_call in ((".x", True), ("(=> _ + g())", True), ("def ((a, b)) => b", True), ("(. matches int())", True), (".m(g())", False), ("def (x, y=g()) => x", False)):
+        key_pipe_out = parse("def g() = []\nx = g() |> sorted$(?, key=" + key_func + ")", "sys")
+        assert ("(sorted)(g(), key=" in key_pipe_out) is is_call, key_pipe_out
     # (including a name that calls could reassign)
     for placeholder_pipe in ("g() |> f$(?, y)", "y |> f$(?, g())"):
         for reassigns, has_partial in (("global x, y\n    y += 1", True), ("y = 1", False)):
@@ -16660,6 +16726,23 @@ z = 1  #6
         text.split(",")))))  #2
 """,
         ),
+        # (names from a where statement say where they came from too)
+        (
+            """xs = [
+    f(a - b, c + b),
+    f(a + d, c - d),
+] where:
+    b = f(a)
+    d = f(c)
+""",
+            """_coconut_where_b_0 = f(a)  #5
+_coconut_where_d_0 = f(c)  #6
+
+xs = [  #1
+    f(a - _coconut_where_b_0, c + _coconut_where_b_0),  #2
+    f(a + _coconut_where_d_0, c - _coconut_where_d_0)]  #3
+""",
+        ),
         # (as do sections that are put into a comprehension)
         (
             """def f(xs) = (
@@ -17313,6 +17396,7 @@ def test_typecheck_messages() -> bool:
         ('Type "_coconut_mul_func" and "_coconut.operator._coconut_minus_func"', 'Type "(*)" and "(-)"'),
         ('"lift[_coconut_bool_and_func]" and "_coconut_bool_or_func"', '"lift[(and)]" and "(or)"'),
         ('Type "_coconut_is_not_none" and "_coconut.operator._coconut_is_not_func"', 'Type "(. is not None)" and "(is not)"'),
+        ('Type "_coconut_in_func" and "__coconut__._coconut_not_in_func"', 'Type "(in)" and "(not in)"'),
         ('"Overload[(_x: _T@_coconut_comma_op) -> Tuple[_T@_coconut_comma_op]]"', '"Overload[(_x: _T) -> Tuple[_T]]"'),
         ('"_coconut_anon_namedtuple_1a_4b_c2[int, list[str]]" and "_coconut_anon_namedtuple_1x"', '"(a: int, b_c2: list[str])" and "(x)"'),
         ('"_coconut_updater" and "_coconut_frozendict[str, int]" and "__coconut__._coconut_map[int]"', '"update section" and "frozendict[str, int]" and "map[int]"'),
@@ -19702,6 +19786,11 @@ def test_formatter() -> bool:
         # (a line of parameters that gets a comma at the end is split at the same time)
         ("def f(\n    first:\n    int, second: int, third_arg: int = 1\n):\n    pass\n", "def f(\n    first:\n    int,\n    second: int,\n    third_arg: int = 1,\n):\n    pass\n"),
         ("y = f(first, second, third, fourth_arg_x1)  # type: ignore\n", "y = f(first, second, third, fourth_arg_x1)  # type: ignore\n"),
+        # (pipelines that are one of several items in brackets, or in one, go in parentheses)
+        ("x = {'names': people |> map$(.name) |> sorted, 'number': 1}\n", "x = {\n    'names': (\n        people |> map$(.name) |> sorted\n    ),\n    'number': 1,\n}\n"),
+        ("x = f(1, key=all_people |> map$(.name) |> sorted)\n", "x = f(\n    1,\n    key=(\n        all_people\n        |> map$(.name)\n        |> sorted\n    ),\n)\n"),
+        ("x = [1, *the_people |> map$(.name) |> sorted]\n", "x = [\n    1,\n    *(\n        the_people\n        |> map$(.name)\n        |> sorted\n    ),\n]\n"),
+        ("x = f(1, xs => the_people |> g |> h |> sorted)\n", "x = f(\n    1,\n    xs => (\n        the_people |> g |> h |> sorted\n    ),\n)\n"),
     ):
         assert format_code(code, line_length=40) == formatted, (code, format_code(code, line_length=40), formatted)
     if not PY2:

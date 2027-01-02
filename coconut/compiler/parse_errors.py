@@ -826,10 +826,11 @@ def misread_names_message(original, loc, name, is_undefined):
 def_with_colon_type_re = lazy_regex(r"(?:(?:async|match|addpattern|copyclosure|recursive)[ \t]+)*def[ \t]+[^\W\d][\w.]*[ \t]*(?:\[(?:[^\[\]]|\[[^\[\]]*\])*\][ \t]*)?\((?:[^()]|\([^()]*\))*\)[ \t]*:[ \t]*\Z", re.U)
 
 
-def misread_type_message(original, loc, name, data_type_fields={}):
+def misread_type_message(original, loc, name, data_type_fields={}, is_other_type=False):
     """If the name of a type that's being assigned to at loc is there because of a type written as in another language, as in
     'def f(x: int): int = x', or a pattern that was meant to match instances of it, as in 'case int:', get (the message,
-    suggestion, what identifies the mistake), or else None. data_type_fields has the fields of the known data types, if known."""
+    suggestion, what identifies the mistake), or else None. data_type_fields has the fields of the known data types, if known, and
+    is_other_type is whether the name is that of a union, type alias, or class."""
     is_builtin = name in builtin_type_names
     if not (is_builtin or name[:1].isupper()) or not original.startswith(name, loc):
         return None
@@ -849,7 +850,7 @@ def misread_type_message(original, loc, name, data_type_fields={}):
             None,
             ("return type", code_start),
         )
-    if (is_builtin or name in data_type_fields) and re.match(r"case\b", code) and in_pattern(original, loc) and re.search(r"(?:case|[(\[,|])[ \t\x0c]*\Z", code_before) and re.match(r"[ \t\x0c]*(?:[:,)\]=|]|if\b)", original[loc + len(name):]):
+    if (is_builtin or is_other_type or name in data_type_fields) and re.match(r"case\b", code) and in_pattern(original, loc) and re.search(r"(?:case|[(\[,|])[ \t\x0c]*\Z", code_before) and re.match(r"[ \t\x0c]*(?:[:,)\]=|]|(?:if|as)\b)", original[loc + len(name):]):
         # (a data pattern has to match all of the data type's fields)
         pattern = name + "(" + ", ".join(data_type_fields.get(name) or ()) + ")"
         return (
@@ -1430,7 +1431,7 @@ bare_split_re = lazy_regex(
 class_pattern_re = r"[^\W\d][\w.]*\((?:[^()]|\([^()]*\))*\)"
 class_split_re = lazy_regex(
     r"(?:^match[ \t]+|^|(?<=[(\[,])|(?<=[(\[,][ \t]))[ \t]*(?:(" + class_pattern_re + r")|([^\W\d]\w*))([ \t]*(::|\+)[ \t]*)"
-    r"(?:(" + class_pattern_re + r")|([^\W\d]\w*))(?![\w.(\[{])",
+    r"(?:(" + class_pattern_re + r")|([^\W\d]\w*|\[[^\[\]]*\]))(?![\w.(\[{])",
     re.U,
 )
 # a split pattern with a starred name in the sequence pattern on at least one side, as in '[first, *_] + [last]'
@@ -3477,6 +3478,45 @@ def function_type_message(original, endpoint):
     return None
 
 
+# the parameters of a function type that start with a * or ** and aren't in parentheses, as in '**P -> int'
+starred_function_type_re = lazy_regex(r"(?:[(\[,:=|]|->)[ \t\x0c]*((\*\*?)[ \t]*([^\W\d][\w.]*))[ \t\x0c]*->", re.U)
+
+
+def starred_function_type_message(original, endpoint):
+    """Get (message, where it points, suggestion) for the parameters of a function type not being in parentheses, as in
+    'f: **P -> int', on the line that parsing stopped on, or None."""
+    line_start, line_end = line_bounds(original, endpoint)
+    for match in starred_function_type_re.finditer(original, line_start, line_end):
+        if match.start(1) <= endpoint and is_in_type(original, match.start(1)):
+            params = match.group(2) + match.group(3)
+            return (
+                "the parameters of a function type with a '" + match.group(2) + "' need parentheses around them, as in '(" + params + ") -> ...'",
+                match.start(1),
+                (match.group(1) + original[match.end(1):match.end()], "(" + params + ") ->"),
+            )
+    return None
+
+
+# what ends with an operand of a '|' in a type, such as 'int | str'
+type_union_operand_re = lazy_regex(r"\|[ \t\x0c]*(?![ \t\x0c|>])([^,;:=|>]+)\Z", re.U)
+
+
+def function_type_in_union_message(original, endpoint):
+    """Get (message, where it points) for a function type without parentheses around it after a '|' that parsing stopped in or
+    at the arrow of, as in 'x: int | str -> int', or None."""
+    arrow_match = re.match(r"[^=\n\x0c]*?->", original[endpoint:])
+    if arrow_match is None:
+        return None
+    arrow_loc = endpoint + arrow_match.end() - len("->")
+    open_index = unclosed_bracket(original, arrow_loc)
+    start = code_line_at(original, arrow_loc)[0] if open_index is None else open_index + 1
+    before = original[start:arrow_loc].rstrip(" \t\x0c")
+    operand_match = type_union_operand_re.search(top_level_text(before))
+    if operand_match is None or not is_in_type(original, arrow_loc):
+        return None
+    return "a function type in a '|' needs its own parentheses, as in 'int | (str -> int)'", start + operand_match.start(1)
+
+
 def lambda_stmt_message(params, assignment, in_parens=False):
     """Get the message for a lambda with the given parameters that isn't a statement lambda but has a statement that starts
     with the given assignment in its body."""
@@ -4762,9 +4802,9 @@ def unparenthesized_left_section_message(original, endpoint):
     return ("an operator implicit partial needs its own parentheses (" + quoted_section(operand + ".") + ")", dot_loc)
 
 
-# an operator (that has an operator function) that's all of an item in some brackets, up to where it ends
+# an operator (that has an operator function) that's all of an item in some brackets, or its value, as in 'f(key=+)', up to where it ends
 lone_operator_re = lazy_regex(
-    r"[\[({,:][ \t\x0c]*(" + "|".join(re.escape(op) for op in section_ops if op != "?")
+    r"(?:[\[({,:]|(?<=[\w \t])=)[ \t\x0c]*(" + "|".join(re.escape(op) for op in section_ops if op != "?")
     + r"|(?:not[ \t]+in|is[ \t]+not|and|or|in|is|not)(?!\w))[ \t\x0c]*(?=[,)\]}])",
     re.U,
 )
@@ -4917,8 +4957,8 @@ def update_next_to_args_message(original, endpoint):
 
 def match_in_pattern_at(original, endpoint):
     """If the parser stopped at the start of the block of a 'match <pattern> in <value>:', which it does when it couldn't parse
-    the pattern, since the header also parses as that of a 'match <value>:' block of 'case' blocks, get (where the pattern
-    starts, where it ends), or None."""
+    the pattern, since the header also parses as that of a 'match <value>:' block of 'case' blocks (or, if it ends with a
+    guard, which those can't have, at the ':'), get (where the pattern starts, where it ends), or None."""
     code_start = line_loc_of(original, endpoint)
     if code_start is None:
         return None
@@ -4928,7 +4968,7 @@ def match_in_pattern_at(original, endpoint):
             return None
     #  (with its block on the same line, as in 'match x in xs: pass')
     else:
-        header_start, header_line = code_start, original[code_start:endpoint]
+        header_start, header_line = code_start, original[code_start:endpoint + original.startswith(":", endpoint)]
     header_match = re.match(r"[ \t" + indent_chars + r"]*match\b(.*?[^\w.])in\b.*(?<!:):[ \t\x0c" + indent_chars + r"]*\Z", strip_comment(top_level_text(header_line)), re.U)
     return None if header_match is None else (header_start + header_match.start(1), header_start + header_match.end(1))
 
@@ -7537,7 +7577,12 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("'" + op + "' can't have a space in it", spaced_op_match.start(), (spaced_op_match.group(0), op))
 
     # names for the parameters of a function type, as in 'x: (a: int) -> int', or a 'case def' signature on its own
-    message_and_loc = type_signature_message(original, endpoint) or function_type_message(original, endpoint)
+    message_and_loc = (
+        type_signature_message(original, endpoint)
+        or starred_function_type_message(original, endpoint)
+        or function_type_message(original, endpoint)
+        or function_type_in_union_message(original, endpoint)
+    )
     if message_and_loc is not None:
         return message_and_loc
 
@@ -7694,6 +7739,15 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 "'?' can only be a placeholder in partial application (use '" + func + "$(...)' instead of '" + func + "(...)')",
                 endpoint,
                 (original[func_match.start(1):open_index + 1], func + "$("),
+            )
+        # (or in a method call that's an implicit partial, as in '.f(1, ?)')
+        method_match = re.search(r"(?:\.[^\W\d]\w*)+[ \t]*\Z", original[:open_index], re.U) if open_index is not None and original[open_index] == "(" else None
+        if method_match and not expr_end_re.search(original, 0, method_match.start()):
+            method = method_match.group(0).strip()
+            return (
+                "'?' can only be a placeholder in partial application, which the implicit partial '" + method + "(...)' isn't"
+                " (use a lambda instead, as in '(obj, arg) => obj" + method + "(..., arg)')",
+                endpoint,
             )
 
     # a union whose header is wrong, as in 'union Shape' without its ':' or 'union Shape(Base):', or any other definition
@@ -7907,7 +7961,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if assign_def_message is not None:
         return assign_def_message
 
-    # an operator function without its own parentheses, as in 'reduce(+, xs)' or 'f(x, and)'
+    # an operator function without its own parentheses, as in 'reduce(+, xs)', 'f(x, and)', or 'f(key=+)'
     lone_op_message = lone_operator_message(original, endpoint)
     if lone_op_message is not None:
         return lone_op_message

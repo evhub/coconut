@@ -52,6 +52,8 @@ op_func_symbols = {
     "eq": "==",
     "ne": "!=",
     "is_not": "is not",
+    "in": "in",
+    "not_in": "not in",
     "bool_and": "and",
     "bool_or": "or",
 }
