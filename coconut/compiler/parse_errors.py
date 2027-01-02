@@ -3477,6 +3477,26 @@ def function_type_message(original, endpoint):
     return None
 
 
+# what ends with an operand of a '|' in a type, such as 'int | str'
+type_union_operand_re = lazy_regex(r"\|[ \t\x0c]*(?![ \t\x0c|>])([^,;:=|>]+)\Z", re.U)
+
+
+def function_type_in_union_message(original, endpoint):
+    """Get (message, where it points) for a function type without parentheses around it after a '|' that parsing stopped in or
+    at the arrow of, as in 'x: int | str -> int', or None."""
+    arrow_match = re.match(r"[^=\n\x0c]*?->", original[endpoint:])
+    if arrow_match is None:
+        return None
+    arrow_loc = endpoint + arrow_match.end() - len("->")
+    open_index = unclosed_bracket(original, arrow_loc)
+    start = code_line_at(original, arrow_loc)[0] if open_index is None else open_index + 1
+    before = original[start:arrow_loc].rstrip(" \t\x0c")
+    operand_match = type_union_operand_re.search(top_level_text(before))
+    if operand_match is None or not is_in_type(original, arrow_loc):
+        return None
+    return "a function type in a '|' needs its own parentheses, as in 'int | (str -> int)'", start + operand_match.start(1)
+
+
 def lambda_stmt_message(params, assignment, in_parens=False):
     """Get the message for a lambda with the given parameters that isn't a statement lambda but has a statement that starts
     with the given assignment in its body."""
@@ -7537,7 +7557,11 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
         return ("'" + op + "' can't have a space in it", spaced_op_match.start(), (spaced_op_match.group(0), op))
 
     # names for the parameters of a function type, as in 'x: (a: int) -> int', or a 'case def' signature on its own
-    message_and_loc = type_signature_message(original, endpoint) or function_type_message(original, endpoint)
+    message_and_loc = (
+        type_signature_message(original, endpoint)
+        or function_type_message(original, endpoint)
+        or function_type_in_union_message(original, endpoint)
+    )
     if message_and_loc is not None:
         return message_and_loc
 

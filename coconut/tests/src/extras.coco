@@ -2747,11 +2747,16 @@ def test_other_language_errors() -> bool:
     parse_block = parse_with_state$(?, "block")
     bracketed_where_msg = "'where:' can't go inside brackets (put it at the end of the whole statement, after the last bracket, as in 'x = [y] where:')"
     function_type_err = "the parameters of a function type can't have names or defaults, only types (as in '(int) -> int'; to give them names or defaults, use a typing.Protocol with a '__call__' method)"
+    union_arrow_err = "a function type in a '|' needs its own parentheses, as in 'int | (str -> int)'"
     for bad_code, expected_msg, suggestion in (
         ("match x:\n    case (x: int, y): pass", "patterns can't have type annotations (use 'int(x)' to match an instance of 'int' and call it 'x') (line 2)", ("x: int", "int(x)")),
         ("match x:\n    case Circle(r: float): pass", "patterns can't have type annotations (use 'float(r)' to match an instance of 'float' and call it 'r') (line 2)", ("r: float", "float(r)")),
         ("y = match x:\n    case n: int = 1", "patterns can't have type annotations (use 'int(n)' to match an instance of 'int' and call it 'n') (line 2)", ("n: int", "int(n)")),
         # types and definitions
+        ("type F = int | str -> int", union_arrow_err + " (line 1)", None),
+        ("x: int | None | (**P) -> int", union_arrow_err + " (line 1)", None),
+        ("def f(\n    x: str | (int; str) -> int,\n) = x", union_arrow_err + " (line 2)", None),
+        ("def f(x) -> int | str -> int = x", union_arrow_err + " (line 1)", None),
         ("def f(x: int): int[] = [x]", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(...) -> int[] = ...' (line 1)", (": int[]", " -> int[]")),
         ("def f[T](x: T): T? = x", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(...) -> T? = ...' (line 1)", (": T?", " -> T?")),
         ("def f(x: (int, str)): dict[str, list[int]][] = x", "to give the type of what a function returns, use '->' instead of ':', as in 'def f(...) -> dict[str, list[int]][] = ...' (line 1)", (": dict[str, list[int]][]", " -> dict[str, list[int]][]")),
@@ -4269,6 +4274,9 @@ def test_data_pattern_fields() -> bool:
         ("data Pair(a, b)\nmatch input():\n    case Pair(1): pass\n    case Pair(1, 2): pass\n    case class Pair(): pass", ["leaves out the required field 'b'", "(line 3)", "\n       ^~~~~~~/"]),
         ("data Pair(a, b)\nmatch input():\n    case class Pair(1): pass\n    case Pair(1): pass", ["leaves out the required field 'b'", "(line 4)"]),
         ("data Pair(a, b)\nmatch input():\n    case Pair([1, 2]): pass\n    case Pair(1, 2): pass\n    case Pair(): pass", ["leaves out the required field 'b'", "(line 3)"]),
+        # (and for unions, which don't have fields of their own)
+        ("union Lit:\n    data Num(n: int)\nmatch Lit(1) in input(): pass", ["pattern 'Lit(...)' always raises a TypeError", "since 'Lit' is a union", "(line 3)", "\n        ^~~~~~/"]),
+        ("union Ty:\n    union Lit:\n        data Num(n: int)\ndata Box(lit: Lit)\nmatch Box(Lit(1)) in input(): pass", ["since 'Lit' is a union", "(line 5)", "\n            ^~~~~~/"]),
         # (and for type aliases for what isinstance can't check for)
         ("type Ints = list[int]\nmatch [Ints() as x] in input(): pass", ["pattern for the type alias 'Ints' always raises a TypeError, since type arguments can't be checked (use 'list' rather than 'list[int]' in the type alias)", "(line 2)", "\n         ^~~~/"]),
         ("type Ints = (dict[str, int] | None)\nmatch class Ints() in input(): pass", "use 'dict' rather than 'dict[str, int]'"),
@@ -4306,6 +4314,14 @@ def test_data_pattern_fields() -> bool:
         "@ident\ndata Atom(value)\nmatch Atom(1, 2) in input(): pass",
         "if input():\n    data Atom(value)\nelse:\n    data Atom(a, b)\nmatch Atom(1, 2) in input(): pass",
         "from q import Atom\nmatch Atom(1, 2) in input(): pass",
+        # (unions that could have a __match_args__, and what might not be the union)
+        "union Lit:\n    data Num(n: int)\nmatch Lit() in input(): pass",
+        "union Lit:\n    data Num(n: int)\n    with:\n        __match_args__ = ('val',)\n        val = 1\nmatch Lit(1) in input(): pass",
+        "union Lit from int:\n    data Num(n: int)\nmatch Lit(1) in input(): pass",
+        "import q\nunion Lit from q.Base:\n    data Num(n: int)\nmatch Lit(1) in input(): pass",
+        "union Lit:\n    data Num(n: int)\nLit.__match_args__ = ('n',)\nmatch Lit(1) in input(): pass",
+        "union Lit:\n    data Num(n: int)\ndef f(x, Lit) = x matches Lit(1)",
+        "def f(x):\n    Lit = int\n    return x matches Lit(1)\nunion Lit:\n    data Num(n: int)",
         # (type aliases that isinstance can check for, at least for some values, or that might be something else)
         "type IntOrInts = int | list[int]\nmatch IntOrInts() in input(): pass",
         "type Opt[T] = T | None\nmatch Opt() in input(): pass",

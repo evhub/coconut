@@ -424,7 +424,7 @@ assert {"a": 1}.values() |> fmap$(.+1) |> list == [2] # (over a dict's keys, val
 assert iterate((.*2), 1)$[10] == 1024
 assert iterate((.*2), 1) |> dropwhile$(.<=1000) |> .$[0] == 1024
 # unfold(f, seed): f(state) returns (value, next_state) to continue or None to stop
-#  (for an f that returns just the next state or None, use iterate(f, seed) |> takewhile$(. is not None))
+#  (for an f that returns just the next state or None, use iterate((. |?> f), seed) |> takewhile$(. is not None))
 digits = unfold$(n => None if n == 0 else (n % 10, n // 10))
 assert digits(1234) |> list == [4, 3, 2, 1]
 

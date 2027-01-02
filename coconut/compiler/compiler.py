@@ -16153,6 +16153,7 @@ def __hash__(self) -> _coconut.int: ...
         a name that isn't one of them, once everything has been parsed."""
         data_patterns = self.data_patterns
         self.data_patterns = []
+        self.check_union_patterns(original, data_patterns)
 
         def get_fields(cls_name):
             return self.data_type_fields.get(cls_name, self.expected_fields if cls_name == "Expected" else None)
@@ -16193,6 +16194,32 @@ def __hash__(self) -> _coconut.int: ...
             pattern_loc, endpoint = find_data_pattern(pattern_original, loc, cls_name, all_names, num_pos)
             self.strict_err_or_warn(
                 "data pattern '" + shown_name + "(...)' never matches, since " + message,
+                pattern_original,
+                pattern_loc,
+                noqa_able=True,
+                endpoint=endpoint,
+            )
+
+    def check_union_patterns(self, original, data_patterns):
+        """Warn about patterns with positional arguments for the unions that this module defines without a __match_args__, which
+        always raise a TypeError, once everything has been parsed."""
+        # (first, since most code doesn't have any of these; plain_data_types is None for a union without one or base classes)
+        data_patterns = [
+            data_pattern for data_pattern in OrderedDict.fromkeys(data_patterns)
+            if data_pattern[3] and self.plain_data_types.get(union_base_prefix + data_pattern[2], 0) is None
+        ]
+        if not data_patterns or "__match_args__" in original or self.makes_other_data_regex.search(original):
+            return
+        for pattern_original, loc, cls_name, num_pos, all_names, _ in data_patterns:
+            if not self.is_only_bound(cls_name) or self.might_be_expr_bound(original, cls_name):
+                continue
+            shown_name = self.reformat(cls_name, ignore_errors=True)
+            pattern_loc, endpoint = find_data_pattern(pattern_original, loc, cls_name, all_names, num_pos)
+            self.strict_err_or_warn(
+                (
+                    "pattern '{name}(...)' always raises a TypeError for the values that it's for, since '{name}' is a union, which"
+                    " doesn't have any fields of its own (match its variants instead, or use '{name}() as <name>' to match any of them)"
+                ).format(name=shown_name),
                 pattern_original,
                 pattern_loc,
                 noqa_able=True,
