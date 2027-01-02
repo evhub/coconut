@@ -826,10 +826,11 @@ def misread_names_message(original, loc, name, is_undefined):
 def_with_colon_type_re = lazy_regex(r"(?:(?:async|match|addpattern|copyclosure|recursive)[ \t]+)*def[ \t]+[^\W\d][\w.]*[ \t]*(?:\[(?:[^\[\]]|\[[^\[\]]*\])*\][ \t]*)?\((?:[^()]|\([^()]*\))*\)[ \t]*:[ \t]*\Z", re.U)
 
 
-def misread_type_message(original, loc, name, data_type_fields={}):
+def misread_type_message(original, loc, name, data_type_fields={}, is_other_type=False):
     """If the name of a type that's being assigned to at loc is there because of a type written as in another language, as in
     'def f(x: int): int = x', or a pattern that was meant to match instances of it, as in 'case int:', get (the message,
-    suggestion, what identifies the mistake), or else None. data_type_fields has the fields of the known data types, if known."""
+    suggestion, what identifies the mistake), or else None. data_type_fields has the fields of the known data types, if known, and
+    is_other_type is whether the name is that of a union, type alias, or class."""
     is_builtin = name in builtin_type_names
     if not (is_builtin or name[:1].isupper()) or not original.startswith(name, loc):
         return None
@@ -849,7 +850,7 @@ def misread_type_message(original, loc, name, data_type_fields={}):
             None,
             ("return type", code_start),
         )
-    if (is_builtin or name in data_type_fields) and re.match(r"case\b", code) and in_pattern(original, loc) and re.search(r"(?:case|[(\[,|])[ \t\x0c]*\Z", code_before) and re.match(r"[ \t\x0c]*(?:[:,)\]=|]|if\b)", original[loc + len(name):]):
+    if (is_builtin or is_other_type or name in data_type_fields) and re.match(r"case\b", code) and in_pattern(original, loc) and re.search(r"(?:case|[(\[,|])[ \t\x0c]*\Z", code_before) and re.match(r"[ \t\x0c]*(?:[:,)\]=|]|(?:if|as)\b)", original[loc + len(name):]):
         # (a data pattern has to match all of the data type's fields)
         pattern = name + "(" + ", ".join(data_type_fields.get(name) or ()) + ")"
         return (
@@ -3477,6 +3478,25 @@ def function_type_message(original, endpoint):
     return None
 
 
+# the parameters of a function type that start with a * or ** and aren't in parentheses, as in '**P -> int'
+starred_function_type_re = lazy_regex(r"(?:[(\[,:=|]|->)[ \t\x0c]*((\*\*?)[ \t]*([^\W\d][\w.]*))[ \t\x0c]*->", re.U)
+
+
+def starred_function_type_message(original, endpoint):
+    """Get (message, where it points, suggestion) for the parameters of a function type not being in parentheses, as in
+    'f: **P -> int', on the line that parsing stopped on, or None."""
+    line_start, line_end = line_bounds(original, endpoint)
+    for match in starred_function_type_re.finditer(original, line_start, line_end):
+        if match.start(1) <= endpoint and is_in_type(original, match.start(1)):
+            params = match.group(2) + match.group(3)
+            return (
+                "the parameters of a function type with a '" + match.group(2) + "' need parentheses around them, as in '(" + params + ") -> ...'",
+                match.start(1),
+                (match.group(1) + original[match.end(1):match.end()], "(" + params + ") ->"),
+            )
+    return None
+
+
 # what ends with an operand of a '|' in a type, such as 'int | str'
 type_union_operand_re = lazy_regex(r"\|[ \t\x0c]*(?![ \t\x0c|>])([^,;:=|>]+)\Z", re.U)
 
@@ -4782,9 +4802,9 @@ def unparenthesized_left_section_message(original, endpoint):
     return ("an operator implicit partial needs its own parentheses (" + quoted_section(operand + ".") + ")", dot_loc)
 
 
-# an operator (that has an operator function) that's all of an item in some brackets, up to where it ends
+# an operator (that has an operator function) that's all of an item in some brackets, or its value, as in 'f(key=+)', up to where it ends
 lone_operator_re = lazy_regex(
-    r"[\[({,:][ \t\x0c]*(" + "|".join(re.escape(op) for op in section_ops if op != "?")
+    r"(?:[\[({,:]|(?<=[\w \t])=)[ \t\x0c]*(" + "|".join(re.escape(op) for op in section_ops if op != "?")
     + r"|(?:not[ \t]+in|is[ \t]+not|and|or|in|is|not)(?!\w))[ \t\x0c]*(?=[,)\]}])",
     re.U,
 )
@@ -7559,6 +7579,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     # names for the parameters of a function type, as in 'x: (a: int) -> int', or a 'case def' signature on its own
     message_and_loc = (
         type_signature_message(original, endpoint)
+        or starred_function_type_message(original, endpoint)
         or function_type_message(original, endpoint)
         or function_type_in_union_message(original, endpoint)
     )
@@ -7940,7 +7961,7 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
     if assign_def_message is not None:
         return assign_def_message
 
-    # an operator function without its own parentheses, as in 'reduce(+, xs)' or 'f(x, and)'
+    # an operator function without its own parentheses, as in 'reduce(+, xs)', 'f(x, and)', or 'f(key=+)'
     lone_op_message = lone_operator_message(original, endpoint)
     if lone_op_message is not None:
         return lone_op_message

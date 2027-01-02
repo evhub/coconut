@@ -1500,6 +1500,9 @@ class Compiler(Grammar, CompilerSettings):
         #  get_union_names
         self.source_union_names = (None, frozenset(), frozenset())
         self.type_alias_types = TypeTable(self, "alias_type")
+        # (the same as those two, but like outer_data_type_fields)
+        self.outer_union_variant_names = TypeTable(self, "variants", types_only=True)
+        self.outer_type_alias_types = TypeTable(self, "alias_type", types_only=True)
         # {the name of a type alias without type parameters, including those that type expressions compile to: the compiled code for
         #  its type}, for isinstance_calls_proc
         self.checked_types = {}
@@ -11988,7 +11991,7 @@ if TYPE_CHECKING:
             cls = typing_builtins.get(cls, cls)
             if not bracket or cls not in builtin_generic_types or self.is_shadowed_builtin(cls):
                 return None
-        return type_text.replace("_coconut.", ""), cls
+        return re.sub(r"\b_coconut_typevar_(\w+)_\d+\b", r"\1", type_text).replace("_coconut.", ""), cls
 
     def cached_for_source(self, original, key, get_result):
         """Get the result of the given function, which has to only depend on the given (pre-processed) source and key, and remember it
@@ -22075,7 +22078,7 @@ if not TYPE_CHECKING:
                 if pattern_endpoints is not None:
                     pattern_endpoint = pattern_endpoints[i]
                 # (that one gets a warning about the name, as in 'case int:')
-                if misread_type_message(original, pattern_loc, original[pattern_loc:pattern_endpoint].strip(), self.outer_data_type_fields) is not None:
+                if self.misread_type_message(original, pattern_loc, original[pattern_loc:pattern_endpoint].split(None, 1)[0]) is not None:
                     break
                 name = matches[0] if "var" in matches else wildcard
                 self.when_constants_known(original, [name] if original.startswith(name, pattern_loc) else [], partial(
@@ -22092,6 +22095,16 @@ if not TYPE_CHECKING:
             [(case[0], [(case[1], ())], case[2] if len(case) == 4 else None) for case in cases[:num_reachable]],
             pattern_endpoints,
         )
+
+    def misread_type_message(self, original, loc, name):
+        """misread_type_message, with what's known about what the given name means."""
+        is_other_type = (
+            name in self.outer_union_variant_names
+            or name in self.outer_type_alias_types
+            # (classes aren't kept track of by scope, so one with a name this short could be something else here)
+            or len(name) > 1 and (self.class_names is not None and name in self.class_names or name in self.unindexable_class_names)
+        )
+        return misread_type_message(original, loc, name, self.outer_data_type_fields, is_other_type)
 
     def warn_irrefutable_case(self, original, loc, endpoint, msg, ln, all_meant):
         """Give the given warning about the irrefutable pattern from loc to endpoint, where all_meant has what it was probably meant to
@@ -26704,7 +26717,7 @@ else:
             and not self.in_del_target(original, loc)
         ):
             # (importing TYPE_CHECKING from typing, or setting it to False, as is usual in Python, is fine)
-            misread_type = misread_type_message(original, loc, name, self.outer_data_type_fields)
+            misread_type = self.misread_type_message(original, loc, name)
             shadows_builtin = False
             # (in a matches or not pattern, check_inner_pattern_names already says to call it something else, other than for the names
             #  bound by expressions in it, which are handled greedily, so parses that don't get used mustn't add a callback)

@@ -691,6 +691,7 @@ duplicate data field 'x' (line 1)
         ("reduce$(+, xs)", "an operator function needs its own parentheses ('(+)')"),
         ("f(x, or)", "an operator function needs its own parentheses ('(or)')"),
         ("f(is  not, x)", "an operator function needs its own parentheses ('(is not)')"),
+        ("max(xs, key=-)", "an operator function needs its own parentheses ('(-)')"),
         ("ops = {\"+\": +, \"-\": -}", "an operator function needs its own parentheses ('(+)')"),
         ("x = xs[-]", "expected an expression after '-'"),
         ("x = [<, 1]", "an operator function needs its own parentheses ('(<)')"),
@@ -3097,6 +3098,10 @@ def test_other_language_errors() -> bool:
         ("y = match x:\n    case n where n > 0 = 1", "use 'if' instead of 'where' for a case's guard (as in 'case n if n > 0 = <result>') (line 2)", ("where", "if")),
         ("match x:\n    case Some x: pass", "use 'Some() as x' to match an instance of 'Some' and call it 'x' (or 'Some(x)' to match its first field) (line 2)", ("Some x", "Some() as x")),
         ("match x:\n    case int n: pass", "use 'int(n)' to match an instance of 'int' and call it 'n' (line 2)", ("int n", "int(n)")),
+        ("def f[**P](g: **P -> int) = g", "the parameters of a function type with a '**' need parentheses around them, as in '(**P) -> ...' (line 1)", ("**P ->", "(**P) ->")),
+        ("type F[**P] = (**P -> int) -> int", "the parameters of a function type with a '**' need parentheses around them, as in '(**P) -> ...' (line 1)", ("**P ->", "(**P) ->")),
+        ("def f[**P](x) -> (**P -> int) -> int = x", "the parameters of a function type with a '**' need parentheses around them, as in '(**P) -> ...' (line 1)", ("**P ->", "(**P) ->")),
+        ("type F[*Ts] = (*Ts -> int)", "the parameters of a function type with a '*' need parentheses around them, as in '(*Ts) -> ...' (line 1)", ("*Ts ->", "(*Ts) ->")),
         ("y = match x:\n    case Cons x xs = x", "a class pattern's arguments go in parentheses (as in 'Cons(x, xs)') (line 2)", ("Cons x xs", "Cons(x, xs)")),
         ("match x:\n    case 1 && y: pass", "use 'and' instead of '&&' (line 2)", ("&&", "and")),
         ("f = \\x y -> x + y", "a lambda with more than one parameter needs parentheses and commas (as in '(x, y) => ...') (line 1)", None),
@@ -4383,6 +4388,12 @@ def test_same_named_data_types() -> bool:
         ("class Foo:\n    data Atom(value)\ndata Pair(a, b)\nmatch Pair(1) in input(): pass", leaves_out),
         # (where the pattern makes the name something else)
         ("data Atom(value)\ndef f(x):\n    match x:\n        case Atom: return 1", "to match an instance of 'Atom', use 'Atom(value)'"),
+        ("data Atom(value)\ndef f(x):\n    match x:\n        case Atom as y: return y", "to match an instance of 'Atom', use 'Atom(value)'"),
+        ("type Atom = int | str\ndef f(x):\n    match x:\n        case Atom as y: return y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("union Atom:\n    data A(x)\n    data B\ndef f(x):\n    match x:\n        case Atom as y: return y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("class Atom\ndef f(x):\n    match x:\n        case Atom as y: return y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("@dataclass\nclass Atom:\n    value: int\ndef f(x):\n    match x:\n        case Atom as y: return y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("type Atom[T] = list[T]\ndef f(x):\n    match x:\n        case Atom(): return 1", "(use 'list' rather than 'list[T]' in the type alias)"),
     ):
         assert_raises(=> parse(bad_code), CoconutStyleError, err_has=expected)
 
