@@ -885,6 +885,24 @@ def misread_type_message(original, loc, name, data_type_fields={}, is_other_type
     return None
 
 
+def imported_name_pattern_hint(original, loc, name):
+    """Get what to start the hint in the warning about the given imported name being assigned to at loc with if that's in a pattern that
+    was probably meant to match instances of it, as in 'case Leaf:' after 'from tree import Leaf', or what it's equal to."""
+    if not (
+        name[:1].isupper()
+        and in_pattern(original, loc)
+        and re.search(r"(?:\b(?:case|match)|[(\[,|=:])[ \t\x0c]*\Z", original[max(0, loc - 50):loc])
+        and re.match(r"[ \t\x0c]*(?:[:,)\]}=|]|(?:if|as|in|and|or)\b)", original[loc + len(name):])
+    ):
+        return ""
+    # (the names of constants look like 'MAX_SIZE', unlike those of types)
+    elif len(name) > 1 and name.isupper():
+        return "to match what's equal to it, use '==" + name + "', or "
+    else:
+        # (a data pattern has to match all of the data type's fields)
+        return "to match an instance of it, use '" + name + "()', with patterns for its fields if it's a data type, or "
+
+
 # a function that returns something only if it has a 'return' (rather than a generator)
 returning_def_re = lazy_regex(r"(?:(?:async|match|addpattern|copyclosure|recursive)[ \t]+)*def[ \t]+[^\W\d]", re.U)
 # the case of a 'case def' (if it's in one)
@@ -7108,6 +7126,14 @@ def other_mistake_message(original, endpoint):
         if found and not is_subscript and re.match(r"(?:\.\.\.|\u2026)[ \t\x0c]*[,)\]}]", stripped_after):
             message, suggestion = spread_message(original, after_loc, found.group(1), after=True)
             return (message, after_loc, suggestion)
+        # (or like '[...f(x)]', where the parser can also get past the '...')
+        item_loc = endpoint - len(item_before.lstrip(" \t\x0c\n"))
+        found = re.match(r"(?:\.\.\.|\u2026)(?=([^\W\d]\w*)[\w.]*[(\[])", original[item_loc:], re.U)
+        if found and not is_subscript and found.group(1) not in hard_keywords:
+            spread = split_top_level(original[item_loc + len(found.group(0)):closing_bracket(original, open_index + 1, len(original)) or len(original)], ",")[0]
+            spread = spread.strip(" \t\x0c\n")
+            message, suggestion = spread_message(original, item_loc, None if any(c in spread for c in unquotable_chars) else spread)
+            return (message, item_loc, suggestion)
 
     # imports
     found = re.match(r"import[ \t]*(\.+)[ \t]*([^\W\d]\w*)?", code, re.U)
@@ -7440,6 +7466,36 @@ matches_in_re = lazy_regex(
 )
 
 
+# what ends before the function of a view pattern
+before_view_re = lazy_regex(r".*(?:[,:]|(?<![|<?*])\|(?![|?*>])|(?<![\w.])(?:and|or|not|in)\b)", re.U | re.S)
+# an operator in the function of a view pattern, which can only be in parentheses (other than a '-' or '~' before the function)
+view_operator_re = lazy_regex(r"(?<=\S)[ \t\x0c]*(?:[-+*/%@&^|<>`\u2026]|\.\.|=|\?\?|\$(?![(\[]))|(?<![\w.])(?:is|if|matches|lambda|await)\b", re.U)
+
+
+def unparenthesized_view_message(original, start, end, endpoint):
+    """Get (message, where it points, suggestion) for a view pattern that the parser got to in the pattern at original[start:end] with a
+    function that needs parentheses, as in 'case [f ..> g -> x]:', or None."""
+    for arrow_match in re.finditer(r"->", original[start:end]):
+        arrow_loc = start + arrow_match.start()
+        open_index = unclosed_bracket(original, arrow_loc)
+        item_start = start if open_index is None else max(start, open_index + 1)
+        before = original[item_start:arrow_loc]
+        before_match = before_view_re.match(top_level_text(before))
+        func = before[0 if before_match is None else before_match.end():]
+        func_loc = arrow_loc - len(func.lstrip(" \t\x0c"))
+        func = func.strip(" \t\x0c")
+        if func_loc > endpoint:
+            break
+        if func and view_operator_re.search(top_level_text(func)) and not is_in_type(original, arrow_loc):
+            shown = None if any(c in func for c in unquotable_chars) else func
+            return (
+                "the function of a view pattern needs parentheses around it if there are any operators in it (as in '(" + (shown or "f ..> g") + ") -> ...')",
+                func_loc,
+                None if shown is None else (shown, "(" + shown + ")"),
+            )
+    return None
+
+
 def misplaced_pattern_syntax_message(original, endpoint):
     """Get (message, where it points) for something in or around a pattern that can't be there, as in 'case A(x) as B(y):',
     'case (|):', 'match x in xs as y:', or 'for x in xs where x > 0:', or for the pattern in 'type((a, b): (int; int)) -> int',
@@ -7520,6 +7576,9 @@ def misplaced_pattern_syntax_message(original, endpoint):
             )
     if header is None:
         return None
+    view_message = unparenthesized_view_message(original, start, start + len(text), endpoint)
+    if view_message is not None:
+        return view_message
     for found in equality_op_re.finditer(text):
         # (after a 'match', the parser can go on past the pattern, since what's after it could be just a value)
         if found.end(1) <= stopped and (stopped <= found.end() or header == "match"):

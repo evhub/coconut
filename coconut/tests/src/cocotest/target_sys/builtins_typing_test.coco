@@ -3053,6 +3053,45 @@ def type_expr_typing_test() -> bool:
     assert maybe_ints == [None]
     assert TreeBox((1, TreeBox((2, None)))).item[1] |> isinstance$(?, TreeBox)
     assert ThunkBox(=> 1).item() == 1
+    # (but using an attribute of one only makes sense for the type alias that it is at runtime)
+    if TYPE_CHECKING:
+        (type int).not_an_attr  # type: ignore[attr-defined]
+    if sys.version_info >= (3, 7):
+        int_value: object = (type int).__value__
+        list_value: object = ((type List[int]?)).__value__
+        assert int_value is int and "int" in str(list_value)
+    return True
+
+
+# copyclosure functions in a class body can use its variables, unlike other functions, which type checkers don't know
+class CopiesClassVars:
+    scale = 3
+    names: List[str] = ["a"]
+    copyclosure def scaled(self, x: int) -> int = x * scale
+    copyclosure def named(self, i: int = scale - 3) -> str:
+        name = names[i]
+        return name
+    copyclosure match def matched(self, int() as x) -> int = x + scale
+    as_lambda = copyclosure def (self, x: int) => x + scale
+    # (including those of a where block)
+    of_where = add(1) + add_lambda(1) where:
+        offset = nested(2) where:
+            extra = 5
+            copyclosure def nested(x: int) -> int = x + extra + scale
+        copyclosure def add(x: int) -> int = x + offset
+        add_lambda = copyclosure def (x: int) => x + offset
+data CopiesDataVars(n: int):
+    scale = 2
+    copyclosure def scaled(self) -> int = self.n * scale
+
+def copyclosure_typing_test() -> bool:
+    copies = CopiesClassVars()
+    if TYPE_CHECKING:
+        assert_type(copies.scaled(1), int)
+        copies.scaled("a")  # type: ignore[arg-type]
+    assert (copies.scaled(2), copies.named(), copies.matched(1), copies.as_lambda(1)) == (6, "a", 4, 4)
+    assert CopiesDataVars(4).scaled() == 8
+    assert CopiesClassVars.of_where == 22
     return True
 
 
@@ -3480,6 +3519,7 @@ def builtins_typing_test() -> bool:
     assert function_builtins_typing_test() is True
     assert syntax_typing_test() is True
     assert type_expr_typing_test() is True
+    assert copyclosure_typing_test() is True
     assert case_def_typing_test() is True
     assert check_time_typing_test() is True
     assert isinstance_typing_test() is True

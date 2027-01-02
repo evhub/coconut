@@ -2940,6 +2940,9 @@ def test_other_language_errors() -> bool:
         ("x = {...d, 'a': 1}", "use '**' instead of '...' to include the items of another dict (as in '**d') (line 1)", None),
         ("x = ...y", "'...' can't be called, as in '...y' (to unpack something, use '*y' in a call, list, or tuple) (line 1)", None),
         ("x = [... y]", "use '*y' instead of '...y' to include the items of another iterable (line 1)", None),
+        ("x = [...f(x), 1]", "use '*f(x)' instead of '...f(x)' to include the items of another iterable (line 1)", ("...f(x)", "*f(x)")),
+        ("x = f(1, ...xs.ys[0])", "use '*xs.ys[0]' instead of '...xs.ys[0]' to pass all the items of an iterable as arguments (or '**xs.ys[0]' for keyword arguments) (line 1)", ("...xs.ys[0]", "*xs.ys[0]")),
+        ("x = {...f(x), 'a': 1}", "use '**f(x)' instead of '...f(x)' to include the items of another dict (or '*f(x)' for the items of an iterable in a set) (line 1)", ("...f(x)", "**f(x)")),
         ("def f(g: int => int) = g", "the type of a function uses '->' rather than '=>' (as in 'int -> str') (line 1)", ("=>", "->")),
         ("x: int => int = f", "the type of a function uses '->' rather than '=>' (as in 'int -> str') (line 1)", ("=>", "->")),
         ("type F = (int) => int", "the type of a function uses '->' rather than '=>' (as in 'int -> str') (line 1)", ("=>", "->")),
@@ -3027,6 +3030,10 @@ def test_other_language_errors() -> bool:
         ("match (-> x) in y:\n    pass", "expected a function before the '->' of a view pattern (as in '(f) -> x') (line 1)", None),
         ("match y:\n    case -> x: pass", "expected a function before the '->' of a view pattern (as in '(f) -> x') (line 2)", None),
         ("def f((-> x)) = x", "expected a function before the '->' of a view pattern (as in '(f) -> x') (line 1)", None),
+        ("case def g:\n    case(_, f ..?> .h() -> {1: x}) = 1", "the function of a view pattern needs parentheses around it if there are any operators in it (as in '(f ..?> .h()) -> ...') (line 2)", ("f ..?> .h()", "(f ..?> .h())")),
+        ("match y:\n    case [(. + 1) ..> g -> x, *_]: pass", "(as in '((. + 1) ..> g) -> ...') (line 2)", ("(. + 1) ..> g", "((. + 1) ..> g)")),
+        ("match y:\n    case int() and x + 1 -> z: pass", "(as in '(x + 1) -> ...') (line 2)", ("x + 1", "(x + 1)")),
+        ("match .x ..> .y -> z in w: pass", "(as in '(.x ..> .y) -> ...') (line 1)", (".x ..> .y", "(.x ..> .y)")),
         ("match x:\n    case (|):\n        pass", "an operator function can't be a pattern (to check for equality with it, use '==(|)') (line 2)", None),
         ("match x:\n    case [a, (+)]:\n        pass", "an operator function can't be a pattern (to check for equality with it, use '==(+)') (line 2)", None),
         ("match x:\n    case A(_) as B(y):\n        pass", "expected just a name after the 'as' in a pattern (to match two patterns against the same value, use 'and', as in '<pattern> and <pattern>') (line 2)", None),
@@ -3955,6 +3962,11 @@ def test_kept_functions() -> bool:
     ):
         assert kept_warnings(code) == [(kept_message(*args), suggestion)], (code, kept_warnings(code))
     assert "the latest values of 'a' and 'b' when it's called, not the ones" in kept_warnings("for (a, b) in zip(xs, xs):\n    fs.append(=> (a, b))")[0][0]
+    # (on the line that keeps the function, even if that's the first one of the loop)
+    for code, line in (("for i in xs:\n    fs.append(=> i)", 1), ("for i in xs:\n    g(i)\n    fs.append(=> i)", 2)):
+        with collect_warnings() as collected:
+            parse("fs = []\nxs = range(3)\ndef g(x) = x\n" + code + "\n", "file")
+        assert [warning.location[0] - 3 for warning in collected if "that this loop keeps" in warning.bare_message] == [line], code
     # (as it says, and as copyclosure fixes)
     kept_vars: dict = {}
     exec(parse("""
@@ -4036,6 +4048,12 @@ res = WhereInClass.res
             "for i in xs:\n    fs.append(=> i)\n    while True:\n        if g(i): break",
             "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        match x:\n            case 1: return 1\n            case [_]: pass\n            case _: return 2",
             "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        match x:\n            case 1: return 1\n            case [_]: return 2",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        for y in g(x):\n            if y: break\n        else: return 1",
+            "import sys\ndef f(xs):\n    for x in xs:\n        fs.append(=> x)\n        if x: sys.exit()",
+            # (what a while loop that goes through something calculates from where it is)
+            "i = 0\nwhile i < 3:\n    y = i * 2\n    fs.append(=> y)\n    i += 1",
+            "i = 3\nwhile i:\n    i = i // 2\n    y = str(i)\n    fs.append(=> y)",
+            "node = xs\nwhile node is not None:\n    name = node.name\n    fs.append(=> name)\n    node = node.next",
         ):
             # (not every target has the syntax)
             if target != "3.8" and (":=" in code or "async" in code):
@@ -4070,6 +4088,20 @@ res = WhereInClass.res
             "def f(xs):\n    for x in xs:\n        try: g(x)\n        except ValueError: fs.append(=> x)\n        finally: return 1",
             "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        while True:\n            if g(x): return 1",
             "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        match x:\n            case 1: return 1\n            case [_]: raise ValueError\n            case _: return 1",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        for y in g(x):\n            print(y)\n        else: return 1",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        while g(x):\n            for y in xs: break\n        else: raise ValueError",
+            "import sys\ndef f(xs):\n    for x in xs:\n        fs.append(=> x)\n        sys.exit()",
+            "from sys import exit\ndef f(xs):\n    for x in xs:\n        if x:\n            fs.append(=> x)\n            g(x)\n            exit(1)",
+            "import sys\ndef f(xs):\n    for x in xs:\n        fs.append(=> x)\n        x |> str |> sys.exit",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        (raise)(ValueError(x))",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        assert False, x",
+            # (what isn't certainly new on every iteration of a while loop)
+            "i = 0\nwhile i < 3:\n    fs.append(=> i)\n    i += 1",
+            "i, y = 0, 0\nwhile i < 3:\n    if i: y = i * 2\n    fs.append(=> y)\n    i += 1",
+            "i = 0\nwhile i < 3:\n    y = i * 2\n    fs.append(=> y)\n    if g(i): i += 1",
+            "i = 0\nwhile i < 3:\n    y = i * 2\n    fs.append(=> y)\n    if g(i): continue\n    i += 1",
+            "i, last = 0, None\nwhile i < 3 and last is None:\n    y = i * 2\n    fs.append(=> y)\n    i += 1\n    last = g(i)",
+            "conf = None\nwhile not conf:\n    y = conf\n    fs.append(=> y)\n    conf = conf or g(1)",
             "for i in xs:\n    fs.append(=> i)\n    fs[0]()",
             "for i in xs:\n    fs.append(=> i)\n    g(fs)",
             "for i in xs:\n    fs.append(=> i)\n    fs.clear()",
@@ -4275,6 +4307,18 @@ def test_deferred_mistake_errors() -> bool:
     setup(line_numbers=False, strict=True, target="sys")
     for shadowing_code in ("from q import y\nif 1 matches [y]: pass\nprint(y)", "if 1 matches [len]: pass"):
         assert_raises(=> parse(shadowing_code), CoconutStyleError, err_has="start with '_'")
+    # (if an imported name that looks like a class's is all there is to a pattern, it was probably meant to match instances of it)
+    for shadowing_code, hint in (
+        ("from q import Leaf\nmatch input():\n    case Leaf: pass", "to match an instance of it, use 'Leaf()', with patterns for its fields if it's a data type, or use explicit '\\Leaf' syntax"),
+        ("from q import Leaf\nmatch input():\n    case [1, Leaf] if Leaf: pass", "to match an instance of it, use 'Leaf()'"),
+        ("from q import Leaf\nmatch {'a': Leaf} in input(): pass", "to match an instance of it, use 'Leaf()'"),
+        ("from q import MAX_N\nmatch input():\n    case MAX_N: pass", "to match what's equal to it, use '==MAX_N', or"),
+        ("from q import Leaf\nLeaf = 1", "assignment shadows imported 'Leaf' (use explicit"),
+        ("from q import leaf\nmatch input():\n    case leaf: pass", "assignment shadows imported 'leaf' (use explicit"),
+        ("from q import Leaf\nmatch input():\n    case [*Leaf]: pass", "assignment shadows imported 'Leaf' (use explicit"),
+        ("from q import Leaf\nmatch input():\n    case int() as Leaf: pass", "assignment shadows imported 'Leaf' (use explicit"),
+    ):
+        assert_raises(=> parse(shadowing_code), CoconutStyleError, err_has=hint)
     #  (which other names in the pattern aren't)
     assert parse("from q import y\nif input() matches (y -> 1): pass")
     assert parse("if 1 matches (int() and _ `isinstance` (int, float)): pass")
@@ -4316,11 +4360,20 @@ def test_data_pattern_fields() -> bool:
         ("type Ints = list[int]\nmatch [Ints() as x] in input(): pass", ["pattern for the type alias 'Ints' always raises a TypeError, since type arguments can't be checked (use 'list' rather than 'list[int]' in the type alias)", "(line 2)", "\n         ^~~~/"]),
         ("type Ints = (dict[str, int] | None)\nmatch class Ints() in input(): pass", "use 'dict' rather than 'dict[str, int]'"),
         ("type Ints = int[]\nprint(input() matches Ints())", "use 'collections.abc.Sequence' rather than 'typing.Sequence[int]'"),
+        # (or calls of isinstance and issubclass, which only raise a TypeError for what isn't one of the types before that one)
+        ("type Json = None | int | list[Json]\nisinstance(input(), Json)", ["'isinstance' for the type alias 'Json' raises a TypeError for anything that isn't one of the types before 'list[Json]', since type arguments can't be checked (use 'list' rather than 'list[Json]' in the type alias)", "(line 2)"]),
+        ("type Ints = list[int]\nprint(input() `isinstance` Ints)", ["'isinstance' for the type alias 'Ints'", "(line 2)"]),
+        ("type Ints = list[int]\ntype Ok = str | Ints\n[input()] |> filter$(isinstance$(?, Ok)) |> list", ["'isinstance' for the type alias 'Ok'", "(line 3)"]),
+        ("type Ints = list[int]\nif issubclass(list, (str, Ints)): pass", ["'issubclass' for the type alias 'Ints'", "(line 2)"]),
     ):
         assert_raises(=> parse(bad_code), CoconutStyleError, err_has=expected)
         noqa_code = "\n".join(line + "  # NOQA" for line in bad_code.split("\n"))
         assert parse(noqa_code), noqa_code
     for good_code in (
+        "type Ints = list | int\nisinstance(input(), Ints)",
+        "type Ints = list[int]\npy_isinstance(input(), list)\nx: Ints = []",
+        "type Ints = list[int]\ndef f(Ints) = isinstance(input(), Ints)",
+        "type Ints = list[int]\ndef \\isinstance(x, y) = (x, y)\nisinstance(input(), Ints)",
         "data Atom(value)\nmatch Atom(1) in input(): pass",
         "data Atom(value)\nmatch class Atom(value=1) in input(): pass",
         "data Atom(*values)\nmatch Atom(1, 2) in input(): pass",
@@ -15347,6 +15400,25 @@ results = f([1, 2]), asyncio.new_event_loop().run_until_complete(g([1, 2]))
             [[1, 1, 2, 1], 2, {1, 2, 3}, 3, [3, 1, 4, 1], 4, {1: 1, 2: 1}, 2, [1, 2], ["4", "a", "5", "a"], 5],
             [1, 1, 2, 2],
         )),
+        # (including in a class body, where that can only be in a lambda, and where a function around it can have a variable of the same name)
+        ("3.8", "3.8", '''
+def make(v):
+    class A:
+        xs = [1, 2]
+        ys = [*(=> [(w := v), w])() for v in xs]
+        zs = {**(=> {(w := v): w + 1})() for v in xs}, {*(=> [(w := v), w])() for v in xs}, list((*(=> [(w := v)])() for v in xs))
+        def get_v(self) = v
+    return A.ys, A.zs, A().get_v()
+class A:
+    xs = [1, 2]
+    ys = [*(=> [(w := v), w])() for v in xs]
+    zs = {**(=> {(w := v): w + 1})() for v in xs}, {*(=> [(w := v), w])() for v in xs}, list((*(=> [(w := v)])() for v in xs))
+results = make(5), A.ys, A.zs
+''', (
+            ([1, 1, 2, 2], ({1: 2, 2: 3}, {1, 2}, [1, 2]), 5),
+            [1, 1, 2, 2],
+            ({1: 2, 2: 3}, {1, 2}, [1, 2]),
+        )),
         # the text of an expression in a t-string is its source if it's Python, which can still compile to something else
         ("3.10", "", '''
 def f(x):
@@ -15543,6 +15615,27 @@ def outer(x, y, d, log, fmt):
             results = f_str_vars["outer"](3, 4, {"a": 1}, log, ">2")
             assert results == expected, (f_str_target, [(res, exp) for res, exp in zip(results, expected) if res != exp])
             assert log == list(range(1, 13)), (f_str_target, log)
+    return True
+
+
+def test_independent_data_calls() -> bool:
+    """Test that piping into a partial of a call of Expected or of a data type compiles to a call only if that certainly does the same thing."""
+    setup(target="3.13", line_numbers=False, no_tco=True)
+    data_code = "data State(config, current=None)\ndata Odd(x):\n    def __new__(cls, x) = print(x)\nxs, f = input(), print\n"
+    def compiled(init, before=data_code) = parse(f"{before}a = xs.lines() |> reduce$(f, ?, {init})\n", "block").rstrip().rsplit("a = ", 1)[-1]
+    for init in ("Expected({})", "Expected(State({}))", "State([], 1)", "Expected(State({'a': (1, State(2))}))"):
+        assert compiled(init).startswith("(reduce)(f, xs.lines(), "), (init, compiled(init))
+    for init in ("State()", "State(1, 2, 3)", "State(*[1])", "State(g())", "Expected()", "Expected(1, 2)", "Expected(error=None)", "Odd(1)", "Other(1)"):
+        assert "_coconut_complex_partial(" in compiled(init), (init, compiled(init))
+    for before, init in (
+        ("Expected = print\n", "Expected(1)"),
+        ("def g(Expected) = Expected\n", "Expected(1)"),
+        ("State = print\n", "State(1)"),
+        ("def g():\n    global State\n    State = 1\n", "State(1)"),
+        ("State.__new__ = print\n", "State(1)"),
+    ):
+        assert "_coconut_complex_partial(" in compiled(init, data_code + before), (before, compiled(init, data_code + before))
+    setup()
     return True
 
 
@@ -18237,7 +18330,8 @@ xs = [_coconut.Annotated['t', _coconut_type_expr_0, t] for t in (int, str)]
         ("print(sep=type int)", "int", "print(sep=TYPE)"),
         ("type int |> print", "int", "(print)(TYPE)"),
         ("print <| type int", "int", "(print)(TYPE)"),
-        ("(type int).__value__", "int", "(TYPE).__value__"),
+        # (which type checkers see as the type itself, and not as a type alias, which has the attribute)
+        ("(type int).__value__", "int", "(TYPE if _coconut.at_runtime and not TYPE_CHECKING else (TYPE, _coconut.type_alias)[1]).__value__"),
         ("(lambda x=type int: x)", "int", "(lambda x=TYPE: x)"),
         ("=> type int", "int", "_coconut_implicit_lambda(lambda _=None: TYPE)"),
     ):
@@ -20169,6 +20263,7 @@ def test_extras() -> bool:
         assert test_shown_patterns() is True
         assert test_match_explanations() is True
         assert test_eager_calls() is True
+        assert test_independent_data_calls() is True
         assert test_iter_calls() is True
         assert test_eager_generator_expressions() is True
         assert test_eager_lazy_lists() is True

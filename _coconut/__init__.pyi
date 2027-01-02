@@ -176,6 +176,8 @@ else:
 # (what makes the type aliases for type expressions, type <type>, which type checkers see as Annotated[<type>, ...]; the name has
 #  to stay the same, since type checkers don't recognize Annotated under another name that a stub gives it)
 from typing_extensions import Annotated as Annotated
+# (what code that only type checkers see uses for a type expression whose attributes are used, as in '(type int).__value__')
+type_alias: _TypeAlias
 # (what the '|'s in a type annotation compile to below --target 3.10 where they might not be between types; see _coconut_type_or
 #  in the header)
 from typing import Union as Union

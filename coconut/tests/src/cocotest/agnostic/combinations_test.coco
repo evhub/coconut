@@ -154,6 +154,108 @@ def copyclosure_test() -> bool:
     return True
 
 
+def copyclosure_method_test() -> bool:
+    """Test that a copyclosure method can use what any other method can, namely super(), __class__, and private names."""
+    scale = 5
+    class Base:
+        def times(self, x) = [self, x][1]
+        @classmethod
+        def name(cls) = cls.__name__
+    class Scaled(Base):
+        scale = 2
+        __hidden = 3
+        copyclosure def times(self, x) = super().times(x) * scale
+        @classmethod
+        copyclosure def name(cls) = super().name() + str(scale)
+        copyclosure def in_others(self) = (self.__hidden, [super().times(y) for y in range(2)])
+        copyclosure def in_where(self) = super().times(x) where: x = scale + 1
+        as_lambda = copyclosure def (self) => super().times(scale)
+        copyclosure match def matches(self, [x]) = super().times(x) + scale
+        copyclosure def get_cls(self) = __class__
+        @property
+        copyclosure def prop(self):
+            def inner(self) = super().times(4)
+            return inner(self)
+    class Negated(Scaled):
+        def times(self, x) = -super().times(x)
+    scaled = Negated()
+    assert scaled.times(3) == -6
+    assert scaled.name() == "Negated2"
+    assert scaled.in_others() == (3, [0, 1])
+    assert scaled.in_where() == 3
+    assert scaled.as_lambda() == 2
+    assert scaled.matches([4]) == 6
+    assert scaled.get_cls() is Scaled
+    assert scaled.prop == 4
+    data Num(n) from Base:
+        copyclosure def times(self, x) = super().times(x) * self.n + scale
+    assert Num(3).times(2) == 11
+    return True
+
+
+def nested_blocks_test() -> bool:
+    """Test where blocks, copyclosure functions, data types, and unions in the bodies of each other."""
+    def fields_and_wheres(k) = make(k).total() + extra where:
+        extra = k * 2
+        data Local(a, b=extra):
+            copyclosure def total(self) = self.a + self.b + extra
+            def scaled(self, n) = vals |> sum where:
+                vals = [self.a * i for i in range(n)]
+        copyclosure def make(x) = Local(x) where:
+            extra = 1000
+    assert fields_and_wheres(1) == 7
+    def classes(a):
+        class In:
+            size = 4
+            total = summed() where:
+                y = a
+                copyclosure def summed() = y + size
+            data Rec(v, w=size):
+                both = copyclosure def (self) => self.v + self.w + a
+                @property
+                def prop(self) = got where:
+                    got = [self.v for _ in range(a)]
+            copyclosure def variants(self):
+                union Opt:
+                    data Yes(x)
+                    data No
+                data Sized(s=size)
+                return Yes(1) matches Yes(_), No() matches Yes(_), Sized().s
+        return In
+    In = classes(2)
+    assert In.total == 6
+    assert In.Rec(10).both() == 16 and In.Rec(10).prop == [10, 10]
+    assert In().variants() == (True, False, 4)
+    def in_cases(x):
+        case def go:
+            case(0):
+                union Opt:
+                    data Yes(i)
+                    data No
+                copyclosure def is_yes(v) = v matches Yes(_)
+                return is_yes(Yes(1)), is_yes(No())
+            case(n):
+                data Num(i):
+                    copyclosure def total(self) = self.i + n + x
+                n = 100
+                return Num(2).total()
+        return go(0), go(5)
+    assert in_cases(1) == ((True, False), 8)
+    def in_loop(n) = [get() for get in gets] where:
+        gets = []
+        for i in range(n):
+            data Num(v=i):
+                copyclosure def get(self) = self.v * 10 + i
+            gets.append(Num().get)
+    assert in_loop(3) == [0, 11, 22]
+    def in_wheres(x) = outer_res where:
+        outer_res = inner_res + x where:
+            inner_res = sum(f(x) for f in fs) where:
+                fs = [copyclosure def (y) => y + i for i in range(x)]
+    assert in_wheres(3) == 15
+    return True
+
+
 def none_aware_test() -> bool:
     """Test None-aware operators in and around code that compiles to functions."""
     # (functions defined before the statement that it's in)
@@ -273,6 +375,8 @@ def combinations_test() -> bool:
     assert lazy_chain_assign_test() is True
     assert statement_lambda_test() is True
     assert copyclosure_test() is True
+    assert copyclosure_method_test() is True
+    assert nested_blocks_test() is True
     assert none_aware_test() is True
     assert class_comp_test() is True
     assert type_expr_test() is True

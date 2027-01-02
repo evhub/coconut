@@ -68,6 +68,9 @@ adding_methods = {
     "setdefault": 2,
 }
 
+# what moves the variable that a while loop depends on forward (or back)
+step_ops = ("+=", "-=", "*=", "/=", "//=", "<<=", ">>=")
+
 # how many levels of functions in functions, or of variables that are assigned to other ones, to look into
 max_depth = 10
 
@@ -85,6 +88,8 @@ funcdef_ref_regex = lazy_regex(re.escape(funcwrapper) + r"([0-9]+)\b")
 def_name_regex = lazy_regex(r"(?:async\s+)?def\s+([^\W\d]\w*)\s*[(\[]", re.U)
 match_check_regex = lazy_regex(reserved_prefix + r"_\w*match_check\w*\Z")
 no_match_regex = lazy_regex(r"(" + reserved_prefix + r"_\w*match_check\w*) is False\Z")
+# what never returns, other than by raising an exception
+ends_program_regex = lazy_regex(r"\(*(?:(?:sys\.)?exit|quit|os\._exit|os\.abort|_coconut_raise)\)*\(|assert False\b")
 suspends_regex = lazy_regex(r"\b(?:yield|await)\b")
 called_name_regex = lazy_regex(r"(?<![\w.])([^\W\d]\w*)\)?\(", re.U)
 method_call_regex = lazy_regex(r"\.\s*[^\W\d]\w*\)?\(", re.U)
@@ -161,10 +166,11 @@ class KeptFunction(object):
 
 class LoopFunctionFinder(object):
     """Finds the functions that a loop with the given compiled header and body keeps (see above), where new_names are the names
-    that the header gives a new value on every iteration, and comp is the compiler."""
+    that the header gives a new value on every iteration, is_while is whether it's a while loop, and comp is the compiler."""
 
-    def __init__(self, comp, header, body, new_names):
+    def __init__(self, comp, header, body, new_names, is_while=False):
         self.comp = comp
+        self.is_while = is_while
         self.header = header
         self.new_names = new_names
         self.all_toks, self.toks, _ = tokenize(body)
@@ -412,11 +418,17 @@ class LoopFunctionFinder(object):
         for i, stmt in enumerate(stmts):
             if stmt.word in exit_keywords and not (stmt.word == "break" and in_inner_loop):
                 return True
-            if stmt.word not in ("if", "with", "try", "while"):
+            if stmt.block is None:
+                if ends_program_regex.match(self.code(stmt.start, stmt.end)):
+                    return True
+                continue
+            if stmt.word not in ("if", "with", "try", "for", "while"):
                 continue
             header = self.code(stmt.start + 1, stmt.end)
-            if stmt.word == "while":
-                if header == "True" and not self.has_break(stmt.block):
+            if stmt.word in ("for", "while"):
+                if not self.has_break(stmt.block) and (header == "True" or any(
+                    self.leaves_loop(clause.block, in_inner_loop) for clause in other_clauses(stmts[i + 1:])
+                )):
                     return True
                 continue
             # {the keyword of each other clause of the statement: whether all of those with that keyword leave the loop}
@@ -440,8 +452,8 @@ class LoopFunctionFinder(object):
         return False
 
     def has_break(self, stmts):
-        """Whether there's any break in the given statements."""
-        return any(stmt.word == "break" or stmt.block and self.has_break(stmt.block) for stmt in stmts)
+        """Whether there's any break in the given statements (other than in those of a loop that are certainly for that loop)."""
+        return any(stmt.word == "break" or stmt.block and stmt.word not in ("for", "while") and self.has_break(stmt.block) for stmt in stmts)
 
     def case_blocks(self, stmts, match_check):
         """Get the blocks of the cases in the given statements of the match statement with the given variable for whether it matched."""
@@ -590,6 +602,30 @@ class LoopFunctionFinder(object):
                 names |= self.names_used(self.code(op_ind + 1, stmt.end), targets)
         return names
 
+    def find_progress_name(self, stmts):
+        """Get the name of the variable that decides when a while loop with the given statements ends, if every iteration certainly
+        moves it on, as in 'while i < n: ...; i += 1' or 'while node: ...; node = node.next', such that whatever gets calculated from
+        it is a new value on every iteration, or else None."""
+        names = list(self.names_used(self.header, self.assigned_names | self.changed_by_loop(stmts)))
+        if len(names) != 1 or any(self.has_continue(stmt.block) for stmt in stmts if stmt.block):
+            return None
+        name = names[0]
+        for stmt in stmts:
+            if stmt.block is None and self.toks[stmt.start].text == name:
+                op_ind = stmt.start + 1
+                op = self.toks[op_ind].text
+                if op in step_ops or op == "=" and re.match(
+                    r"\(*" + name + r"(?:[ \t]*[-+*/]|\[|\.\w+\Z)",
+                    self.code(op_ind + 1, stmt.end),
+                    re.U,
+                ):
+                    return name
+        return None
+
+    def has_continue(self, stmts):
+        """Whether there's any continue in the given statements, including for the loops in them."""
+        return any(stmt.word == "continue" or stmt.block and self.has_continue(stmt.block) for stmt in stmts)
+
     def other_code(self, additions):
         """Get all the code that the loop could run, other than the given additions' collections and the functions that they keep."""
         left_out = set()
@@ -642,6 +678,10 @@ class LoopFunctionFinder(object):
         try:
             stmts, self.body_end = self.block_at(1 if self.toks[0].text == ":" else 0)
             self.go_through(stmts, State(self.new_names))
+            progress_name = self.find_progress_name(stmts) if self.is_while else None
+            if progress_name is not None:
+                self.additions = []
+                self.go_through(stmts, State(self.new_names.union((progress_name,))))
         except CannotParse:
             return []
         if not any(kept for _, _, _, _, kept in self.additions):
