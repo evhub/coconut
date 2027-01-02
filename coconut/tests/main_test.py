@@ -9570,7 +9570,9 @@ from .missing import *
 
     def test_run_folder_output(self):
         # running a folder compiles and shows its __main__ only once
-        with using_temp_files({"app/__main__.coco": "import mod\nprint(mod.x)\n", "app/mod.coco": "x = 'ran'\n"}) as temp_dir:
+        # (not importing app/mod.coco, since where there's no __coconut_cache__ (see default_use_cache_dir), that compiles it to the same
+        #  place with the options that automatic compilation uses, so that it's then compiled again here)
+        with using_temp_files({"app/__main__.coco": "print('ran')\n", "app/mod.coco": "x = 1\n"}) as temp_dir:
             for args, expected_start in (([], "Compil"), ([], "Left unchanged"), (["--force"], "Compil")):
                 stdout, stderr, retcode = call_output(["coconut", "app", "--run"] + args, cwd=temp_dir, color=False)
                 lines = "".join(stdout).splitlines()
