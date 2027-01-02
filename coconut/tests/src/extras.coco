@@ -1344,6 +1344,7 @@ duplicate data field 'x' (line 1)
         ("data Point = Point(x, \\(y), 'z')", r"use 'data Point(x, \(y), 'z')' instead of 'data Point = Point(x, \(y), 'z')'"),
         ("data Shape = Circle(r) | Square(s)", "for a data type with several variants, use 'union Shape:' with a 'data Variant(fields)' line for each one"),
         ("for x in 0 to len(xs):\n    pass", "for the numbers from 0 to len(xs), use 'range(0, len(xs) + 1)'"),
+        ("g = .a.method(1, ?)", "which the implicit partial '.a.method(...)' isn't (use a lambda instead, as in '(obj, arg) => obj.a.method(..., arg)')"),
         ("g = obj.method(1, ?)", "'?' can only be a placeholder in partial application (use 'obj.method$(...)' instead of 'obj.method(...)')"),
         ("match x:\n    case int n:\n        pass", "use 'int(n)' to match an instance of 'int' and call it 'n'"),
         ("match x:\n    case Point p:\n        pass", "use 'Point() as p' to match an instance of 'Point' and call it 'p'"),

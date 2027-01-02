@@ -7719,6 +7719,15 @@ def diagnose_parse_error_message(original, endpoint, get_ln):
                 endpoint,
                 (original[func_match.start(1):open_index + 1], func + "$("),
             )
+        # (or in a method call that's an implicit partial, as in '.f(1, ?)')
+        method_match = re.search(r"(?:\.[^\W\d]\w*)+[ \t]*\Z", original[:open_index], re.U) if open_index is not None and original[open_index] == "(" else None
+        if method_match and not expr_end_re.search(original, 0, method_match.start()):
+            method = method_match.group(0).strip()
+            return (
+                "'?' can only be a placeholder in partial application, which the implicit partial '" + method + "(...)' isn't"
+                " (use a lambda instead, as in '(obj, arg) => obj" + method + "(..., arg)')",
+                endpoint,
+            )
 
     # a union whose header is wrong, as in 'union Shape' without its ':' or 'union Shape(Base):', or any other definition
     #  that's written as in another language or in the wrong order, as in 'struct Point(x, y)' or 'def match f(x) = x'
