@@ -1026,7 +1026,8 @@ class SuperFinder(Renamer):
         cls_scope, _ = self.get_class_scope(scope)
         if param is None or cls_scope is None or any(made.kind == "function" and param in made.bound for made in made_scopes):
             return None
-        is_method = func_scope.def_scope is not None and func_scope.def_scope.kind == "class"
+        # (a copyclosure function in a class is defined directly in the exec that's in the class instead)
+        is_method = func_scope.def_scope is not None and (func_scope.def_scope.kind == "class" or func_scope.def_scope is exec_scope)
         return self.get_class_name(cls_scope), param, is_method, bool(made_scopes), exec_scope is not None
 
     def check_super(self, scope, toks, end_ind):

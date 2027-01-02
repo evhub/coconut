@@ -176,6 +176,13 @@ def copyclosure_method_test() -> bool:
         copyclosure def prop(self):
             def inner(self) = super().times(4)
             return inner(self)
+        copyclosure def count_down(self, n):
+            def go(obj, i) = super().times(scale) if i == 0 else go(obj, i - 1)
+            return go(self, n)
+        class Nested(Base):
+            copyclosure def times(self, x):
+                def inner(self) = super().times(x) + scale
+                return inner(self)
     class Negated(Scaled):
         def times(self, x) = -super().times(x)
     scaled = Negated()
@@ -187,6 +194,8 @@ def copyclosure_method_test() -> bool:
     assert scaled.matches([4]) == 6
     assert scaled.get_cls() is Scaled
     assert scaled.prop == 4
+    assert scaled.count_down(3) == 2
+    assert scaled.Nested().times(1) == 6
     data Num(n) from Base:
         copyclosure def times(self, x) = super().times(x) * self.n + scale
     assert Num(3).times(2) == 11

@@ -10153,8 +10153,9 @@ if TYPE_CHECKING:
             whether that function is a method, whether it's in something that Coconut makes in that function, and whether the
             code of that function is run outside of the class (which type checkers don't see)."""
             if in_copyclosure:
-                # (if it can, Python 2's super() finds the class itself, since there might not be anything with its name)
-                if not in_made_func and not self.target.startswith("3"):
+                # (if it can, which it can't in a function in a method, Python 2's super() finds the class itself, since there might not be
+                #  anything with its name)
+                if is_method and not in_made_func and not self.target.startswith("3"):
                     return "super(_coconut.super_class(" + class_getter_var + ", " + class_getter_var + "), " + param + ")"
                 return "super(" + class_getter_var + "(), " + param + ")"
             # (MyPy doesn't know __class__, and only checks what's called on super() if it's called directly by that name; type
