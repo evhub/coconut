@@ -34,6 +34,7 @@ from collections import OrderedDict
 
 from coconut.constants import (
     PY2,
+    const_vars,
     openindent,
     closeindent,
     strwrapper,
@@ -101,6 +102,9 @@ made_func_name_regex = lazy_regex(reserved_prefix + r"_(?:matches|matches_sectio
 
 # what the builder of a statement lambda gets the locals of where it's called as (see Compiler.handle_expr_scope_closure)
 lambda_locals_regex = lazy_regex(reserved_prefix + r"_lambda_locals_[0-9]+\Z")
+
+# what looks like a name in a Python pattern but doesn't bind one
+not_bound_in_patterns = frozenset((wildcard, "as") + const_vars)
 
 # (is not and not in only count once)
 comparison_ops = frozenset(("<", ">", "<=", ">=", "==", "!=", "in", "is"))
@@ -216,8 +220,8 @@ class Scope(object):
         # - "function": that of a function or lambda
         # - "class": that of a class body, whose names aren't visible in the functions, etc. in it
         # - "comprehension"
-        # - "transparent": one in which the names of the class body it's in are visible (the one that type parameters are in,
-        #    and the namespace that code in an exec is run in)
+        # - "transparent": the one that type parameters are in, in which the names of the class body it's in are visible
+        # - "exec": the namespace that code in an exec is run in, in which those are visible, including in the functions in it
         self.kind = kind
         self.parent = parent
         # {each name it binds: how many uses of names came before it did}
@@ -335,7 +339,7 @@ class Renamer(object):
                 if class_visible:
                     return self.in_module and use.num < scope.bound[use.name]
             if scope.kind != "transparent":
-                class_visible = False
+                class_visible = scope.kind == "exec"
             scope = scope.parent
         return class_visible or not self.in_class
 
@@ -420,6 +424,8 @@ class Renamer(object):
 
         for str_tok, name_tok in self.closure_entries:
             if name_tok in renamed_toks:
+                # (what goes in the namespace is the variable itself, not the item of it that class_store makes the new name)
+                name_tok.text = name_tok.text.split("[0]", 1)[0]
                 str_tok.text = '"' + name_tok.text + '"'
 
         # at the top level of a module, the renamed variables are globals
@@ -865,7 +871,7 @@ class SuperFinder(Renamer):
         """Get what the class whose body has the given scope is called in the functions in it."""
         cls_name = scope.name
         # (a class in the body of another one is called by the names of both)
-        while scope.parent is not None and scope.parent.kind in ("class", "transparent"):
+        while scope.parent is not None and scope.parent.kind in ("class", "transparent", "exec"):
             scope = scope.parent
             if scope.kind == "class":
                 cls_name = scope.name + "." + cls_name
@@ -981,8 +987,10 @@ class HandlerDeclarationMover(Renamer):
                     self.uses_any(names, scope, else_ind, else_end)
                     and not self.uses_any(names, scope, try_ind, decl_ind)
                     and not any(
-                        other_scope is scope and else_ind < self.inds.get(other_toks[0], -1) < else_end and names & set(tok.text for tok in other_toks)
+                        other_scope is scope and else_ind < other_ind < else_end
+                        and self.uses_any(names & set(tok.text for tok in other_toks), scope, self.inds[stmt_toks[-1]], other_ind)
                         for other_scope, other_toks in self.declaration_stmts
+                        for other_ind in (self.inds.get(other_toks[0], -1),)
                     )
                 ):
                     stmt = stmt_toks[0].text + " " + "".join([", " if tok.text == "," else tok.text for tok in stmt_toks[1:]])
@@ -1134,7 +1142,7 @@ class InlinedCompRenamer(Renamer):
             if declared is None and name in scope.bound and (class_visible or scope.kind != "class"):
                 return scope
             if scope.kind != "transparent":
-                class_visible = False
+                class_visible = scope.kind == "exec"
             scope = scope.parent
         return None
 
@@ -1491,8 +1499,8 @@ class CodeWalker(object):
         """Go through the pattern between i and end of a case of a match statement."""
         toks = self.toks
         for i in range(i, end):
-            # (other than attributes, the names of keyword arguments, and wildcards)
-            if toks[i].kind == NAME and toks[i - 1].text != "." and toks[i + 1].text != "=" and toks[i].text != wildcard:
+            # (other than attributes, the names of keyword arguments, wildcards, and what isn't a name)
+            if toks[i].kind == NAME and toks[i - 1].text != "." and toks[i + 1].text != "=" and toks[i].text not in not_bound_in_patterns:
                 if toks[i + 1].text in (".", "("):
                     self.renamer.add_use(toks[i], scope)
                 else:
@@ -1783,7 +1791,7 @@ class CodeWalker(object):
             code = comp.exec_str_code[tok.ref]
             walker = CodeWalker(self.renamer, code)
             self.renamer.nested_code.append((tok, [(code, walker.all_toks)], comp.wrap_exec_str))
-            exec_scope = Scope("transparent", scope)
+            exec_scope = Scope("exec", scope)
             exec_scope.is_made = True
             walker.code(exec_scope)
         elif in_annotation or tok.ref in comp.annotation_strs:

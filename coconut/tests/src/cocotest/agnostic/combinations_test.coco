@@ -133,6 +133,24 @@ def copyclosure_test() -> bool:
         return c + offset
     offset = 0
     assert destructures({"a": [1, 2], "b": 3}) == 11
+    # (in a class body, it also copies the variables of the functions that the class is in, even where the class has a field of the same name)
+    def in_func(x, *args, y=2):
+        class Where:
+            res = get() where:
+                copyclosure def get() = (x, args, y)
+        data Fields(x, y=(copyclosure def () => x + 1)()):
+            first = x
+            second = (copyclosure def () => x)()
+            copyclosure def outer_x(self, y) = (x, y)
+        class Outer:
+            data Inner(x):
+                first = x
+                copyclosure def outer_x(self) = x
+        return Where.res, Fields.first, Fields.second, Fields(0), Fields(0).outer_x(5), Outer.Inner.first, Outer.Inner(0).outer_x()
+    in_func_res = in_func(1, 3, y=4)
+    assert in_func_res[:3] == ((1, (3,), 4), 1, 1), in_func_res
+    assert tuple(in_func_res[3]) == (0, 2), in_func_res
+    assert in_func_res[4:] == ((1, 5), 1, 1), in_func_res
     return True
 
 
@@ -220,6 +238,37 @@ def where_test() -> bool:
     return True
 
 
+data Food(name: str, cooked: bool = False)
+data Dish(food: Food)
+
+
+case def describe_food:
+    """A match in each case of a case def, whose patterns have as and True in them and bind the same names."""
+    type(food: object) -> str
+    case(Dish(food)) =
+        on_dish = True
+        match food:
+            case Food(cooked=True, **_) as eaten = "cooked " + eaten.name + str(on_dish)
+            case class Food() as eaten = "raw " + eaten.name
+    case(class Food() as food) =
+        on_dish = False
+        match food:
+            case Food(cooked=True, **_) as eaten = "loose cooked " + eaten.name + str(on_dish)
+            case Food(name="egg", cooked=False) as eaten = "loose " + eaten.name
+            case _ = "other"
+    case(_) = str(None)
+
+
+def match_in_case_def_test() -> bool:
+    assert describe_food(Dish(Food("egg", True))) == "cooked eggTrue"
+    assert describe_food(Dish(Food("egg"))) == "raw egg"
+    assert describe_food(Food("ham", True)) == "loose cooked hamFalse"
+    assert describe_food(Food("egg")) == "loose egg"
+    assert describe_food(Food("ham")) == "other"
+    assert describe_food("ham") == "None"
+    return True
+
+
 def combinations_test() -> bool:
     assert lazy_chain_assign_test() is True
     assert statement_lambda_test() is True
@@ -230,4 +279,5 @@ def combinations_test() -> bool:
     if sys.version_info >= (3, 7):
         assert union_type_expr_test() is True
     assert where_test() is True
+    assert match_in_case_def_test() is True
     return True

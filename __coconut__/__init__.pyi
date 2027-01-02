@@ -1912,6 +1912,14 @@ def _coconut_complex_partial(
     _coconut_arglen: _t.Literal[2],
     _coconut_pos_kwargs: _t.Tuple[()],
 ) -> __coconut.operator._coconut_complex_partial_of[_t.Any]: ...
+# (without an overload of its own, Pyright takes exponentially long for (. not in d) where the type of d depends on the result)
+@_t.overload
+def _coconut_complex_partial(
+    _coconut_func: _coconut_containment_func,
+    _coconut_argdict: _t.Dict[_t.Literal[1], object],
+    _coconut_arglen: _t.Literal[2],
+    _coconut_pos_kwargs: _t.Tuple[()],
+) -> __coconut.operator._coconut_complex_partial_of[bool]: ...
 @_t.overload
 def _coconut_complex_partial(
     _coconut_func: __coconut.operator._coconut_sectionable[_t.Callable[[_T], _T_right_section], _t.Any],
@@ -2993,12 +3001,15 @@ class _coconut_bool_or_func(_coconut_bool_and_or):
 _coconut_bool_or: _coconut_bool_or_func
 
 
-def _coconut_in(a: object, b: _t.Union[_t.Container[_t.Any], _t.Iterable[_t.Any]]) -> bool:
+# (these only have classes so that _coconut_complex_partial can have an overload for just their sections)
+class _coconut_containment_func:
+    def __call__(self, a: object, b: _t.Union[_t.Container[_t.Any], _t.Iterable[_t.Any]], /) -> bool: ...
+class _coconut_in_func(_coconut_containment_func):
     """Containment operator (in). Equivalent to (a, b) -> a in b."""
-    ...
-def _coconut_not_in(a: object, b: _t.Union[_t.Container[_t.Any], _t.Iterable[_t.Any]]) -> bool:
+_coconut_in: _coconut_in_func
+class _coconut_not_in_func(_coconut_containment_func):
     """Negative containment operator (not in). Equivalent to (a, b) -> a not in b."""
-    ...
+_coconut_not_in: _coconut_not_in_func
 
 
 @_t.overload

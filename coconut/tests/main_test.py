@@ -9570,7 +9570,9 @@ from .missing import *
 
     def test_run_folder_output(self):
         # running a folder compiles and shows its __main__ only once
-        with using_temp_files({"app/__main__.coco": "import mod\nprint(mod.x)\n", "app/mod.coco": "x = 'ran'\n"}) as temp_dir:
+        # (not importing app/mod.coco, since where there's no __coconut_cache__ (see default_use_cache_dir), that compiles it to the same
+        #  place with the options that automatic compilation uses, so that it's then compiled again here)
+        with using_temp_files({"app/__main__.coco": "print('ran')\n", "app/mod.coco": "x = 1\n"}) as temp_dir:
             for args, expected_start in (([], "Compil"), ([], "Left unchanged"), (["--force"], "Compil")):
                 stdout, stderr, retcode = call_output(["coconut", "app", "--run"] + args, cwd=temp_dir, color=False)
                 lines = "".join(stdout).splitlines()
@@ -10982,6 +10984,8 @@ if __name__ == "__main__":
             "src/changed.coco": "x = 1\n",
             "src/two.coco": "x = 1\n",
             "src/two.coc": "x = 1\n",
+            "src/too.coco": "x = 1\n",
+            "src/too.coc": "x = 1\n",
             "src/saved.coco": "x = 1\n",
             "src/sub/first.coco": "x = 1\n",
             "src/sub/second.coco": "x = 1\n",
@@ -11005,6 +11009,14 @@ if __name__ == "__main__":
             # (with what was already gone before it started, which it can only warn about)
             call_coconut([src_dir])
             os.remove(os.path.join(src_dir, "old.coco"))
+            # (what two files get compiled to is from whichever of them was last, which could be either)
+            for name, source_name in (("two.py", "two.coco"), ("too.py", "too.coc")):
+                with univ_open(os.path.join(src_dir, name), "r") as compiled:
+                    compiled_code = compiled.read()
+                compiled_code, num_subs = re.subn(r"(?<=compiled from )\w+\.coco?(?= )", source_name, compiled_code)
+                assert num_subs == 1, compiled_code
+                with univ_open(os.path.join(src_dir, name), "w") as compiled:
+                    compiled.write(compiled_code)
             # (an edited file that still has the line with its hash looks like it's up to date)
             for name in ("edited.py", "pkg/edited.py"):
                 edited_path = os.path.join(src_dir, *name.split("/"))
@@ -11018,7 +11030,8 @@ if __name__ == "__main__":
                     changed.write("y = 2\n")
                 for name in ("changed.coco", "edited.coco", "pkg/edited.coco"):
                     os.remove(os.path.join(src_dir, *name.split("/")))
-                os.remove(os.path.join(src_dir, "two.coc"))
+                for name in ("two.coc", "too.coc"):
+                    os.remove(os.path.join(src_dir, name))
                 # (as an editor that saves by deleting the file first does)
                 os.remove(os.path.join(src_dir, "saved.coco"))
                 with univ_open(os.path.join(src_dir, "saved.coco"), "w") as saved:
@@ -11029,12 +11042,12 @@ if __name__ == "__main__":
                 ))
                 assert compiled_files() == [
                     "changed.py", "edited.py", "gone.py", "old.py", "pkg/__init__.py", "pkg/edited.py", "pkg/untouched.py", "saved.py",
-                    "sub/first.py", "sub/in_python.py", "sub/second.py", "two.py", "untouched.py",
+                    "sub/first.py", "sub/in_python.py", "sub/second.py", "too.py", "two.py", "untouched.py",
                 ]
                 assert "Deleted" not in watch.read_log(), watch.read_log()
-                for name in ("gone.coco", "two.coco", "sub/first.coco", "sub/second.coco", "untouched.coco", "pkg/untouched.coco"):
+                for name in ("gone.coco", "two.coco", "too.coco", "sub/first.coco", "sub/second.coco", "untouched.coco", "pkg/untouched.coco"):
                     os.remove(os.path.join(src_dir, *name.split("/")))
-                watch.wait_for("what's gone to be deleted", lambda: len(re.findall("^Deleted ", watch.read_log(), re.M)) == 6)
+                watch.wait_for("what's gone to be deleted", lambda: len(re.findall("^Deleted ", watch.read_log(), re.M)) == 7)
                 assert compiled_files() == ["changed.py", "edited.py", "old.py", "pkg/__init__.py", "pkg/edited.py", "saved.py", "sub/in_python.py"]
                 # (compiling it again to check whether it was edited doesn't show anything)
                 assert "does nothing" not in watch.read_log(), watch.read_log()

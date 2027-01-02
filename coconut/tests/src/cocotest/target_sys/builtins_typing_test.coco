@@ -30,6 +30,7 @@ from typing import (
     Deque,
     Dict,
     FrozenSet,
+    Hashable,
     Iterable,
     Iterator,
     List,
@@ -243,6 +244,16 @@ class BySize:
 
 def smallest[T <: (<)](xs: T[]) -> T = min(xs)
 def largest[T <: (>)](xs: T[]) -> T = max(xs)
+# (Pyright used to take about 20 seconds for this, since in each loop, the type of parents depends on the filter and the other way around)
+def parents_from[T <: Hashable](start: T, next_from: T -> T$[]) -> Dict[T, T?]:
+    parents: Dict[T, T?] = {start: None}
+    new = [start]
+    while new:
+        parent = new[0]
+        found = next_from(parent) |> filter$(. not in parents) |> dict.fromkeys$(?, parent)
+        parents = {**parents, **found}
+        new = new[1:] + list(found)
+    return parents
 # (indexes of tuples whose items' types are type variables)
 def pass_second[A, B](pair: (A; B), use: ((A; B) -> B) -> B) -> B = use(.[1])
 def firsts_of[A, B, C](xs: List[(A; B; C)]) -> List[A] = xs |> map$(.[0]) |> list
@@ -1400,6 +1411,18 @@ def iterator_builtins_typing_test() -> bool:
     assert len(cy) == 4
     assert cy[3] == 2
     assert reversed(cy) |> list == [2, 1, 2, 1]
+
+    # sections of in and not in
+    if TYPE_CHECKING:
+        assert_type((. in [1, 2])(1), bool)
+        assert_type((1 not in .)([1, 2]), bool)
+        assert_type([1, 2] |> filter$(. not in {1}) |> list, List[int])
+        assert_type((not in)(1, {1}), bool)
+        # (piping what a call returns into a partial of a built-in with a key function)
+        assert_type({"a": 1}.items() |> max$(?, key=.[1]), Tuple[str, int])
+        assert_type({"a": 1}.items() |> sorted$(?, key=.[1], reverse=True), List[Tuple[str, int]])
+        assert_type({"a": 1}.items() |> sorted$(?, key=def ((name, num)) => (-num, name)), List[Tuple[str, int]])
+    assert parents_from(1, n => (n * 2, n + 1) if n < 4 else ()) == {1: None, 2: 1, 4: 2, 3: 2, 6: 3}
 
     # iterate (whose type comes from func: T -> T and seed: T, or from func: T? -> T without a seed, which starts from None)
     itr = iterate(inc, 0)

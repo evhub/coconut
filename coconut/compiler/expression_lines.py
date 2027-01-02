@@ -69,8 +69,16 @@ token_regex = lazy_compile_regex(
     re.VERBOSE | re.U,
 )
 
-# (what eager_calls.py puts in place of what's in the source)
-renamed_regex = lazy_compile_regex(r"(?:" + re.escape(comp_var_prefix) + r"(?:\d+_)?|" + re.escape(reserved_prefix) + r"\.(?=(?:map|filter)\Z))(\w+)\Z", re.U)
+# (what eager_calls.py and scoping.py put in place of what's in the source, the latter for the names of where statements and of
+#  the cases of case defs, but not the other names starting with _coconut_case)
+renamed_regex = lazy_compile_regex(
+    r"(?:{comp_var_prefix}(?:\d+_)?|{reserved_prefix}\.(?=(?:map|filter)\Z))(?P<name>\w+)\Z"
+    r"|{reserved_prefix}_(?:where|case(?!_match_(?:to|check)_\d|_def_exhaustiveness_check_))_(?P<scoped_name>\w+?)_\d+\Z".format(
+        comp_var_prefix=re.escape(comp_var_prefix),
+        reserved_prefix=re.escape(reserved_prefix),
+    ),
+    re.U,
+)
 
 # (the variable that it uses for what an implicit partial like '(. + 1)' is applied to)
 section_arg_regex = lazy_compile_regex(r"_coconut_obj(?:_\d+)?\Z")
@@ -187,7 +195,7 @@ class Tokens(object):
             elif renamed is None:
                 kind = generated_kind
             else:
-                text, = renamed.groups()
+                text = renamed.group("name") or renamed.group("scoped_name")
                 kind = weak_kind if text in weak_names else name_kind
         self.texts.append(text)
         self.kinds.append(kind)

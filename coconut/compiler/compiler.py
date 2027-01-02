@@ -1330,6 +1330,8 @@ class Compiler(Grammar, CompilerSettings):
             "bindings": {},
             # ({the name of each data type, union, and type alias defined in this scope: what each TypeTable has for it})
             "type_infos": {},
+            # ({the name of each ordinary class defined in this scope: where it's defined}; see note_scoped_class)
+            "classes": {},
             # (the names that the parameters bind, once the ones of the pattern-matching function that this is for are being matched)
             "param_names": (),
             # (what the type aliases defined in this scope are aliases for; see note_protocol_alias)
@@ -1485,6 +1487,8 @@ class Compiler(Grammar, CompilerSettings):
         self.module_type_infos = {}
         # every name that any scope has type_infos for
         self.type_info_names = set()
+        # and every name that any scope has an ordinary class for
+        self.scoped_class_names = set()
         # names of all the fields of the data types defined so far, by data type name, with a * before a starred one (or None if
         #  we don't know them), which pattern-matching uses to tell type checkers how the data types will be matched
         self.data_type_fields = TypeTable(self, "fields")
@@ -1500,6 +1504,9 @@ class Compiler(Grammar, CompilerSettings):
         #  get_union_names
         self.source_union_names = (None, frozenset(), frozenset())
         self.type_alias_types = TypeTable(self, "alias_type")
+        # (the same as those two, but like outer_data_type_fields)
+        self.outer_union_variant_names = TypeTable(self, "variants", types_only=True)
+        self.outer_type_alias_types = TypeTable(self, "alias_type", types_only=True)
         # {the name of a type alias without type parameters, including those that type expressions compile to: the compiled code for
         #  its type}, for isinstance_calls_proc
         self.checked_types = {}
@@ -7920,9 +7927,12 @@ else:
         """Get which of the given names might be variables of the functions that the given class scope is in."""
         outer_names = set()
         while scope is not None and scope["parent"] is not None:
-            if scope["all_vars"] is None:
+            is_func = not scope.get("is_class")
+            # (when what the class is in, such as a where block, is still being parsed, so are the functions that it's in, which could
+            #  have any of them, as their parameters are only added at the end)
+            if scope["all_vars"] is None or is_func and any(scope is unfinished for unfinished in self.parsing_context["scope"]):
                 return sorted(names - set(keyword_vars + const_vars))
-            if not scope.get("is_class"):
+            if is_func:
                 outer_names |= names & scope["all_vars"]
             scope = scope["parent"]
         return sorted(outer_names)
@@ -8934,7 +8944,7 @@ if True:
             # (locals() in a class body doesn't have the variables of the functions that the class is in)
             outer_names = []
             if annotation_scope == (True, True):
-                outer_names += self.outer_func_names(func_scope["parent"], self.get_code_names(code))
+                outer_names += self.outer_func_names(func_scope["parent"], self.get_outer_code_names(code) - set([def_name]))
                 outer_names += OrderedDict.fromkeys(name for name in self.word_regex.findall(code) if name in self.class_store_vars)
             outer_vars_code = "".join(
                 "try: " + vars_var + '.update({"' + name + '": ' + name + "})\nexcept _coconut.NameError: pass\n"
@@ -11365,17 +11375,37 @@ if TYPE_CHECKING:
             endpoint=None if chain_loc is None else chain_loc + 2,
         )
 
+    # (the names of attributes, no arguments, and operator functions in code that Coconut generates)
+    generated_constant_regex = lazy_compile_regex(r"""(?:"[\w.]+"|'[\w.]+'|\(\)|_coconut\.operator\.\w+)\Z""", re.U)
+
+    type_checking_func_regex = lazy_compile_regex(r"\((?=lambda\b)|_coconut\.exact_matches_section\(")
+
     def is_independent_expr(self, original, expr):
         """Whether evaluating the given compiled expression does nothing, and gives the same thing whatever has been run before
         it: whether it's a literal, a name that isn't assigned anywhere other than in its own scope, a lambda without
-        defaults, or a tuple, list, set, or dict display of those."""
+        defaults, a partial, composition, or implicit partial of those, or a tuple, list, set, or dict display of those."""
         expr = strip_enclosing_parens(expr)
-        if self.is_literal_methodcaller_args(expr):
+        # (functions that type checkers see as something else, like those of '.x', '=> _', and '(. matches int())')
+        type_checking_match = self.type_checking_func_regex.match(expr)
+        if type_checking_match is not None:
+            _, end = split_at_top_level(expr, "", start=type_checking_match.end(), stop_at=close_chars)
+            if expr.startswith(" if TYPE_CHECKING else ", end + 1):
+                expr = strip_enclosing_parens(expr[end + 1 + len(" if TYPE_CHECKING else "):])
+                if expr.startswith("_coconut_implicit_lambda(lambda "):
+                    return split_at_top_level(expr, "", start=len("_coconut_implicit_lambda("), stop_at=close_chars)[1] == len(expr) - 1
+        if self.is_literal_methodcaller_args(expr) or self.generated_constant_regex.match(expr):
             return True
         if plain_name_regex.match(expr):
             return not self.might_be_declared(original, expr)
         if is_lambda_expr(expr):
             return "=" not in expr.split(":", 1)[0]
+        made_func_match = self.made_func_regex.match(expr)
+        if made_func_match is not None and split_at_top_level(expr, "", start=made_func_match.end(), stop_at=close_chars)[1] == len(expr) - 1:
+            pos_args, kwd_args = self.split_call_args(expr[made_func_match.end():-1]) or (["*"], [])
+            return all(
+                name != "**" and not arg.startswith("*") and self.is_independent_expr(original, arg)
+                for name, arg in [("", arg) for arg in pos_args] + kwd_args
+            )
         in_brackets = expr[:1] in ("[", "{") and split_at_top_level(expr, "", start=1, stop_at=close_chars)[1] == len(expr) - 1
         items = split_display(expr[1:-1] if in_brackets else expr)
         return (in_brackets or len(items) > 1) and all(self.is_independent_expr(original, item) for item in items)
@@ -11943,6 +11973,57 @@ if TYPE_CHECKING:
     )
     def_params_regex = lazy_compile_regex(r"\bdef\b[^\n(]*(" + nested_brackets_pattern("(", ")") + r")", re.U)
 
+    def note_scoped_class(self, name, loc, bases, decorators):
+        """Keep track of the given name being that of the class that's being compiled, which is defined at loc, in the scope around
+        it, unless the class has bases that we don't know, keyword arguments, or decorators that might make it something else."""
+        scope = self.current_parsing_context("scope")["parent"]
+        if scope is not None and bases is not None and not any("=" in base or "*" in base for base in bases) and self.keeps_class(decorators):
+            self.scoped_class_names.add(name)
+            scope["classes"].setdefault(name, set()).add(loc)
+
+    def is_visible_class(self, name, scope):
+        """Whether the given name, which a pattern in the given scope binds, was certainly that of an ordinary class there before,
+        going by what's been compiled so far (which doesn't have, e.g., the parameters of what it's in yet). This is separate from
+        find_type_info, which is only for what Coconut defines itself."""
+        if name not in self.scoped_class_names or name in self.global_names or name in self.passthrough_names:
+            return False
+        info = self.name_info[name]
+        # (other patterns in the same scope don't matter, since they probably make the same mistake)
+        ignored_locs = info["referenced"] | info["pattern_assigned"]
+        in_scope = True
+        while scope is not None:
+            # (the names of a class around the scope aren't visible in it)
+            if in_scope or not scope.get("is_class"):
+                bindings = set(scope["bindings"].get(name, ())) - ignored_locs
+                class_locs = scope["classes"].get(name, ())
+                if bindings or class_locs:
+                    # (anything else that binds the name there could be what it means)
+                    return len(bindings) <= len(class_locs)
+            ignored_locs = info["referenced"]
+            in_scope = in_scope and (scope.get("assigns_to") is not None or "inner_pattern" in scope)
+            scope = scope["parent"] if scope["parent"] is not None else scope.get("assigns_to")
+        return False
+
+    def misread_class_message(self, original, loc, name):
+        """Get misread_type_message for what might be the name of an ordinary class. Whether it is (see is_visible_class) is only
+        known once everything has been parsed, so this is only for deciding whether to check then."""
+        if not self.is_visible_class(name, self.current_parsing_context("scope")):
+            return None
+        return misread_type_message(original, loc, name, is_other_type=True)
+
+    def warn_misread_class(self, original, loc, name, scope, misread_type, ln):
+        """Give the given misread_class_message about the name that the pattern at loc in the given scope binds, if it is that of a
+        class, once everything has been parsed."""
+        msg, suggestion, mistake = misread_type
+        if mistake not in self.explained_mistakes and self.is_visible_class(name, scope):
+            self.explained_mistakes.add(mistake)
+            self.strict_err_or_warn(msg, original, loc, ln=ln, endpoint=loc + len(name), suggestion=suggestion)
+
+    def warn_unless_class(self, name, scope, warn):
+        """Call warn unless there's a warn_misread_class warning about the given name instead, once everything has been parsed."""
+        if not self.is_visible_class(name, scope):
+            warn({})
+
     def might_redefine_type(self, original, loc, name):
         """Whether the name of a data type in the pattern at loc might turn out to mean something other than what find_type_info says
         that it does, since something else binds it too. This is only good enough for warnings."""
@@ -11968,7 +12049,7 @@ if TYPE_CHECKING:
             cls = typing_builtins.get(cls, cls)
             if not bracket or cls not in builtin_generic_types or self.is_shadowed_builtin(cls):
                 return None
-        return type_text.replace("_coconut.", ""), cls
+        return re.sub(r"\b_coconut_typevar_(\w+)_\d+\b", r"\1", type_text).replace("_coconut.", ""), cls
 
     def cached_for_source(self, original, key, get_result):
         """Get the result of the given function, which has to only depend on the given (pre-processed) source and key, and remember it
@@ -13381,6 +13462,7 @@ else:
         )
         self.note_if_no_dict(class_name, known_bases, self.with_raw_funcdefs(body) if has_slots else "", has_slots)
         self.note_if_class(class_name, known_bases, decorators)
+        self.note_scoped_class(class_name, loc, known_bases, decorators)
 
         joined_bases = ", ".join(base_classes)
         if lazy_get_func + "(" in joined_bases:
@@ -16027,6 +16109,10 @@ def __hash__(self) -> _coconut.int: ...
     # decorators that return the class that they're given
     same_class_decorator_regex = lazy_compile_regex(r"@(?:\w+\.)*(?:dataclass|total_ordering|final|runtime_checkable)\b", re.U)
 
+    def keeps_class(self, decorators):
+        """Whether all of the given decorators, if there are any, are ones that are known to return the class that they're given."""
+        return all(self.same_class_decorator_regex.match(line) for line in (decorators or "").splitlines() if line.startswith("@"))
+
     def note_if_class(self, name, bases, decorators):
         """Keep track of the given name being defined as a class, unless it has decorators or keyword arguments (e.g. a
         metaclass), or bases is None because it might, since those could define it as something else."""
@@ -16035,7 +16121,7 @@ def __hash__(self) -> _coconut.int: ...
             self.num_class_defs[name] += 1
         if (
             bases is not None
-            and all(self.same_class_decorator_regex.match(line) for line in (decorators or "").splitlines() if line.startswith("@"))
+            and self.keeps_class(decorators)
             and all(
                 base.startswith(union_base_prefix) or base.split("[")[0].strip().split(".")[-1] in self.unindexable_class_names
                 for base in bases
@@ -16153,6 +16239,7 @@ def __hash__(self) -> _coconut.int: ...
         a name that isn't one of them, once everything has been parsed."""
         data_patterns = self.data_patterns
         self.data_patterns = []
+        self.check_union_patterns(original, data_patterns)
 
         def get_fields(cls_name):
             return self.data_type_fields.get(cls_name, self.expected_fields if cls_name == "Expected" else None)
@@ -16193,6 +16280,32 @@ def __hash__(self) -> _coconut.int: ...
             pattern_loc, endpoint = find_data_pattern(pattern_original, loc, cls_name, all_names, num_pos)
             self.strict_err_or_warn(
                 "data pattern '" + shown_name + "(...)' never matches, since " + message,
+                pattern_original,
+                pattern_loc,
+                noqa_able=True,
+                endpoint=endpoint,
+            )
+
+    def check_union_patterns(self, original, data_patterns):
+        """Warn about patterns with positional arguments for the unions that this module defines without a __match_args__, which
+        always raise a TypeError, once everything has been parsed."""
+        # (first, since most code doesn't have any of these; plain_data_types is None for a union without one or base classes)
+        data_patterns = [
+            data_pattern for data_pattern in OrderedDict.fromkeys(data_patterns)
+            if data_pattern[3] and self.plain_data_types.get(union_base_prefix + data_pattern[2], 0) is None
+        ]
+        if not data_patterns or "__match_args__" in original or self.makes_other_data_regex.search(original):
+            return
+        for pattern_original, loc, cls_name, num_pos, all_names, _ in data_patterns:
+            if not self.is_only_bound(cls_name) or self.might_be_expr_bound(original, cls_name):
+                continue
+            shown_name = self.reformat(cls_name, ignore_errors=True)
+            pattern_loc, endpoint = find_data_pattern(pattern_original, loc, cls_name, all_names, num_pos)
+            self.strict_err_or_warn(
+                (
+                    "pattern '{name}(...)' always raises a TypeError for the values that it's for, since '{name}' is a union, which"
+                    " doesn't have any fields of its own (match its variants instead, or use '{name}() as <name>' to match any of them)"
+                ).format(name=shown_name),
                 pattern_original,
                 pattern_loc,
                 noqa_able=True,
@@ -18704,6 +18817,8 @@ if TYPE_CHECKING:
         re.U,
     )
 
+    copyclosure_def_regex = lazy_compile_regex(r"[^(\[]*\bcopyclosure\s")
+
     def get_code_names(self, code, names=None, own_scope_only=False):
         """Get all the names in the given compiled code, other than attributes, including those in the functions, f-strings,
         annotations, etc. that it refers to, adding them to names if given.
@@ -18721,7 +18836,10 @@ if TYPE_CHECKING:
             elif func_index:
                 decorators, funcdef = self.get_raw_funcdef(func_index)
                 if own_scope_only:
-                    funcdef = funcdef.split(openindent, 1)[0]
+                    header = funcdef.split(openindent, 1)[0]
+                    # (a copyclosure function copies the variables that it uses from the scope that it's defined in)
+                    if not self.copyclosure_def_regex.match(header):
+                        funcdef = header
                 self.get_code_names(decorators + "\n" + funcdef, names, own_scope_only)
             elif ref_index:
                 reftype, ref = self.get_ref(None, ref_index)
@@ -18742,6 +18860,14 @@ if TYPE_CHECKING:
                     elif isinstance(part, (tuple, list)):
                         parts += part
         return names
+
+    def get_outer_code_names(self, code):
+        """Get the variables that the given compiled code, including all the code that it refers to, uses from outside of any
+        functions in it (and those that it binds itself)."""
+        return Renamer(self, set(
+            name for name in self.get_code_names(code)
+            if not name.startswith(reserved_prefix) and not self.not_variable_regex.match(name)
+        )).get_outer_names(piece for piece, _ in self.code_used_by([code]))
 
     # (looking for the keywords before looking at what's before them is much faster)
     declaration_stmt_regex = lazy_compile_regex(r"(?:global(?<!\wglobal)|nonlocal(?<!\wnonlocal))\b([^\n;]*)", re.U)
@@ -21402,11 +21528,7 @@ def {name}({params}):{type_comment}
             # (in a class body, the builder can't see the variables of the class that a copyclosure lambda copies)
             used_names = []
             if is_copyclosure and func_context.get("in_class_body", False):
-                func_code = self.add_code_before[name]
-                used_names = Renamer(self, set(
-                    used_name for used_name in self.get_code_names(func_code)
-                    if not used_name.startswith(reserved_prefix) and not self.not_variable_regex.match(used_name)
-                )).get_outer_names(code for code, _ in self.code_used_by([func_code]))
+                used_names = self.get_outer_code_names(self.add_code_before[name])
             args = define_builder(used_names)
             return builder_name + "(" + ", ".join(args + default_args) + ")"
 
@@ -22028,23 +22150,34 @@ if not TYPE_CHECKING:
                 if pattern_endpoints is not None:
                     pattern_endpoint = pattern_endpoints[i]
                 # (that one gets a warning about the name, as in 'case int:')
-                if misread_type_message(original, pattern_loc, original[pattern_loc:pattern_endpoint].strip(), self.outer_data_type_fields) is not None:
+                first_word = original[pattern_loc:pattern_endpoint].split(None, 1)[0]
+                if self.misread_type_message(original, pattern_loc, first_word) is not None:
                     break
                 name = matches[0] if "var" in matches else wildcard
-                self.when_constants_known(original, [name] if original.startswith(name, pattern_loc) else [], partial(
+                warn = partial(
                     self.warn_irrefutable_case,
                     original,
                     pattern_loc,
                     pattern_endpoint,
                     "irrefutable pattern makes the remaining {what} unreachable (Python makes this a syntax error)".format(what="else" if is_last else "cases"),
                     self.outer_ln,
-                ))
+                )
+                if self.misread_class_message(original, pattern_loc, first_word) is not None:
+                    scope = self.current_parsing_context("scope")
+                    self.root_scope(scope)["callbacks"].append(partial(self.warn_unless_class, first_word, scope, warn))
+                else:
+                    self.when_constants_known(original, [name] if original.startswith(name, pattern_loc) else [], warn)
                 break
         self.check_covered_cases(
             original,
             [(case[0], [(case[1], ())], case[2] if len(case) == 4 else None) for case in cases[:num_reachable]],
             pattern_endpoints,
         )
+
+    def misread_type_message(self, original, loc, name):
+        """misread_type_message, with what's known about what the given name means."""
+        is_other_type = name in self.outer_union_variant_names or name in self.outer_type_alias_types
+        return misread_type_message(original, loc, name, self.outer_data_type_fields, is_other_type)
 
     def warn_irrefutable_case(self, original, loc, endpoint, msg, ln, all_meant):
         """Give the given warning about the irrefutable pattern from loc to endpoint, where all_meant has what it was probably meant to
@@ -26657,7 +26790,10 @@ else:
             and not self.in_del_target(original, loc)
         ):
             # (importing TYPE_CHECKING from typing, or setting it to False, as is usual in Python, is fine)
-            misread_type = misread_type_message(original, loc, name, self.outer_data_type_fields)
+            misread_type = self.misread_type_message(original, loc, name)
+            misread_class = self.misread_class_message(original, loc, name) if misread_type is None else None
+            if misread_class is not None:
+                self.root_scope(scope)["callbacks"].append(partial(self.warn_misread_class, original, loc, name, scope, misread_class, self.outer_ln))
             shadows_builtin = False
             # (in a matches or not pattern, check_inner_pattern_names already says to call it something else, other than for the names
             #  bound by expressions in it, which are handled greedily, so parses that don't get used mustn't add a callback)
@@ -29090,8 +29226,10 @@ else:
             return
         if "right partial" in tok_grp:
             op_start, op_func, arg_start, arg, arg_end = tok_grp
+            op_start = int(op_start)
         elif "left partial" in tok_grp:
             arg_start, arg, arg_end, op_func, op_end = tok_grp
+            op_end = int(op_end)
         else:
             raise CoconutInternalException("invalid operator function implicit partial token group", tok_grp)
         arg_start, arg_end = int(arg_start), int(arg_end)
@@ -29103,27 +29241,28 @@ else:
 
         # build each version from the original source, so that it keeps its spacing (other than any line breaks)
         raw_arg = on_one_line(raw_arg)
+        # (what the message calls what's given to the partial, which can't be a name that's used in it)
+        used_names = word_regex.findall(original[op_start:arg_end] if "right partial" in tok_grp else original[arg_start:op_end])
+        param = next((name for name in "xyzabcdefghijklmnopqrstuvw" if name not in used_names), "x")
         if "right partial" in tok_grp:
-            op_start = int(op_start)
             partial_loc = original.rfind(".", 0, op_start)
             # (skip the check if the stored locations don't line up with the partial)
             if partial_loc == -1 or original[partial_loc + 1:op_start].strip():
                 return
             raw_op = on_one_line(original[partial_loc + 1:arg_start])
             raw_partial = "(." + raw_op + raw_arg + ")"
-            raw_means = "x" + raw_op + "(" + raw_arg + ")"
-            raw_reads_as = "x" + raw_op + raw_arg
+            raw_means = param + raw_op + "(" + raw_arg + ")"
+            raw_reads_as = param + raw_op + raw_arg
             raw_explicit = "(." + raw_op + "(" + raw_arg + "))"
         else:
-            op_end = int(op_end)
             # (skip the check if the stored locations don't line up with the partial)
             if not original[op_end:].startswith("."):
                 return
             partial_loc = arg_start
             raw_op = on_one_line(original[arg_end:op_end])
             raw_partial = "(" + raw_arg + raw_op + ".)"
-            raw_means = "(" + raw_arg + ")" + raw_op + "x"
-            raw_reads_as = raw_arg + raw_op + "x"
+            raw_means = "(" + raw_arg + ")" + raw_op + param
+            raw_reads_as = raw_arg + raw_op + param
             raw_explicit = "((" + raw_arg + ")" + raw_op + ".)"
         means, reads_as = (self.reformat(code, ignore_errors=True).strip() for code in (raw_means, raw_reads_as))
 
@@ -29144,8 +29283,9 @@ else:
         if in_backticks:
             partial, explicit = ("`" + code[1:-1] + "`" for code in (partial, explicit))
         self.strict_err_or_warn(
-            "ambiguous operator partial '{partial}', which means 'x => {means}', not 'x => {reads_as}', since its operand extends to the closing {closing} (this will be a syntax error in Coconut v4); write '{explicit}' to keep the current meaning, or use a lambda or function composition instead".format(
+            "ambiguous operator partial '{partial}', which means '{param} => {means}', not '{param} => {reads_as}', since its operand extends to the closing {closing} (this will be a syntax error in Coconut v4); write '{explicit}' to keep the current meaning, or use a lambda or function composition instead".format(
                 partial=partial,
+                param=param,
                 means=means,
                 reads_as=reads_as,
                 closing="backtick" if in_backticks else "parenthesis",

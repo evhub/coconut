@@ -26,6 +26,7 @@ from __future__ import print_function, absolute_import, unicode_literals, divisi
 from coconut.root import *  # NOQA
 
 import re
+import itertools
 
 from coconut.constants import (
     keyword_vars,
@@ -83,6 +84,7 @@ new_value_regex = lazy_regex(
 funcdef_ref_regex = lazy_regex(re.escape(funcwrapper) + r"([0-9]+)\b")
 def_name_regex = lazy_regex(r"(?:async\s+)?def\s+([^\W\d]\w*)\s*[(\[]", re.U)
 match_check_regex = lazy_regex(reserved_prefix + r"_\w*match_check\w*\Z")
+no_match_regex = lazy_regex(r"(" + reserved_prefix + r"_\w*match_check\w*) is False\Z")
 suspends_regex = lazy_regex(r"\b(?:yield|await)\b")
 called_name_regex = lazy_regex(r"(?<![\w.])([^\W\d]\w*)\)?\(", re.U)
 method_call_regex = lazy_regex(r"\.\s*[^\W\d]\w*\)?\(", re.U)
@@ -103,6 +105,11 @@ class Stmt(object):
         self.start = start
         self.end = end
         self.block = block
+
+
+def other_clauses(stmts):
+    """Get the clauses at the start of the given statements, which are of the statement before them."""
+    return itertools.takewhile(lambda stmt: stmt.word in ("elif", "except", "else", "finally"), stmts)
 
 
 class CannotParse(Exception):
@@ -402,19 +409,50 @@ class LoopFunctionFinder(object):
 
     def leaves_loop(self, stmts, in_inner_loop):
         """Whether going through the given statements always leaves the loop, where in_inner_loop is whether they're in a loop in it."""
-        clauses = []
-        for stmt in stmts:
+        for i, stmt in enumerate(stmts):
             if stmt.word in exit_keywords and not (stmt.word == "break" and in_inner_loop):
                 return True
-            elif stmt.word == "with" and stmt.block and self.leaves_loop(stmt.block, in_inner_loop):
-                return True
-            elif stmt.word == "if":
-                clauses = []
-            if stmt.word in ("if", "elif", "else") and stmt.block:
-                clauses.append(self.leaves_loop(stmt.block, in_inner_loop))
-                if stmt.word == "else" and len(clauses) > 1 and all(clauses):
+            if stmt.word not in ("if", "with", "try", "while"):
+                continue
+            header = self.code(stmt.start + 1, stmt.end)
+            if stmt.word == "while":
+                if header == "True" and not self.has_break(stmt.block):
                     return True
+                continue
+            # {the keyword of each other clause of the statement: whether all of those with that keyword leave the loop}
+            clauses = {}
+            for clause in other_clauses(stmts[i + 1:]):
+                clauses[clause.word] = clauses.get(clause.word, True) and self.leaves_loop(clause.block, in_inner_loop)
+            if clauses.pop("finally", False):
+                return True
+            leaves = self.leaves_loop(stmt.block, in_inner_loop)
+            if stmt.word == "try":
+                # (the else clause comes after the try block)
+                leaves = clauses.pop("else", False) or leaves
+            elif stmt.word == "if" and "else" not in clauses:
+                # (the last case of a match statement is an if for whether none of the others matched)
+                match_check = no_match_regex.match(header)
+                leaves = leaves and match_check is not None and all(
+                    self.leaves_loop(block, in_inner_loop) for block in self.case_blocks(stmts[:i], match_check.group(1))
+                )
+            if leaves and all(clauses.values()):
+                return True
         return False
+
+    def has_break(self, stmts):
+        """Whether there's any break in the given statements."""
+        return any(stmt.word == "break" or stmt.block and self.has_break(stmt.block) for stmt in stmts)
+
+    def case_blocks(self, stmts, match_check):
+        """Get the blocks of the cases in the given statements of the match statement with the given variable for whether it matched."""
+        blocks = []
+        for stmt in stmts:
+            header = self.code(stmt.start + 1, stmt.end)
+            if header == match_check + " is True":
+                blocks.append(stmt.block)
+            elif header == match_check + " is False":
+                blocks += self.case_blocks(stmt.block, match_check)
+        return blocks
 
     def ends_early(self, stmts):
         """Whether nothing after the given statements comes after them, for what's known after an if or try statement."""
@@ -427,6 +465,11 @@ class LoopFunctionFinder(object):
         before, ends = state.copy(), []
         for i, stmt in enumerate(stmts):
             after = ((stmts[i + 1:], in_inner_loop),) + rest
+            if stmt.word in ("try", "except"):
+                after += tuple(
+                    (clause.block, in_inner_loop) for clause in other_clauses(stmts[i + 1:])
+                    if clause.word == "finally" or clause.word == "else" and stmt.word == "try"
+                )
             if stmt.block is None:
                 self.simple_stmt(stmt, state, after)
                 continue
