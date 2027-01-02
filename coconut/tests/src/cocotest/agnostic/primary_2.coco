@@ -2498,6 +2498,73 @@ def partial_attrs_test() -> bool:
     return True
 
 
+class PrivateAttrs:
+    def __init__(self, c, a=None) -> None:
+        self.__c: Any = c
+        self.__a: Any = a
+
+    def __m(self, *args, **kwargs) = (self.__c, args, kwargs)
+
+    both_c = staticmethod(map$(.__c) ..> list)
+
+    def check(self) -> bool:
+        outer: Any = PrivateAttrs([1, [2, 3]], self)
+        assert (.__c)(self) == self.__c == (self |> .__c)
+        assert ([self, outer] |> map$(.__c) |> list) == [self.__c, outer.__c] == PrivateAttrs.both_c([self, outer])
+        assert (self |> .__m(1, k=2)) == (self.__c, (1,), {"k": 2}) == (.__m(1, k=2))(self)
+        assert (.__a.__c)(outer) == self.__c == (.__a ..> .__c)(outer)
+        assert (.__c[1][0])(outer) == 2 == (.__c$[1]$[0])(outer)
+        assert (self |?> .__c) == self.__c
+        assert f"{outer |> .__a |> (.__c)}" == str(self.__c)
+        # (names that end with two underscores aren't private)
+        assert (.__dict__)(self) is self.__dict__
+        # update sections
+        updated: Any = (.__c = 5)(outer)
+        assert updated.__c == 5 and outer.__c == [1, [2, 3]]
+        assert ((.__c |>= len) ..> (.__c += 1))(outer).__c == 3
+        assert ((.__a.__c = 7)(outer)).__a.__c == 7 != self.__c
+        assert ([outer] |> map$(.__c[0] += 7) |> map$(.__c[0]) |> list) == [8]
+        # as everywhere else in Python, the name of the innermost class is what matters, without any underscores that it starts with
+        class __Inner:
+            __c = "inner"
+            def get(self, other) = ((.__c)(self), (.__c)(other))
+        class Other:
+            _Inner__c = "other"
+        assert __Inner().get(Other()) == ("inner", "other")
+        return True
+
+
+data PrivateData(x):
+    __y = 4
+    def y(self) = (self |> .__y, (.__y)(self))
+
+
+union PrivateUnion:
+    data PrivateVariant(x)
+    with:
+        __y = 5
+        def y(self) = self |> .__y
+
+
+match data PrivateMatchData(int(x)):
+    __y = 6
+    def y(self) = (.__y)(self)
+
+
+def private_attrs_test() -> bool:
+    """Test that private names mean the same thing in implicit partials as they do in Python's attribute accesses."""
+    assert PrivateAttrs(0).check()
+    assert PrivateData(1).y() == (4, 4)
+    assert PrivateVariant(1).y() == 5
+    assert PrivateMatchData(1).y() == 6
+    # (outside of a class, they don't mean anything else)
+    outside: Any = PrivateAttrs(1)
+    setattr(outside, "__c", 2)
+    assert (.__c)(outside) == 2
+    assert_raises(=> (.__c)(PrivateAttrs(1)), AttributeError)
+    return True
+
+
 data ComparedPair(left, right)
 data ComparedOther(left, right)
 data ComparedGeneric[T](left: T, right: T)
@@ -7332,6 +7399,7 @@ line""", g=-1 if x) = (a, b, c, d, e, f, g)
     assert lazy_iterators_test()
     assert single_updates_test()
     assert partial_attrs_test()
+    assert private_attrs_test()
     assert data_comparisons_test()
     assert shared_laziness_test()
     assert lazy_fmap_and_zip_test()

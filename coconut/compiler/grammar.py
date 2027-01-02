@@ -647,7 +647,7 @@ def left_section_func_for(op, arg):
 
 
 def attrgetter_runtime_funcs(name, args):
-    """Get the code for the attrgetter and/or methodcaller that, applied in order, implement the given attributes
+    """Get the code for the attrgetter and/or methodcaller that, applied in order, implement the given (mangled) attributes
     and then maybe method call (where args is None if nothing is called) at runtime."""
     if args is None:
         return ['_coconut.operator.attrgetter("' + name + '")']
@@ -911,8 +911,8 @@ def subscriptgroup_handle(tokens):
 
 
 def itemgetter_runtime(attr, ops_and_args, composed=False):
-    """Get the code for the object that implements an implicit itemgetter partial at runtime, where composed is
-    whether it's one of the pieces of a longer implicit partial (see implicit_partial_runtime)."""
+    """Get the code for the object that implements an implicit itemgetter partial (with its attributes mangled) at runtime,
+    where composed is whether it's one of the pieces of a longer implicit partial (see implicit_partial_runtime)."""
     # (as a piece of a longer implicit partial, even a single index is Coconut's own indexing object, whose stub is a
     #  function of anything, since the stubs of the others are overloaded for calling them directly, so a composition
     #  of one would get the type of its first overload, which only takes tuples, and that's the type that type checkers
@@ -932,18 +932,18 @@ def itemgetter_runtime(attr, ops_and_args, composed=False):
         )
 
 
-def implicit_partial_runtime(pieces):
+def implicit_partial_runtime(pieces, mangle_attr):
     """Get the code for the object that implements an implicit partial made of the given pieces (see
     implicit_partial_pieces) at runtime: operator.attrgetter, operator.methodcaller, operator.itemgetter, or one of
     Coconut's own indexing objects if there's only one piece, or else the forward composition of the pieces' attrgetters,
     methodcallers, and indexing objects, in order (all of which, unlike a lambda, can be pickled, and show what they do
-    in their repr)."""
+    in their repr). mangle_attr gets what Python calls an attribute (see Compiler.mangle_attr)."""
     funcs = []
     for piece in pieces:
         if piece[0] == "attrgetter":
-            funcs.extend(attrgetter_runtime_funcs(piece[1], piece[2]))
+            funcs.extend(attrgetter_runtime_funcs(mangle_attr(piece[1]), piece[2]))
         elif piece[0] == "itemgetter":
-            funcs.append(itemgetter_runtime(piece[1], piece[2], composed=len(pieces) > 1))
+            funcs.append(itemgetter_runtime(None if piece[1] is None else mangle_attr(piece[1]), piece[2], composed=len(pieces) > 1))
         else:
             raise CoconutInternalException("invalid implicit partial piece", piece)
     if len(funcs) == 1:
@@ -1048,15 +1048,16 @@ def partial_op_item_handle(tokens):
         raise CoconutInternalException("invalid operator function implicit partial token group", tok_grp)
 
 
-def update_section_item(tokens):
+def update_section_item(tokens, mangle_attr):
     """Get the (path, op, value) tuple that _coconut_update and _coconut_updater take for an update section,
-    where path is a tuple of steps, each either an attribute name or a one-element list of an index."""
+    where path is a tuple of steps, each either an attribute name or a one-element list of an index. mangle_attr gets what
+    Python calls an attribute (see Compiler.mangle_attr)."""
     path, op, value = tokens
     internal_assert(op == "=" or op in update_op_funcs, "invalid update section operator", op)
     steps = []
     for step in path:
         if isinstance(step, str):  # .attr
-            steps.append('"' + step + '"')
+            steps.append('"' + mangle_attr(step) + '"')
         else:  # [index] or [index, ...]
             indices = [index for index in step if index != ","]
             if len(indices) == 1 and len(step) == 1:
@@ -1066,11 +1067,6 @@ def update_section_item(tokens):
     return "(" + tuple_str_of(steps) + ', "' + op + '", ' + value + ")"
 
 
-def update_section_handle(tokens):
-    """Process update sections (.<path> <op> <value>)."""
-    return "_coconut_updater(" + update_section_item(tokens) + ")"
-
-
 def is_parenthesized(code):
     """Determine whether the given compiled code is a single parenthesized expression, as in (a, b) but not (a) + (b)."""
     return code.startswith("(") and split_at_top_level(code, "", start=1, stop_at=")")[1] == len(code) - 1
@@ -1078,7 +1074,7 @@ def is_parenthesized(code):
 
 def updater_items(code):
     """Get the code of each (path, op, value) tuple of the given compiled function, if it's exactly an update section or
-    update sections merged into one (as compiled by update_section_handle and merge_update_sections), in any number of
+    update sections merged into one (as compiled by Compiler.update_section_handle and merge_update_sections), in any number of
     parentheses, and otherwise None (since Coconut code can't refer to _coconut_updater, only those compile to it)."""
     code = strip_enclosing_parens(code)
     func_start = "_coconut_updater("
@@ -1919,7 +1915,7 @@ class Grammar(object):
         matches_section_in_backticks = Forward()
         # (.<path> <op> <value>); like operator sections, these need their own parentheses
         update_section_tokens = Forward()
-        update_section = attach(update_section_tokens, update_section_handle)
+        update_section = Forward()
         op_item = (
             # must stay in exactly this order
             partial_op_item
@@ -2016,7 +2012,8 @@ class Grammar(object):
                 )
             )
         )
-        match_arg_default = Group(
+        match_arg_default = Forward()
+        match_arg_default_ref = Group(
             # (constants are evaluated directly, but only when they're the whole default, as opposed to
             #  e.g. the 1 in x=1 + 2)
             const_atom("const") + FollowedBy(
@@ -2579,6 +2576,8 @@ class Grammar(object):
         )
 
         # (the backticks work as the parentheses that operator functions and sections need anywhere else)
+        update_section_in_backticks = Forward()
+        update_section_in_backticks_tokens = update_section_start + test_no_infix
         infix_op <<= backtick.suppress() + (
             # (before the first backtick of a custom operator is taken for the one that closes these)
             FollowedBy(regex_item(r"[^`]*`" + custom_op_var)) + partial_op_item_in_backticks + backtick.suppress()
@@ -2587,7 +2586,7 @@ class Grammar(object):
                 # (this has the same order as op_item)
                 partial_op_item_in_backticks
                 | matches_section_in_backticks
-                | attach(update_section_start + test_no_infix, update_section_handle)
+                | update_section_in_backticks
                 | base_op_item
                 | quoted_custom_op
             ) + backtick.suppress()

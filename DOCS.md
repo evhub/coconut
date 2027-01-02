@@ -228,7 +228,8 @@ dest                destination directory for compiled files (defaults to
                       disable line number comments (opposite of --line-numbers)
 -k, --keep-lines, --keeplines
                       include source code in comments for ease of debugging
--w, --watch           watch a directory and recompile on changes
+-w, --watch           watch a directory and recompile on changes (and delete what was compiled from files
+                      that are deleted)
 -r, --run             execute compiled Python
 -m, --module module   compile the given module (found like an import) along with the rest of its
                       package, then run it with 'python -m' (pass arguments to it with --argv)
@@ -495,6 +496,8 @@ The issues which will cause `--strict` to throw an error are below. Coconut also
 - `??` directly after a call of [`safe_call`](#safe_call) or [`Expected`](#expected), as in `safe_call(int, s) ?? 0`, whose default is never used, since an `Expected` is never `None` (use `safe_call(int, s).result_or(0)`)
 - an `__all__` made of all of the names in the module that don't start with `_`, as in `__all__ = [name for name in dir() if not name.startswith("_")]`, since those include Coconut's built-ins, unlike in Python (use a list of the names to export)
 - calls of built-in exception classes after `except`, as in `except OSError(errno=2):`, which [can't catch anything](#except-statements) (use a [guard](#except-guards) instead)
+- type aliases and unions after `except`, as in `except Errs:` after `type Errs = ValueError | KeyError`, which [can't catch anything](#except-statements) either (use a guard with `matches` instead, as in `except Exception as err if err matches Errs():`)
+- [`data`](#data) types and [`union`](#union)s of them after `except`, as in `except NotFound:` after `data NotFound(key)`, which [can't catch anything](#except-statements) either, since they're `tuple`s, which can't be raised (use an ordinary class that inherits from `Exception` instead)
 - a [`data`](#data) type or [`union`](#union) variant that inherits from a built-in exception, as in `data NotFound(key) from Exception`, which raises a `TypeError`, since `data` types are `tuple`s (use an ordinary class instead)
 - a [`data`](#data) type with no fields and no base classes that has type annotations without values in its body, as in `data Point:` followed by `x: int`, since a `data` type's fields go in parentheses after its name (as in `data Point(x: int)`)
 - a [`data`](#data) type with no fields and no base classes that has nothing but other `data` types in its body, as in `data Shape:` followed by `data Circle(r)` and `data Square(s)`, which aren't kinds of `Shape` (use [`union Shape:`](#union) for that)
@@ -2764,6 +2767,8 @@ which are for the [`matches`](#matches) operator. For infix functions, `<name>` 
 
 Attribute accesses, method calls, indexes, and iterator indexes can be chained in any order and any number, as in `.name.strip().lower()`, `.items[0].price`, or `.get("xs")$[0]`: the implicit partial applies each of them to its argument in turn, such that `(.a[0].b(x))(obj)` is `obj.a[0].b(x)`. As with a single method call or index, the method arguments and indexes are evaluated when the implicit partial is created, not each time it's called.
 
+In a class, [private names](https://docs.python.org/3/reference/expressions.html#private-name-mangling) work the same way in implicit partials (and in [update sections](#update-sections)) as in any other attribute access: inside `class A`, `(.__x)(obj)` is `obj.__x`, which Python makes `obj._A__x`.
+
 Note that only a method named in the chain can be called: a call right after another call or after an index, as in `.method(x)(y)` or `.[0](x)`, is a syntax error, since it would look like calling the implicit partial itself (which is what `(.method(x))(y)` does). To call what a method call or an index returns, use an [implicit lambda](#implicit-lambdas) instead, as in `(=> _.method(x)(y))`. Likewise, nothing else that can come after an expression, such as [partial application](#partial-application) with `$` or a [`None`-aware operator](#other-none-aware-operators) like `?.`, can go in an implicit partial.
 
 Since an attribute access or indexing implicit partial is a function, an operator applied to one applies to the function itself, not to what it returns:
@@ -3418,7 +3423,7 @@ The syntax for anonymous namedtuple literals is:
 ```coconut
 (<name> [: <type>] = <value>, ...)
 ```
-where, if `<type>` is given for any field, [`typing.NamedTuple`](https://docs.python.org/3/library/typing.html#typing.NamedTuple) is used instead of `collections.namedtuple`.
+where, if `<type>` is given for any field, [`typing.NamedTuple`](https://docs.python.org/3/library/typing.html#typing.NamedTuple) is used instead of `collections.namedtuple`. As with any other `namedtuple`, the names of the fields can't start with an underscore, and each one has to be different.
 
 When compiling for Python 3.6 and higher (e.g. with `--target sys`), type checkers see the fields of anonymous `namedtuple`s, with the types of their values, so `(a=1, b="x").b` is a `str` (and `(a=1).c` is an error); on lower targets, type checkers see a plain `tuple`.
 
@@ -4275,6 +4280,22 @@ else:
 Python 3 requires that if multiple exceptions are to be caught, they must be placed inside of parentheses, so as to disallow Python 2's use of a comma instead of `as`. Coconut allows commas in except statements to translate to catching multiple exceptions without the need for parentheses, since, as in Python 3, `as` is always required to bind the exception to a name. (So Python 2's `except ValueError, err:` catches either `ValueError` or `err`, and if `err` isn't defined, Coconut warns about it and suggests `except ValueError as err:` instead.)
 
 What follows `except` is a type of exception (or several), rather than an exception, a [pattern](#match), or anything else to compare the exception to. In particular, `except OSError(errno=2):` can't catch anything, but raises a `TypeError` once there's an exception to catch, so Coconut warns about calls of built-in exception classes there (unless the name has been redefined, or the line has a `# NOQA` comment). To only catch some of the exceptions of a type, use a [guard](#except-guards), as in `except OSError as err if err.errno == 2:`.
+
+The same goes for a type alias or a union, even one whose types are all exceptions. Coconut warns about them wherever it's certain that that's what something is, since it's defined in the same file and nothing else has its name. To catch what's in one, match the exception against it in a guard:
+```coconut
+type Errs = ValueError | KeyError
+
+def get_age(person):
+    try:
+        return int(person["age"])
+    except Exception as err if err matches Errs():
+        return None
+
+print(get_age({"age": "old"}))  # None
+```
+For a union that's only needed there, just use a tuple, as in `except (ValueError, KeyError) as err:` (which is also what to use for `except*` clauses, since they can't have guards).
+
+Nor can a [`data`](#data) type or a [`union`](#union) of them go after `except`, and since `data` types are `tuple`s, they can't be raised in the first place. Coconut warns about them in the same way. For an exception, use an ordinary class, as in `class NotFound(Exception)`.
 
 ##### Example
 
@@ -6788,7 +6809,7 @@ Coconut remembers what Pyright said about each file (in `~/.coconut_pyright_cach
 
 On large projects, Coconut has Pyright check files in several processes at once (with Pyright's `--threads`). That can take half as long, but takes more memory, since each process has to know about most of the project: on a project with about 1,800 files, two processes took up to 12 GB in total, rather than 7 GB for just one. By default, there's one for every 50 files that have to be checked, up to 4 (more than that rarely helps much), and never more than there are processors, than [`--jobs`](#usage) allows, or than there's probably enough memory for. To set how many there are yourself, pass `--pyright-threads N` (e.g. `--pyright-threads 1` if checking your project takes too much memory). This doesn't change what Pyright finds, except where that depends on the order that it checks files in (see below).
 
-With `--watch`, each file that you save is checked right after it's compiled (with a `Checked` line if the errors that it had are gone), and then so are the rest of the files being watched whose errors could be different now, such as those that import the one you saved. For those, only errors that weren't there before are shown. If you save something else while they're being checked, it's compiled and checked first. If the results of checking each file aren't being remembered (such as with `--no-cache`), only the files that you save are checked (and with `--mypy`, only those and what they import).
+With `--watch`, each file that you save is checked right after it's compiled (with a `Checked` line if the errors that it had are gone), and then so are the rest of the files being watched whose errors could be different now, such as those that import the one you saved (or deleted). For those, only errors that weren't there before are shown. If you save something else while they're being checked, it's compiled and checked first. If the results of checking each file aren't being remembered (such as with `--no-cache`), only the files that you save are checked (and with `--mypy`, only those and what they import).
 
 Where modules infer types from each other (such as two modules that import each other, with functions that don't have return types), Pyright's own answers can depend on which files it checks and in what order. In that case, a file that isn't checked again can show the results of an earlier check, which can be different from what checking every file would show. To be sure, pass `--force`, or add type annotations to the functions that the modules use from each other.
 
@@ -7438,7 +7459,7 @@ Some things to keep in mind:
 - **Dependencies.** If the library uses any newer features that need [backports](#backports) on some of the Pythons that it supports, add those backports to its `dependencies`, e.g. `"exceptiongroup; python_version < '3.11'"`.
 - **Public names.** Since Coconut's built-ins are imported into every module, set `__all__` in any module that Python code might use `from my_library import *` with. (In Coconut code, a `*` import at the top level of a module leaves out the built-ins of the module that it imports from.)
 - **Types.** The empty [`py.typed`](https://peps.python.org/pep-0561/) file tells type checkers to use the library's type annotations. They work for ordinary functions and classes without Coconut, but anything whose type comes from Coconut, such as [`data`](#data) types and partial application, is only checked for people who also have Coconut's stub files, which `pip install coconut --no-deps` is enough for.
-- **Compiled files.** They go next to the Coconut code, so you'll probably want to add them (including each `__coconut__.py`) to your `.gitignore`. (The `__coconut_cache__` directories ignore themselves.) If you rename or delete a Coconut file, delete what it was compiled to as well, since it can still be imported (Coconut warns about any such files whenever it compiles the folder that the Coconut file was in, including with `--watch`).
+- **Compiled files.** They go next to the Coconut code, so you'll probably want to add them (including each `__coconut__.py`) to your `.gitignore`. (The `__coconut_cache__` directories ignore themselves.) If you rename or delete a Coconut file, delete what it was compiled to as well, since it can still be imported (Coconut warns about any such files whenever it compiles the folder that the Coconut file was in). `--watch` deletes it for you, and says so, if the Coconut file is deleted or renamed while it's being watched and is still gone after a second. It only ever deletes exactly what the Coconut file that's gone compiles to. If you've edited the compiled file, even before `--watch` started, or if `--watch` never saw the Coconut file, it warns about the compiled file instead.
 - **Checking what was built.** To make sure that nothing's missing, install the wheel in a new virtual environment without Coconut and try it there, e.g. with `uv run --isolated --no-project --with dist/my_library-0.1.0-py3-none-any.whl python -c "import my_library"`.
 - **Documentation.** Generators that import the library, like [Sphinx's `autodoc`](https://www.sphinx-doc.org/en/master/usage/extensions/autodoc.html), work on it as they do on any other once it's installed.
 

@@ -1846,6 +1846,20 @@ must_use_specific_target_builtins = (
     "super",
 )
 
+# every feature that any version of Python's __future__ has
+future_features = (
+    "nested_scopes",
+    "generators",
+    "division",
+    "absolute_import",
+    "with_statement",
+    "print_function",
+    "unicode_literals",
+    "barry_as_FLUFL",
+    "generator_stop",
+    "annotations",
+)
+
 coconut_exceptions = (
     "MatchError",
     "CoconutWarning",

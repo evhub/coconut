@@ -163,6 +163,7 @@ from coconut.constants import (
     python_exceptions,
     type_checked_builtins,
     highlight_exceptions,
+    future_features,
     pure_mutation_ok_methods,
     unshadow_checked_builtins,
     in_place_op_funcs,
@@ -295,7 +296,6 @@ from coconut.compiler.grammar import (
     left_section_ops,
     partial_arr_concat_handle,
     update_section_item,
-    update_section_handle,
     split_args_list,
     join_match_funcdef,
     get_pos_args,
@@ -320,6 +320,7 @@ from coconut.compiler.parse_errors import (
     loc_to_line_col,
     misindented_statement,
     misplaced_bracket,
+    spread_message,
     unexpected_token,
     match_after_for_message,
     missing_operand_in_brackets_message,
@@ -521,6 +522,7 @@ from coconut.compiler.util import (
     split_named_def_annotations,
     get_annotation_names,
     is_private_name,
+    mangle_private_names,
     mangled_private_attrs,
     replace_names,
     add_stmt_to_end_of_block,
@@ -1554,6 +1556,11 @@ class Compiler(Grammar, CompilerSettings):
         self.class_names = None if keep_state else set()
         # {name: how many times it's defined as one of those or as a union}
         self.num_class_defs = defaultdict(int)
+        # {name: for each of those definitions that's of a data type or a union, the names of the data types that it is or has},
+        #  and the names of the data types that there's been a warning about for inheriting from an exception, for
+        #  get_data_names
+        self.data_defs = defaultdict(list)
+        self.exception_data_names = set()
         # the names of the classes that are known not to have a metaclass that lets them be indexed (as enums do), and where such
         #  an index would go was left out, as in 'Item[]', for check_sequence_type
         self.unindexable_class_names = set(self_match_types + (
@@ -1785,7 +1792,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.case_datadef <<= handle_and_manage(
             cls.case_datadef_ref,
             cls.method("case_datadef_handle"),
-            cls.method("class_manage"),
+            cls.method("class_manage", is_union=True),
             include_in_packrat_context=False,
         )
         cls.case_data_variant <<= manage(
@@ -1796,12 +1803,12 @@ class Compiler(Grammar, CompilerSettings):
         cls.union_stmt <<= handle_and_manage(
             cls.union_ref,
             cls.method("union_stmt_handle"),
-            cls.method("class_manage"),
+            cls.method("class_manage", is_union=True),
             include_in_packrat_context=False,
         )
         cls.nested_union <<= manage(
             cls.union_ref,
-            cls.method("union_variant_manage"),
+            cls.method("union_variant_manage", is_union=True),
             include_in_packrat_context=False,
         )
         cls.union_data_variant <<= handle_and_manage(
@@ -1833,6 +1840,11 @@ class Compiler(Grammar, CompilerSettings):
             cls.inherit_testlist_ref,
             cls.method("class_bases_manage"),
             include_in_packrat_context=False,
+        )
+
+        cls.match_arg_default <<= manage_evaluation(
+            cls.match_arg_default_ref,
+            cls.method("match_arg_default_manage"),
         )
 
         # handle parsing_context for function definitions
@@ -2092,6 +2104,8 @@ class Compiler(Grammar, CompilerSettings):
 
         # handle all string atoms with string_atom_handle
         cls.implicit_partial_chain <<= attach(cls.implicit_partial_chain_tokens, cls.method("implicit_partial_handle"))
+        cls.update_section <<= attach(cls.update_section_tokens, cls.method("update_section_handle"))
+        cls.update_section_in_backticks <<= attach(cls.update_section_in_backticks_tokens, cls.method("update_section_handle"))
         cls.update_section_arg <<= attach(cls.update_section_tokens, cls.method("update_section_arg_handle"))
         cls.methodcaller_call_args <<= attach(cls.methodcaller_call_args_ref, cls.method("methodcaller_call_args_handle"))
         cls.string_atom <<= attach(cls.string_atom_ref, cls.method("string_atom_handle"))
@@ -10862,7 +10876,7 @@ if TYPE_CHECKING:
                 raise CoconutInternalException("invalid op partial tokens in pipe_item", inner_toks)
         elif "update" in tokens:
             path, op, value = tokens
-            return "update", (update_section_item(tokens), (path, op, value))
+            return "update", (update_section_item(tokens, self.mangle_attr), (path, op, value))
         elif "arr concat partial" in tokens:
             inner_toks, = tokens
             if "left arr concat partial" in inner_toks:
@@ -11574,7 +11588,7 @@ if TYPE_CHECKING:
             elif name == "right arr concat partial":
                 return partial_arr_concat_handle(item)
             elif name == "update":
-                return update_section_handle(item)
+                return self.update_section_handle(item)
             elif name == "await":
                 raise CoconutDeferredSyntaxError("await in pipe must have something piped into it", loc)
             elif name == "namedexpr":
@@ -12326,13 +12340,35 @@ if TYPE_CHECKING:
                 return False
         return True
 
+    def mangling_class_name(self):
+        """Get the name of the class that Python mangles private names with in the code that what's being parsed compiles to,
+        or None if it doesn't mangle them there. A class's decorators and base classes aren't in it, but are in the one around
+        it, if any, other than the base classes of a class that compiles to one with type parameters, which Python doesn't
+        mangle any names in."""
+        for cls_context in reversed(self.parsing_context["class"]):
+            if cls_context["evaluated_outside"] is None:
+                name = cls_context["name"]
+                # (the with: block of a union is the body of its base class)
+                return union_base_prefix + name if name is not None and cls_context["is_union"] else name
+            elif cls_context["evaluated_outside"] == "generic bases":
+                return None
+        return None
+
+    def mangle_attr(self, dotted_name):
+        """Get what Python calls the given (possibly dotted) attribute in code here, for where Coconut compiles it to a string, so
+        that (.__x)(self) means self.__x."""
+        if "__" not in dotted_name:
+            return dotted_name
+        cls_name = self.mangling_class_name()
+        return dotted_name if cls_name is None else mangle_private_names(dotted_name, cls_name)
+
     def is_lambda_safe_attr_path(self, name):
         """Determine whether the given dotted attribute path can be accessed the same way in a lambda as with attrgetter."""
         return all(
             plain_name_regex.match(part)
             and part not in self.unsafe_attr_names
-            # (private names would be mangled in a lambda in a class body, but not in attrgetter/methodcaller)
-            and not (part.startswith("__") and not part.endswith("__"))
+            # (outside of classes, type checkers don't see anything different for private names)
+            and not (is_private_name(part) and self.mangle_attr(part) == part)
             for part in name.split(".")
         )
 
@@ -12378,7 +12414,7 @@ if TYPE_CHECKING:
     def implicit_partial_handle(self, tokens):
         """Process attribute access, method call, and/or indexing implicit partials (e.g. .a, .m(x), .[0], or .a[0].m(x))."""
         steps = implicit_partial_split(tokens)
-        runtime = implicit_partial_runtime(implicit_partial_pieces(steps))
+        runtime = implicit_partial_runtime(implicit_partial_pieces(steps), self.mangle_attr)
         # type checkers see the equivalent lambda, which gets its argument's type from the context (e.g. in xs |> map$(.x)),
         #  rather than attrgetter/methodcaller, which return Any; but the runtime keeps attrgetter/methodcaller (and
         #  itemgetter, Coconut's own indexing objects, and compositions of those), which (unlike lambdas) can be pickled, as
@@ -12470,9 +12506,13 @@ if TYPE_CHECKING:
             return None
         return "lambda _coconut_upd_obj, " + ", ".join(params) + ": (" + ", ".join(checks) + ",)"
 
+    def update_section_handle(self, tokens):
+        """Process update sections (.<path> <op> <value>)."""
+        return "_coconut_updater(" + update_section_item(tokens, self.mangle_attr) + ")"
+
     def update_section_arg_handle(self, tokens):
         """Process update sections that are the only argument to a function call (e.g. map$(.hp -= 1))."""
-        runtime = update_section_handle(tokens)
+        runtime = self.update_section_handle(tokens)
         path, op, value = tokens
         check = self.update_check_lambda([(path, op, value)])
         # as with attribute access implicit partials (see implicit_partial_handle), type checkers see a lambda, which gets its
@@ -12490,7 +12530,7 @@ if TYPE_CHECKING:
             if self.use_mypy_types else
             "((lambda _coconut_obj: _coconut_update(_coconut_obj, {update}, _coconut_check={check})) if TYPE_CHECKING else {runtime})"
         ).format(
-            update=self.choose_obj_lambdas(update_section_item(tokens), for_type_checkers=True),
+            update=self.choose_obj_lambdas(update_section_item(tokens, self.mangle_attr), for_type_checkers=True),
             check=check,
             runtime=self.choose_obj_lambdas(runtime, for_type_checkers=False),
         )
@@ -13847,9 +13887,10 @@ if not TYPE_CHECKING:
         start_comments = self.block_start_comments(original, data_loc)
         out = []
         self.forget_type(name)
+        variant_names = tuple(self.union_leaf_variant_names(info))
         if not decorators:
             self.num_class_defs[name] += 1
-        variant_names = tuple(self.union_leaf_variant_names(info))
+            self.data_defs[name].append(variant_names)
         self.union_variant_names[name] = variant_names
 
         # since the base class has to come before the variants, statements get reordered,
@@ -16181,7 +16222,8 @@ def __hash__(self) -> _coconut.int: ...
         return self.match_data_fields_regex.sub(direct_read, func_code)
 
     def warn_exception_bases(self, original, loc, bases, what):
-        """Warn about any built-in exceptions in the given base classes of what's defined at loc (what kind of data type it is)."""
+        """Warn about any built-in exceptions in the given base classes of what's defined at loc (what kind of data type it is),
+        and return whether there are any."""
         for base in bases:
             if base in python_exceptions and not self.is_shadowed_builtin(base):
                 base_loc, endpoint = self.find_span(original, loc, r"\bfrom\b[^:]*?\b(" + base + r")\b")
@@ -16193,7 +16235,8 @@ def __hash__(self) -> _coconut.int: ...
                     noqa_able=True,
                     endpoint=endpoint,
                 )
-                return
+                return True
+        return False
 
     def warn_no_dict_cached_property(self, original, body_loc, what, who, header):
         """Warn about the methods decorated with cached_property in the block whose first statement is at body_loc (or None),
@@ -16451,7 +16494,8 @@ def __hash__(self) -> _coconut.int: ...
             field_names,
         )
         own_bases = self.split_base_classes(inherit)
-        self.warn_exception_bases(original, loc, own_bases, "data type" if variant_of is None else variant_of[2])
+        if self.warn_exception_bases(original, loc, own_bases, "data type" if variant_of is None else variant_of[2]):
+            self.exception_data_names.add(data_name)
         bases = own_bases + ([variant_of[0]] if variant_of is not None else [])
 
         def shared_defines(method_name):
@@ -16462,6 +16506,7 @@ def __hash__(self) -> _coconut.int: ...
             self.note_if_plain_data(data_name, bases, body_code, decorators, len(field_names))
             self.plain_data_bodies[data_name] = body_code + shared_code
         self.note_if_class(data_name, bases, decorators)
+        self.data_defs[data_name].append((data_name,))
         if data_name in self.no_dict_class_names:
             self.warn_no_dict_cached_property(
                 original,
@@ -16741,6 +16786,19 @@ __slots__ = (){slots_type}
                     name = item[len(lazy_get_func) + 1:-1]
                 else:
                     name = item
+            # (which namedtuple doesn't allow either)
+            if name in names or name.startswith("_"):
+                # (find the field in the source, where its name might be escaped, or in the '...=name' form)
+                item_loc = loc + sum(len(part) + 1 for part in split_at_top_level(original, ",", loc, stop_at=")")[0][:i])
+                name_match = re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)", re.U).search(original, item_loc)
+                return self.deferred_error(
+                    CoconutSyntaxError,
+                    "duplicate field '" + name + "' in an anonymous namedtuple" if name in names
+                    else "the name of a field of an anonymous namedtuple can't start with an underscore (found '" + name + "')",
+                    original,
+                    loc if name_match is None else name_match.start(),
+                    endpoint=None if name_match is None else name_match.end(),
+                )
             names.append(name)
             items.append(item)
 
@@ -17090,6 +17148,18 @@ else:
                 raise self.make_err(CoconutSyntaxError, "cannot lazy import from __future__", original, loc)
             # from __future__ import annotations turns annotations into strings (rather than lazily evaluating them),
             #  which the header only does itself when it's backporting lazy annotations (on 3.7 through 3.13)
+            for imp in imports:
+                if imp[0] not in future_features and imp[0] not in __future__.all_feature_names:
+                    name_loc, name_endpoint = self.find_span(original, loc, r"\bimport\b.*?(?<!\w)(" + re.escape(imp[0]) + r")(?!\w)")
+                    raise self.make_err(
+                        CoconutSyntaxError,
+                        "not a chance (blocks are indented in Coconut, as in Python)" if imp[0] == "braces"
+                        else "star imports from __future__ aren't allowed" if imp[0] == "*"
+                        else "__future__ has no feature '" + imp[0] + "' (Coconut does everything that it has automatically, other than 'annotations')",
+                        original,
+                        name_loc,
+                        endpoint=name_endpoint,
+                    )
             future_names = get_imported_names(imports)[0]
             if "annotations" in future_names:
                 self.explicit_future_annotations = True
@@ -23631,7 +23701,232 @@ for {match_to_var} in {item}:
                         scope,
                         self.outer_ln,
                     ))
+            # (names might turn out to be those of type aliases or unions; what has an 'if' in it isn't just types)
+            if types not in highlight_exceptions and not self.conditional_expr_regex.search(types):
+                scope = self.current_parsing_context("scope")
+                self.root_scope(scope)["callbacks"].append(partial(self.check_uncatchable_types, original, loc, scope, self.outer_ln))
         return "(" + types + ")" if "list" in tokens else types
+
+    conditional_expr_regex = lazy_compile_regex(r"(?<![\w.])if(?!\w)")
+    # the brackets and the keywords that could end the types of an except clause
+    except_header_part_regex = lazy_compile_regex(r"(?P<open>[(\[{])|(?P<close>[)\]}])|(?P<colon>:)|(?<![\w.])(?P<kwd>as|if)(?!\w)", re.U)
+    except_star_end_regex = lazy_compile_regex(r"except\s*\*[\s(]*\Z")
+    # an assignment of something that could be a union, or the definition of a type alias, after its name
+    union_assign_regex = lazy_compile_regex(r"(?:[ \t]*:[ \t]*(?:[^\W\d]\w*\.)*TypeAlias)?[ \t]*=(?!=)(?P<value>[^\n;#" + lnwrapper + closeindent + r"]*)", re.U)
+    type_kwd_end_regex = lazy_compile_regex(r"(?<![\w.:])type[ \t]+\Z", re.U)
+    # the built-in exceptions that 'except Exception' doesn't catch
+    base_exceptions = frozenset(("BaseException", "BaseExceptionGroup", "GeneratorExit", "KeyboardInterrupt", "SystemExit"))
+
+    def is_certain_class(self, name):
+        """Whether, once everything has been parsed, the given name is certainly that of a class."""
+        if name in self.num_class_defs:
+            return self.class_names is not None and name in self.class_names and self.is_only_bound(name, self.num_class_defs[name])
+        return name in builtin_classes and self.is_never_rebound_builtin(name)
+
+    def is_visible_from(self, scope, name):
+        """Whether what's in the given scope can see a binding of the given name that's in it, in a scope around it, or in the module."""
+        in_scope = scope
+        while scope is not None:
+            if name in scope["bindings"] and (scope is in_scope or not scope.get("is_class")):
+                return True
+            scope = scope["parent"]
+        return False
+
+    def get_union_members(self, original, scope, code, seen=()):
+        """Get the names of the classes that the given source code certainly makes a union of with '|' when it's in the given scope, or
+        None if it might be anything else."""
+        members = split_at_top_level(strip_enclosing_parens(code), "|")[0]
+        if len(members) == 1:
+            return None
+        names = []
+        for member in members:
+            member = strip_enclosing_parens(member)
+            if self.simple_name_regex.match(member) and (self.is_certain_class(member) or self.get_data_names(scope, member)):
+                names.append(member)
+            else:
+                inner_names = self.get_union_members(original, scope, member, seen)
+                if inner_names is None:
+                    inner_names = self.get_named_type(original, scope, member, seen)[1]
+                if inner_names is None:
+                    return None
+                names += inner_names
+        return list(OrderedDict.fromkeys(names))
+
+    def get_named_type(self, original, scope, name, seen=()):
+        """Get (whether the given name in the given scope is certainly that of a type alias or a union: "a type alias", "a union", or
+        None, the names of the classes in the union that it's certainly for, if any), from the only thing that the file assigns to it."""
+        nothing = None, None
+        if not self.simple_name_regex.match(name) or name in seen or not self.is_only_bound(name) or not self.is_visible_from(scope, name):
+            return nothing
+        info = self.name_info[name]
+        defined_loc, = info["assigned"] - info["referenced"]
+        if not original.startswith(name, defined_loc):
+            return nothing
+        value_match = self.union_assign_regex.match(original, defined_loc + len(name))
+        if value_match is None:
+            return nothing
+        value = value_match.group("value")
+        members = self.get_union_members(original, scope, value, seen + (name,))
+        before = original[line_bounds(original, defined_loc)[0]:defined_loc]
+        if self.type_kwd_end_regex.search(before):
+            # (with --no-wrap-types, type aliases just have their values below Python 3.12)
+            if self.no_wrap and not self.native_type_params and members is None:
+                return nothing
+            value = strip_enclosing_parens(value)
+            if members is None and (self.is_certain_class(value) or self.get_data_names(scope, value)):
+                members = [value]
+            return "a type alias", members
+        # (something like the 'x, ' in 'x, Errs = ...' could come before it)
+        elif members is not None and not before.strip(" \t;" + openindent + closeindent):
+            return "a union", members
+        return nothing
+
+    def get_data_names(self, scope, name):
+        """Get the names of the data types that the given name in the given scope certainly is or is a union statement of, if any."""
+        defs = self.data_defs.get(name, ())
+        if (
+            not defs
+            or self.class_names is None
+            or len(defs) != self.num_class_defs[name]
+            or not self.is_only_bound(name, len(defs))
+            or not self.is_visible_from(scope, name)
+        ):
+            return ()
+        return tuple(data_name for data_names in defs for data_name in data_names)
+
+    def split_except_header(self, original, loc):
+        """Split the source of the header of the except clause whose types start at loc into (its types, the name after its 'as' or
+        "", its guard or "", where it ends)."""
+        depth = 0
+        ends = []
+        for match in self.except_header_part_regex.finditer(original, loc):
+            if match.group("open"):
+                depth += 1
+            elif match.group("close"):
+                depth -= 1
+            elif depth:
+                continue
+            elif match.group("colon"):
+                end = match.start()
+                break
+            elif not ends or ends[-1].group() == "as" and match.group() == "if":
+                ends.append(match)
+        else:
+            return None
+        parts = {}
+        for part, next_part in zip(ends, ends[1:] + [None]):
+            parts[part.group()] = original[part.end():end if next_part is None else next_part.start()].strip()
+        return original[loc:ends[0].start() if ends else end].rstrip(), parts.get("as", ""), parts.get("if", ""), end
+
+    def check_uncatchable_types(self, original, loc, scope, outer_ln):
+        """Run a deferred check for type aliases, unions, and data types in the types of the except clause whose types start at loc,
+        which make it raise a TypeError once there's an exception to catch."""
+        header = self.split_except_header(original, loc)
+        if header is None:
+            return
+        types, name, guard, header_end = header
+        # (loc can be after whatever parentheses the types are in)
+        items = [item.strip() for item in split_at_top_level(strip_enclosing_parens(types), ",")[0]]
+        if len(items) > 1 and not items[-1]:
+            items.pop()
+
+        bad_item = None
+        bad_data = None
+        all_written = True  # whether all the types and unions are written right in the clause
+        all_known = True  # whether everything in the clause is certainly a class, union, or type alias
+        classes = []
+        has_unknown_classes = False  # whether there's a type alias for something that might not be a class or a union of them
+        patterns = []
+        for item in items:
+            members = self.get_union_members(original, scope, item)
+            if members is not None:
+                kind = "a union"
+                patterns += [member + "()" for member in members]
+            else:
+                kind, members = self.get_named_type(original, scope, strip_enclosing_parens(item))
+                if kind is not None:
+                    all_written = False
+                    has_unknown_classes = has_unknown_classes or members is None
+                elif self.is_certain_class(strip_enclosing_parens(item)) or self.get_data_names(scope, strip_enclosing_parens(item)):
+                    members = [strip_enclosing_parens(item)]
+                else:
+                    all_known = False
+                patterns.append(strip_enclosing_parens(item) + "()")
+            data_members = [member for member in members or () if self.get_data_names(scope, member)]
+            # (there's already a warning where it's defined about a data type that inherits from an exception)
+            if any(data_name in self.exception_data_names for member in data_members for data_name in self.get_data_names(scope, member)):
+                return
+            if data_members and bad_data is None:
+                if len(data_members) == len(members):
+                    bad_data = item, kind
+                # (something like 'ValueError | Circle', rather than a type alias for it, which a guard works for)
+                else:
+                    written_members = [strip_enclosing_parens(member) for member in split_at_top_level(strip_enclosing_parens(item), "|")[0]]
+                    bad_data = next(((member, None) for member in data_members if member in written_members), None)
+            if kind is not None and bad_item is None:
+                bad_item = item, kind
+            # (data types aren't exceptions, so they can't go in a tuple of the types of exceptions either)
+            classes += [item] if members is None else [member for member in members if member not in data_members]
+        if bad_data is not None:
+            item, kind = bad_data
+            # (the only data type that a data type is is itself)
+            if kind is None and set(self.get_data_names(scope, strip_enclosing_parens(item))) != set([strip_enclosing_parens(item)]):
+                kind = "a union"
+            kind = "a data type" if kind is None else "a type alias for data types" if kind == "a type alias" else kind + " of data types"
+            self.warn_uncatchable_type(
+                original, loc, outer_ln, item, kind + ", and data types are tuples, so they can't be raised"
+                + " (for an exception, use an ordinary class, as in 'class MyError(Exception)')",
+            )
+            return
+        if bad_item is None:
+            return
+        item, kind = bad_item
+
+        is_star = self.except_star_end_regex.search(original, 0, loc) is not None
+        as_name = " as " + name if name else ""
+        types_tuple = "(" + ", ".join(OrderedDict.fromkeys(classes)) + ")"
+        if all_written:
+            suggestion = "use a tuple, as in '{header}:'"
+            new_header = types_tuple + as_name + (" if " + guard if guard else "")
+        elif is_star:
+            suggestion = "use a tuple of the types of exceptions instead" + ("" if has_unknown_classes else ", as in '{header}:'") + ", since 'except*' clauses can't have guards"
+            new_header = types_tuple + as_name
+        else:
+            suggestion = "use a guard, as in '{header}:'"
+            exc_name = name or "err"
+            if all_known:
+                pattern = " or ".join(OrderedDict.fromkeys(patterns))
+                check = exc_name + " matches " + ("(" + pattern + ")" if len(patterns) > 1 else pattern)
+            # (something that isn't known could be a tuple of types, which can't be a pattern)
+            else:
+                check = "isinstance(" + exc_name + ", (" + ", ".join(items) + "))"
+            if guard:
+                check += " and " + ("(" + guard + ")" if self.loose_guard_regex.search(guard) else guard)
+            new_header = (
+                ("BaseException" if self.base_exceptions.intersection(classes) else "Exception")
+                + " as " + exc_name + " if " + check
+            )
+        kwd = "except* " if is_star else "except "
+        self.warn_uncatchable_type(
+            original, loc, outer_ln, item, kind + " rather than a type of exception"
+            + " (" + suggestion.format(header=on_one_line(self.as_written(kwd + new_header))) + ")",
+        )
+
+    def warn_uncatchable_type(self, original, loc, outer_ln, item, what):
+        """Warn that the given one of the types of the except clause whose types start at loc, which is what, can't catch anything."""
+        item_loc = re.compile(r"(?<![\w.])" + re.escape(item) + r"(?!\w)", re.U).search(original, loc).start()
+        self.strict_err_or_warn(
+            "'" + self.as_written(item) + "' in an 'except' clause can't catch anything, but raises a TypeError once there's an exception to catch,"
+            + " since it's " + what,
+            original,
+            item_loc,
+            ln=outer_ln,
+            noqa_able=True,
+            endpoint=item_loc + len(item),
+        )
+
+    # what has to be in parentheses after an 'and'
+    loose_guard_regex = lazy_compile_regex(r"(?<![\w.])(?:or|if|lambda|matches)(?!\w)|:=|=>|->|\u21d2|\u2192|[|]")
 
     def exception_call_regex(self, name):
         """Get a regex for the start of a call of the exception class of the given name."""
@@ -23981,6 +24276,20 @@ async with {iter_item} as {temp_var}:
                 )
             return "(" + " * ".join(tokens) + ")"
         else:
+            # (which isn't a function, so this would always raise a TypeError)
+            if strip_enclosing_parens(tokens[0]) in ("...", "_coconut.Ellipsis"):
+                name = self.compiled_as_written(tokens[1])
+                dots_loc, endpoint = self.find_span(original, loc, r"\.\.\.|\u2026")
+                message, suggestion = spread_message(original, dots_loc, name if dotted_name_regex.match(name) else None)
+                # (if what's around this doesn't parse, as in '[a, ...rest] = xs', what's wrong with that explains it better)
+                return self.deferred_error(
+                    CoconutSyntaxError,
+                    message,
+                    original,
+                    dots_loc,
+                    endpoint=endpoint,
+                    suggestion=suggestion,
+                )
             return "_coconut_call_or_coefficient(" + ", ".join(tokens) + ")"
 
     def check_impl_call_across_lines(self, original, loc, first_is_num):
@@ -25489,8 +25798,8 @@ else:
         return None
 
     @contextmanager
-    def class_manage(self, original, loc, item):
-        """Manage the class parsing context."""
+    def class_manage(self, original, loc, item, is_union=False):
+        """Manage the class parsing context. is_union is for the class that a union is, whose body is its with: block."""
         cls_stack = self.parsing_context["class"]
         if cls_stack:
             cls_context = cls_stack[-1]
@@ -25505,7 +25814,10 @@ else:
         cls_stack.append({
             "name_prefix": name_prefix,
             "name": None,
+            "is_union": is_union,
             "in_method": False,
+            # set to what's being parsed while that's something in the class's definition that's evaluated outside of it
+            "evaluated_outside": None,
             "loc": loc,
         })
         try:
@@ -25523,14 +25835,36 @@ else:
         """Manage the base classes (and keyword arguments) of a class, which, unlike its decorators, can use its type
         parameters, so they still see its scope, but what they assign is assigned in the scope that the class is in."""
         scope = self.current_parsing_context("scope")
+        cls_context = self.current_parsing_context("class")
         scope["assigns_to"] = scope["parent"]
+        cls_context["evaluated_outside"] = "generic bases" if self.is_generic_class(cls_context) else "bases"
         try:
             yield
         finally:
             del scope["assigns_to"]
+            cls_context["evaluated_outside"] = None
+
+    def is_generic_class(self, cls_context):
+        """Whether the class with the given context, which is the innermost one being parsed, compiles to one with type parameters,
+        as in 'class A[T]', which it can only do on 3.12+."""
+        return cls_context.get("variant_of_generic", False) or bool(self.current_parsing_context("typevars")["own_type_params"])
 
     @contextmanager
-    def union_variant_manage(self, original, loc, item):
+    def match_arg_default_manage(self, original, loc, item):
+        """Manage the default of a parameter in a pattern-matching function, or in the pattern of a match data, where it
+        compiles to code that goes before the class."""
+        cls_context = self.current_parsing_context("class")
+        if cls_context is None or cls_context["in_method"] or cls_context["evaluated_outside"] is not None:
+            yield
+        else:
+            cls_context["evaluated_outside"] = "default"
+            try:
+                yield
+            finally:
+                cls_context["evaluated_outside"] = None
+
+    @contextmanager
+    def union_variant_manage(self, original, loc, item, is_union=False):
         """Manage the class parsing context for the variants of unions (and case data), which are
         defined alongside their base class rather than inside of it."""
         # variants are defined in the scope enclosing the union,
@@ -25540,9 +25874,12 @@ else:
         outer_class = cls_stack.pop() if cls_stack else None
         outer_scope = scope_stack.pop() if scope_stack else None
         variant_class = None
+        # (the variants of a union with type parameters have them too)
+        is_generic = outer_class is not None and self.is_generic_class(outer_class)
         try:
-            with self.class_manage(original, loc, item):
+            with self.class_manage(original, loc, item, is_union=is_union):
                 variant_class = self.current_parsing_context("class")
+                variant_class["variant_of_generic"] = is_generic
                 # names visible in the union (e.g. its type parameters) are visible in its variants
                 variant_scope = self.current_parsing_context("scope")
                 if outer_scope is not None and outer_scope["all_vars"] is not None and variant_scope["all_vars"] is not None:
