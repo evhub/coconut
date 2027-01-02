@@ -7217,7 +7217,16 @@ class C(B):
         ("f$(?, y) <?| x", "(None if x is None else (f)(x, y))"),
         ("x |> f$(a=?)", "f(a=x)"),
         ("g(x) |?> f$(?, g(y))", "(None if (__coconut_none_coalesce_0__ := g(x)) is None else (f)(__coconut_none_coalesce_0__, g(y)))"),
+        # (making these functions doesn't do anything else, so it doesn't matter when they're made)
+        ("g(x) |> f$(?, .[0])", "(f)(g(x), _coconut.operator.itemgetter((0)))"),
+        ("g(x) |> f$(?, key=(. > 2))", "(f)(g(x), key=(_coconut_complex_partial(_coconut.operator.gt, {1: 2}, 2, ())))"),
+        ("g(x) |> f$(?, f$(1))", "(f)(g(x), _coconut_partial(f, 1))"),
+        ("g(x) |> f$(?, (len ..> h))", "(f)(g(x), (_coconut_base_compose(len, (h, 0, False))))"),
+        ("g(x) |> f$(?, (+))", "(f)(g(x), (_coconut.operator.add))"),
         # (what's after the ? is evaluated first in all of these)
+        ("g(x) |> f$(?, .[h()])", "(_coconut_complex_partial(f, {1: _coconut.operator.itemgetter((h()))}, 2, ()))(g(x))"),
+        ("g(x) |> f$(?, f$(h()))", "(_coconut_complex_partial(f, {1: _coconut_partial(f, h())}, 2, ()))(g(x))"),
+        ("g(x) |> f$(?, f$(*y))", "(_coconut_complex_partial(f, {1: _coconut_partial(f, *y)}, 2, ()))(g(x))"),
         ("g(x) |> f$(?, g(y))", "(_coconut_complex_partial(f, {1: g(y)}, 2, ()))(g(x))"),
         ("g(x) |> f$(?, y.z)", "(_coconut_complex_partial(f, {1: y.z}, 2, ()))(g(x))"),
         ("x + 1 |> f$(?, g(y))", "(_coconut_complex_partial(f, {1: g(y)}, 2, ()))(x + 1)"),
@@ -7238,6 +7247,10 @@ class C(B):
         ("x[0] |>= f$(?, g(y))", "x[0] = (_coconut_complex_partial(f, {1: g(y)}, 2, ()))(x[0])"),
     ):
         assert parse("def h(x, y):\n    " + placeholder_pipe, "block") == "def h(x, y):\n    " + placeholder_call + "\n", placeholder_pipe
+    # (type checkers see some functions as lambdas)
+    for key_func, is_call in ((".x", True), ("(=> _ + g())", True), ("def ((a, b)) => b", True), ("(. matches int())", True), (".m(g())", False), ("def (x, y=g()) => x", False)):
+        key_pipe_out = parse("def g() = []\nx = g() |> sorted$(?, key=" + key_func + ")", "sys")
+        assert ("(sorted)(g(), key=" in key_pipe_out) is is_call, key_pipe_out
     # (including a name that calls could reassign)
     for placeholder_pipe in ("g() |> f$(?, y)", "y |> f$(?, g())"):
         for reassigns, has_partial in (("global x, y\n    y += 1", True), ("y = 1", False)):

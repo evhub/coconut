@@ -1418,6 +1418,10 @@ def iterator_builtins_typing_test() -> bool:
         assert_type((1 not in .)([1, 2]), bool)
         assert_type([1, 2] |> filter$(. not in {1}) |> list, List[int])
         assert_type((not in)(1, {1}), bool)
+        # (piping what a call returns into a partial of a built-in with a key function)
+        assert_type({"a": 1}.items() |> max$(?, key=.[1]), Tuple[str, int])
+        assert_type({"a": 1}.items() |> sorted$(?, key=.[1], reverse=True), List[Tuple[str, int]])
+        assert_type({"a": 1}.items() |> sorted$(?, key=def ((name, num)) => (-num, name)), List[Tuple[str, int]])
     assert parents_from(1, n => (n * 2, n + 1) if n < 4 else ()) == {1: None, 2: 1, 4: 2, 3: 2, 6: 3}
 
     # iterate (whose type comes from func: T -> T and seed: T, or from func: T? -> T without a seed, which starts from None)

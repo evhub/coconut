@@ -11365,17 +11365,37 @@ if TYPE_CHECKING:
             endpoint=None if chain_loc is None else chain_loc + 2,
         )
 
+    # (the names of attributes, no arguments, and operator functions in code that Coconut generates)
+    generated_constant_regex = lazy_compile_regex(r"""(?:"[\w.]+"|'[\w.]+'|\(\)|_coconut\.operator\.\w+)\Z""", re.U)
+
+    type_checking_func_regex = lazy_compile_regex(r"\((?=lambda\b)|_coconut\.exact_matches_section\(")
+
     def is_independent_expr(self, original, expr):
         """Whether evaluating the given compiled expression does nothing, and gives the same thing whatever has been run before
         it: whether it's a literal, a name that isn't assigned anywhere other than in its own scope, a lambda without
-        defaults, or a tuple, list, set, or dict display of those."""
+        defaults, a partial, composition, or implicit partial of those, or a tuple, list, set, or dict display of those."""
         expr = strip_enclosing_parens(expr)
-        if self.is_literal_methodcaller_args(expr):
+        # (functions that type checkers see as something else, like those of '.x', '=> _', and '(. matches int())')
+        type_checking_match = self.type_checking_func_regex.match(expr)
+        if type_checking_match is not None:
+            _, end = split_at_top_level(expr, "", start=type_checking_match.end(), stop_at=close_chars)
+            if expr.startswith(" if TYPE_CHECKING else ", end + 1):
+                expr = strip_enclosing_parens(expr[end + 1 + len(" if TYPE_CHECKING else "):])
+                if expr.startswith("_coconut_implicit_lambda(lambda "):
+                    return split_at_top_level(expr, "", start=len("_coconut_implicit_lambda("), stop_at=close_chars)[1] == len(expr) - 1
+        if self.is_literal_methodcaller_args(expr) or self.generated_constant_regex.match(expr):
             return True
         if plain_name_regex.match(expr):
             return not self.might_be_declared(original, expr)
         if is_lambda_expr(expr):
             return "=" not in expr.split(":", 1)[0]
+        made_func_match = self.made_func_regex.match(expr)
+        if made_func_match is not None and split_at_top_level(expr, "", start=made_func_match.end(), stop_at=close_chars)[1] == len(expr) - 1:
+            pos_args, kwd_args = self.split_call_args(expr[made_func_match.end():-1]) or (["*"], [])
+            return all(
+                name != "**" and not arg.startswith("*") and self.is_independent_expr(original, arg)
+                for name, arg in [("", arg) for arg in pos_args] + kwd_args
+            )
         in_brackets = expr[:1] in ("[", "{") and split_at_top_level(expr, "", start=1, stop_at=close_chars)[1] == len(expr) - 1
         items = split_display(expr[1:-1] if in_brackets else expr)
         return (in_brackets or len(items) > 1) and all(self.is_independent_expr(original, item) for item in items)
