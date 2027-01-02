@@ -793,6 +793,9 @@ duplicate data field 'x' (line 1)
         ("f = (1 matches .)", "expected a pattern after 'matches' (an operator section of 'matches' can only leave out the value, as in '(. matches <pattern>)')"),
         ("ys = filter$(x matches ., xs)", "expected a pattern after 'matches' (an operator section of 'matches' can only leave out the value"),
         # (class patterns match a single item, so they can't be one side of a split pattern on their own)
+        ("match int(a) + [b] in x: pass", "a pattern for one item needs brackets around it (as in '[int(a)] + [b]')"),
+        ("match str(a) + str(b) in x if len(b) == 1:\n    pass", "a pattern for one item needs brackets around it (as in '[str(a)] + [str(b)]')"),
+        ("match a + b in x if a in y: pass", "the patterns on both sides of '+' are names"),
         ("Comment(text) + _ = [x]", "the patterns on both sides of '+' have to match sequences, so a pattern for one item needs brackets around it (as in '[Comment(text)] + _')"),
         ("match xs:\n    case A(a) :: rest:\n        pass", "so a pattern for one item needs brackets around it (as in '[A(a)] :: rest') (line 2)"),
         ("match rest + A(B(1), b) in xs:\n    pass", "so a pattern for one item needs brackets around it (as in 'rest + [A(B(1), b)]')"),

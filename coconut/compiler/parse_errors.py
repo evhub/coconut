@@ -1430,7 +1430,7 @@ bare_split_re = lazy_regex(
 class_pattern_re = r"[^\W\d][\w.]*\((?:[^()]|\([^()]*\))*\)"
 class_split_re = lazy_regex(
     r"(?:^match[ \t]+|^|(?<=[(\[,])|(?<=[(\[,][ \t]))[ \t]*(?:(" + class_pattern_re + r")|([^\W\d]\w*))([ \t]*(::|\+)[ \t]*)"
-    r"(?:(" + class_pattern_re + r")|([^\W\d]\w*))(?![\w.(\[{])",
+    r"(?:(" + class_pattern_re + r")|([^\W\d]\w*|\[[^\[\]]*\]))(?![\w.(\[{])",
     re.U,
 )
 # a split pattern with a starred name in the sequence pattern on at least one side, as in '[first, *_] + [last]'
@@ -4937,8 +4937,8 @@ def update_next_to_args_message(original, endpoint):
 
 def match_in_pattern_at(original, endpoint):
     """If the parser stopped at the start of the block of a 'match <pattern> in <value>:', which it does when it couldn't parse
-    the pattern, since the header also parses as that of a 'match <value>:' block of 'case' blocks, get (where the pattern
-    starts, where it ends), or None."""
+    the pattern, since the header also parses as that of a 'match <value>:' block of 'case' blocks (or, if it ends with a
+    guard, which those can't have, at the ':'), get (where the pattern starts, where it ends), or None."""
     code_start = line_loc_of(original, endpoint)
     if code_start is None:
         return None
@@ -4948,7 +4948,7 @@ def match_in_pattern_at(original, endpoint):
             return None
     #  (with its block on the same line, as in 'match x in xs: pass')
     else:
-        header_start, header_line = code_start, original[code_start:endpoint]
+        header_start, header_line = code_start, original[code_start:endpoint + original.startswith(":", endpoint)]
     header_match = re.match(r"[ \t" + indent_chars + r"]*match\b(.*?[^\w.])in\b.*(?<!:):[ \t\x0c" + indent_chars + r"]*\Z", strip_comment(top_level_text(header_line)), re.U)
     return None if header_match is None else (header_start + header_match.start(1), header_start + header_match.end(1))
 
