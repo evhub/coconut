@@ -826,6 +826,30 @@ def misread_names_message(original, loc, name, is_undefined):
 def_with_colon_type_re = lazy_regex(r"(?:(?:async|match|addpattern|copyclosure|recursive)[ \t]+)*def[ \t]+[^\W\d][\w.]*[ \t]*(?:\[(?:[^\[\]]|\[[^\[\]]*\])*\][ \t]*)?\((?:[^()]|\([^()]*\))*\)[ \t]*:[ \t]*\Z", re.U)
 
 
+# what shows where a case ends: brackets, and the ends of lines, along with the start of a block after them
+case_structure_re = lazy_regex(r"[()\[\]{}]|" + closeindent + r"|\n(?:[ \t]*(?:#\d+" + unwrapper + r")?[ \t]*\n)*" + openindent + r"|" + openindent + r"|\n")
+
+
+def case_text_after(original, loc):
+    """Get what comes after loc in the case that starts in its line: the rest of its pattern, its guard, and its body."""
+    case_start, _ = code_line_at(original, loc)
+    brackets, indents = 0, 0
+    for char_match in case_structure_re.finditer(original, case_start):
+        char = char_match.group(0)
+        if char in "([{":
+            brackets += 1
+        elif char in ")]}":
+            brackets -= 1
+        elif char == closeindent:
+            indents -= 1
+        elif openindent in char:
+            indents += 1
+            continue
+        if indents <= 0 and brackets <= 0 and (char == "\n" or char == closeindent) and char_match.start() >= loc:
+            return original[loc:char_match.start()]
+    return original[loc:]
+
+
 def misread_type_message(original, loc, name, data_type_fields={}, is_other_type=False):
     """If the name of a type that's being assigned to at loc is there because of a type written as in another language, as in
     'def f(x: int): int = x', or a pattern that was meant to match instances of it, as in 'case int:', get (the message,
