@@ -10976,6 +10976,69 @@ def f[T](x):
     ):
         assert len(called_exc_warnings(elsewhere_code)) == 1, elsewhere_code
 
+    # except clauses for type aliases and unions, which can't catch anything either
+    setup(line_numbers=False, target="3.14")
+    uncatchable_defs = """
+import errs
+from typing import TypeAlias, Union
+class AppErr(Exception)
+type E1 = ValueError | KeyError
+type E2 = ValueError
+E3: TypeAlias = AppErr | KeyError
+E4 = E3 | OSError
+type E5 = E1 | KeyboardInterrupt
+type E6 = Union[ValueError, AppErr]
+"""
+    def uncatchable_warnings(header, defs=uncatchable_defs) =
+        """Get [(what can't be caught, what it is, the suggested header), ...]."""
+        [
+            re.findall(r"^'(.*?)' in an 'except' clause can't catch anything, .* since it's (a union|a type alias) rather than .* \(use .*?(?:as in '(.*):')?(?:, since 'except\*' clauses can't have guards)?\)", msg)[0]
+            for msg in called_exc_warnings(f"{defs}def f(g, x):\n    try: g()\n    {header}: pass\n")
+        ]
+    for uncatchable_header, uncatchable, uncatchable_kind, catchable_header in (
+        ("except E1", "E1", "a type alias", "except Exception as err if err matches E1()"),
+        ("except E1 as e", "E1", "a type alias", "except Exception as e if e matches E1()"),
+        ("except E2 if x", "E2", "a type alias", "except Exception as err if err matches E2() and x"),
+        ("except E1 as e if e.args or x", "E1", "a type alias", "except Exception as e if e matches E1() and (e.args or x)"),
+        ("except E3", "E3", "a union", "except Exception as err if err matches E3()"),
+        ("except E4", "E4", "a union", "except Exception as err if err matches E4()"),
+        ("except E5", "E5", "a type alias", "except BaseException as err if err matches E5()"),
+        ("except E6", "E6", "a type alias", "except Exception as err if err matches E6()"),
+        ("except (OSError, E1)", "E1", "a type alias", "except Exception as err if err matches (OSError() or E1())"),
+        ("except OSError, E1, E3 as e", "E1", "a type alias", "except Exception as e if e matches (OSError() or E1() or E3())"),
+        ("except (errs.Err, E1) as e if x", "E1", "a type alias", "except Exception as e if isinstance(e, (errs.Err, E1)) and x"),
+        ("except ValueError | AppErr", "ValueError | AppErr", "a union", "except (ValueError, AppErr)"),
+        ("except (OSError, ValueError | AppErr) as e if x", "ValueError | AppErr", "a union", "except (OSError, ValueError, AppErr) as e if x"),
+        ("except* E1 as e", "E1", "a type alias", "except* (ValueError, KeyError) as e"),
+        ("except* (OSError, E4)", "E4", "a union", "except* (OSError, AppErr, KeyError)"),
+        ("except* E6", "E6", "a type alias", ""),
+    ):
+        assert uncatchable_warnings(uncatchable_header) == [(uncatchable, uncatchable_kind, catchable_header)], (uncatchable_header, uncatchable_warnings(uncatchable_header))
+        # (and what's suggested doesn't get a warning)
+        if catchable_header:
+            assert not uncatchable_warnings(catchable_header), catchable_header
+    for catchable_code in (
+        # (what could be a type or a tuple of them)
+        ("except E", "E = ValueError\n"),
+        ("except E", "E = ValueError, KeyError\n"),
+        ("except E", "from errs import E\n"),
+        ("except E", "import errs\nE = errs.A | errs.B\n"),
+        ("except E", "E = ValueError | KeyError if input() else ValueError\n"),
+        # (or what isn't always the alias)
+        ("except E", "type E = ValueError | KeyError\nif input():\n    E = ValueError\n"),
+        ("except x", "type x = ValueError | KeyError\n"),
+        ("except E", "def g():\n    type E = ValueError | KeyError\n    E\nfrom errs import *\n"),
+        ("except E: pass  # NOQA\n    except OSError", "type E = ValueError | KeyError\n"),
+        ("except E1 if x else ValueError",),
+        ("except errs.E1",),
+        ("except errs.f(E1)",),
+        ("except g(ValueError | KeyError)",),
+    ):
+        assert not uncatchable_warnings(*catchable_code), (catchable_code, uncatchable_warnings(*catchable_code))
+    setup(line_numbers=False, target="3.14", strict=True)
+    assert_raises(=> parse("type E = ValueError\ntry: pass\nexcept E: pass\n"), CoconutStyleError, err_has="as in 'except Exception as err if err matches E():'")
+    setup(line_numbers=False)
+
     # statements that are just an expression that does nothing, or that look like they were meant to go on in the next line
     def expr_stmt_warnings(code, mode="package") =
         with collect_warnings() as collected:

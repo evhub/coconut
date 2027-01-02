@@ -23664,7 +23664,193 @@ for {match_to_var} in {item}:
                         scope,
                         self.outer_ln,
                     ))
+            # (names might turn out to be those of type aliases or unions; what has an 'if' in it isn't just types)
+            if types not in highlight_exceptions and not self.conditional_expr_regex.search(types):
+                scope = self.current_parsing_context("scope")
+                self.root_scope(scope)["callbacks"].append(partial(self.check_uncatchable_types, original, loc, scope, self.outer_ln))
         return "(" + types + ")" if "list" in tokens else types
+
+    conditional_expr_regex = lazy_compile_regex(r"(?<![\w.])if(?!\w)")
+    # the brackets and the keywords that could end the types of an except clause
+    except_header_part_regex = lazy_compile_regex(r"(?P<open>[(\[{])|(?P<close>[)\]}])|(?P<colon>:)|(?<![\w.])(?P<kwd>as|if)(?!\w)", re.U)
+    except_star_end_regex = lazy_compile_regex(r"except\s*\*[\s(]*\Z")
+    # an assignment of something that could be a union, or the definition of a type alias, after its name
+    union_assign_regex = lazy_compile_regex(r"(?:[ \t]*:[ \t]*(?:[^\W\d]\w*\.)*TypeAlias)?[ \t]*=(?!=)(?P<value>[^\n;#" + lnwrapper + closeindent + r"]*)", re.U)
+    type_kwd_end_regex = lazy_compile_regex(r"(?<![\w.:])type[ \t]+\Z", re.U)
+    # the built-in exceptions that 'except Exception' doesn't catch
+    base_exceptions = frozenset(("BaseException", "BaseExceptionGroup", "GeneratorExit", "KeyboardInterrupt", "SystemExit"))
+
+    def is_certain_class(self, name):
+        """Whether, once everything has been parsed, the given name is certainly that of a class."""
+        if name in self.num_class_defs:
+            return self.class_names is not None and name in self.class_names and self.is_only_bound(name, self.num_class_defs[name])
+        return name in builtin_classes and self.is_never_rebound_builtin(name)
+
+    def is_visible_from(self, scope, name):
+        """Whether what's in the given scope can see a binding of the given name that's in it, in a scope around it, or in the module."""
+        in_scope = scope
+        while scope is not None:
+            if name in scope["bindings"] and (scope is in_scope or not scope.get("is_class")):
+                return True
+            scope = scope["parent"]
+        return False
+
+    def get_union_members(self, original, scope, code, seen=()):
+        """Get the names of the classes that the given source code certainly makes a union of with '|' when it's in the given scope, or
+        None if it might be anything else."""
+        members = split_at_top_level(strip_enclosing_parens(code), "|")[0]
+        if len(members) == 1:
+            return None
+        names = []
+        for member in members:
+            member = strip_enclosing_parens(member)
+            if self.simple_name_regex.match(member) and self.is_certain_class(member):
+                names.append(member)
+            else:
+                inner_names = self.get_union_members(original, scope, member, seen)
+                if inner_names is None:
+                    inner_names = self.get_named_type(original, scope, member, seen)[1]
+                if inner_names is None:
+                    return None
+                names += inner_names
+        return list(OrderedDict.fromkeys(names))
+
+    def get_named_type(self, original, scope, name, seen=()):
+        """Get (whether the given name in the given scope is certainly that of a type alias or a union: "a type alias", "a union", or
+        None, the names of the classes in the union that it's certainly for, if any), from the only thing that the file assigns to it."""
+        nothing = None, None
+        if not self.simple_name_regex.match(name) or name in seen or not self.is_only_bound(name) or not self.is_visible_from(scope, name):
+            return nothing
+        info = self.name_info[name]
+        defined_loc, = info["assigned"] - info["referenced"]
+        if not original.startswith(name, defined_loc):
+            return nothing
+        value_match = self.union_assign_regex.match(original, defined_loc + len(name))
+        if value_match is None:
+            return nothing
+        value = value_match.group("value")
+        members = self.get_union_members(original, scope, value, seen + (name,))
+        before = original[line_bounds(original, defined_loc)[0]:defined_loc]
+        if self.type_kwd_end_regex.search(before):
+            # (with --no-wrap-types, type aliases just have their values below Python 3.12)
+            if self.no_wrap and not self.native_type_params and members is None:
+                return nothing
+            if members is None and self.is_certain_class(strip_enclosing_parens(value)):
+                members = [strip_enclosing_parens(value)]
+            return "a type alias", members
+        # (something like the 'x, ' in 'x, Errs = ...' could come before it)
+        elif members is not None and not before.strip(" \t;" + openindent + closeindent):
+            return "a union", members
+        return nothing
+
+    def split_except_header(self, original, loc):
+        """Split the source of the header of the except clause whose types start at loc into (its types, the name after its 'as' or
+        "", its guard or "", where it ends)."""
+        depth = 0
+        ends = []
+        for match in self.except_header_part_regex.finditer(original, loc):
+            if match.group("open"):
+                depth += 1
+            elif match.group("close"):
+                depth -= 1
+            elif depth:
+                continue
+            elif match.group("colon"):
+                end = match.start()
+                break
+            elif not ends or ends[-1].group() == "as" and match.group() == "if":
+                ends.append(match)
+        else:
+            return None
+        parts = {}
+        for part, next_part in zip(ends, ends[1:] + [None]):
+            parts[part.group()] = original[part.end():end if next_part is None else next_part.start()].strip()
+        return original[loc:ends[0].start() if ends else end].rstrip(), parts.get("as", ""), parts.get("if", ""), end
+
+    def check_uncatchable_types(self, original, loc, scope, outer_ln):
+        """Run a deferred check for type aliases and unions in the types of the except clause whose types start at loc, which make it
+        raise a TypeError once there's an exception to catch."""
+        header = self.split_except_header(original, loc)
+        if header is None:
+            return
+        types, name, guard, header_end = header
+        # (loc can be after whatever parentheses the types are in)
+        items = [item.strip() for item in split_at_top_level(strip_enclosing_parens(types), ",")[0]]
+        if len(items) > 1 and not items[-1]:
+            items.pop()
+
+        bad_item = None
+        all_written = True  # whether all the types and unions are written right in the clause
+        all_known = True  # whether everything in the clause is certainly a class, union, or type alias
+        classes = []
+        has_unknown_classes = False  # whether there's a type alias for something that might not be a class or a union of them
+        patterns = []
+        for item in items:
+            members = self.get_union_members(original, scope, item)
+            if members is not None:
+                kind = "a union"
+                patterns += [member + "()" for member in members]
+            else:
+                kind, members = self.get_named_type(original, scope, strip_enclosing_parens(item))
+                if kind is not None:
+                    all_written = False
+                    has_unknown_classes = has_unknown_classes or members is None
+                elif self.is_certain_class(strip_enclosing_parens(item)):
+                    members = [strip_enclosing_parens(item)]
+                else:
+                    all_known = False
+                patterns.append(strip_enclosing_parens(item) + "()")
+            if kind is not None and bad_item is None:
+                bad_item = item, kind
+            classes += [item] if members is None else members
+        if bad_item is None:
+            return
+        item, kind = bad_item
+
+        is_star = self.except_star_end_regex.search(original, 0, loc) is not None
+        as_name = " as " + name if name else ""
+        types_tuple = "(" + ", ".join(OrderedDict.fromkeys(classes)) + ")"
+        if all_written:
+            suggestion = "use a tuple, as in '{header}:'"
+            new_header = types_tuple + as_name + (" if " + guard if guard else "")
+        elif is_star:
+            suggestion = "use a tuple of the types of exceptions instead" + ("" if has_unknown_classes else ", as in '{header}:'") + ", since 'except*' clauses can't have guards"
+            new_header = types_tuple + as_name
+        else:
+            suggestion = "use a guard, as in '{header}:'"
+            exc_name = name or "err"
+            if all_known:
+                pattern = " or ".join(OrderedDict.fromkeys(patterns))
+                check = exc_name + " matches " + ("(" + pattern + ")" if len(patterns) > 1 else pattern)
+            # (something that isn't known could be a tuple of types, which can't be a pattern)
+            else:
+                check = "isinstance(" + exc_name + ", (" + ", ".join(items) + "))"
+            if guard:
+                check += " and " + ("(" + guard + ")" if self.loose_guard_regex.search(guard) else guard)
+            new_header = (
+                ("BaseException" if self.base_exceptions.intersection(classes) else "Exception")
+                + " as " + exc_name + " if " + check
+            )
+        kwd = "except* " if is_star else "except "
+        item_loc = re.compile(r"(?<![\w.])" + re.escape(item) + r"(?!\w)", re.U).search(original, loc).start()
+        self.strict_err_or_warn(
+            (
+                "'{item}' in an 'except' clause can't catch anything, but raises a TypeError once there's an exception to catch,"
+                + " since it's {kind} rather than a type of exception (" + suggestion + ")"
+            ).format(
+                item=self.as_written(item),
+                kind=kind,
+                header=on_one_line(self.as_written(kwd + new_header)),
+            ),
+            original,
+            item_loc,
+            ln=outer_ln,
+            noqa_able=True,
+            endpoint=item_loc + len(item),
+        )
+
+    # what has to be in parentheses after an 'and'
+    loose_guard_regex = lazy_compile_regex(r"(?<![\w.])(?:or|if|lambda|matches)(?!\w)|:=|=>|->|\u21d2|\u2192|[|]")
 
     def exception_call_regex(self, name):
         """Get a regex for the start of a call of the exception class of the given name."""

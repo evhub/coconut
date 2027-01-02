@@ -179,6 +179,21 @@ def gen():
             yield e.args
 
 
+type AppError = HttpError | KeyError
+
+
+def classify_alias(exc):
+    """Catch what's in a type alias, which can't go after 'except'."""
+    try:
+        raise exc
+    except Exception as err if err matches AppError():
+        return ("app", type(err).__name__)
+    except Exception as err if err matches (AppError() or ValueError()) and err.args:
+        return "value"
+    except Exception:
+        return "other"
+
+
 def except_guard_test() -> bool:
     # which clause handles the exception
     assert classify(KeyError()) == "key"
@@ -316,6 +331,13 @@ def except_guard_test() -> bool:
                 got.append(None)
         return got
     assert nested() == [None, (1, (1,)), "four"]
+
+    # type aliases
+    assert classify_alias(HttpError(404)) == ("app", "HttpError")
+    assert classify_alias(ServerError(500)) == ("app", "ServerError")
+    assert classify_alias(KeyError()) == ("app", "KeyError")
+    assert classify_alias(ValueError(1)) == "value"
+    assert classify_alias(ValueError()) == classify_alias(IndexError(1)) == "other"
 
     # super() works in guards
     assert SubError(500).classify(ServerError(501)) == "same"

@@ -495,6 +495,7 @@ The issues which will cause `--strict` to throw an error are below. Coconut also
 - `??` directly after a call of [`safe_call`](#safe_call) or [`Expected`](#expected), as in `safe_call(int, s) ?? 0`, whose default is never used, since an `Expected` is never `None` (use `safe_call(int, s).result_or(0)`)
 - an `__all__` made of all of the names in the module that don't start with `_`, as in `__all__ = [name for name in dir() if not name.startswith("_")]`, since those include Coconut's built-ins, unlike in Python (use a list of the names to export)
 - calls of built-in exception classes after `except`, as in `except OSError(errno=2):`, which [can't catch anything](#except-statements) (use a [guard](#except-guards) instead)
+- type aliases and unions after `except`, as in `except Errs:` after `type Errs = ValueError | KeyError`, which [can't catch anything](#except-statements) either (use a guard with `matches` instead, as in `except Exception as err if err matches Errs():`)
 - a [`data`](#data) type or [`union`](#union) variant that inherits from a built-in exception, as in `data NotFound(key) from Exception`, which raises a `TypeError`, since `data` types are `tuple`s (use an ordinary class instead)
 - a [`data`](#data) type with no fields and no base classes that has type annotations without values in its body, as in `data Point:` followed by `x: int`, since a `data` type's fields go in parentheses after its name (as in `data Point(x: int)`)
 - a [`data`](#data) type with no fields and no base classes that has nothing but other `data` types in its body, as in `data Shape:` followed by `data Circle(r)` and `data Square(s)`, which aren't kinds of `Shape` (use [`union Shape:`](#union) for that)
@@ -4277,6 +4278,20 @@ else:
 Python 3 requires that if multiple exceptions are to be caught, they must be placed inside of parentheses, so as to disallow Python 2's use of a comma instead of `as`. Coconut allows commas in except statements to translate to catching multiple exceptions without the need for parentheses, since, as in Python 3, `as` is always required to bind the exception to a name. (So Python 2's `except ValueError, err:` catches either `ValueError` or `err`, and if `err` isn't defined, Coconut warns about it and suggests `except ValueError as err:` instead.)
 
 What follows `except` is a type of exception (or several), rather than an exception, a [pattern](#match), or anything else to compare the exception to. In particular, `except OSError(errno=2):` can't catch anything, but raises a `TypeError` once there's an exception to catch, so Coconut warns about calls of built-in exception classes there (unless the name has been redefined, or the line has a `# NOQA` comment). To only catch some of the exceptions of a type, use a [guard](#except-guards), as in `except OSError as err if err.errno == 2:`.
+
+The same goes for a type alias or a union, even one whose types are all exceptions. Coconut warns about them wherever it's certain that that's what something is, since it's defined in the same file and nothing else has its name. To catch what's in one, match the exception against it in a guard:
+```coconut
+type Errs = ValueError | KeyError
+
+def get_age(person):
+    try:
+        return int(person["age"])
+    except Exception as err if err matches Errs():
+        return None
+
+print(get_age({"age": "old"}))  # None
+```
+For a union that's only needed there, just use a tuple, as in `except (ValueError, KeyError) as err:` (which is also what to use for `except*` clauses, since they can't have guards).
 
 ##### Example
 
