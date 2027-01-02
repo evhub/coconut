@@ -19722,6 +19722,11 @@ def test_formatter() -> bool:
         # (a line of parameters that gets a comma at the end is split at the same time)
         ("def f(\n    first:\n    int, second: int, third_arg: int = 1\n):\n    pass\n", "def f(\n    first:\n    int,\n    second: int,\n    third_arg: int = 1,\n):\n    pass\n"),
         ("y = f(first, second, third, fourth_arg_x1)  # type: ignore\n", "y = f(first, second, third, fourth_arg_x1)  # type: ignore\n"),
+        # (pipelines that are one of several items in brackets, or in one, go in parentheses)
+        ("x = {'names': people |> map$(.name) |> sorted, 'number': 1}\n", "x = {\n    'names': (\n        people |> map$(.name) |> sorted\n    ),\n    'number': 1,\n}\n"),
+        ("x = f(1, key=all_people |> map$(.name) |> sorted)\n", "x = f(\n    1,\n    key=(\n        all_people\n        |> map$(.name)\n        |> sorted\n    ),\n)\n"),
+        ("x = [1, *the_people |> map$(.name) |> sorted]\n", "x = [\n    1,\n    *(\n        the_people\n        |> map$(.name)\n        |> sorted\n    ),\n]\n"),
+        ("x = f(1, xs => the_people |> g |> h |> sorted)\n", "x = f(\n    1,\n    xs => (\n        the_people |> g |> h |> sorted\n    ),\n)\n"),
     ):
         assert format_code(code, line_length=40) == formatted, (code, format_code(code, line_length=40), formatted)
     if not PY2:
