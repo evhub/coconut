@@ -1017,9 +1017,19 @@ class Command(object):
         """With --watch, keep track of what's in a compiled file, and what it was compiled from, for delete_compiled_file. If it was
         already there, so that it could have been edited since it was compiled, recompile is a function that compiles it again."""
         if self.watched_files is not None:
-            # (the paths of everything that's been compiled there, the checksum of what's there, recompile)
-            source_paths = self.watched_files.get(fixpath(destpath), (frozenset(),))[0]
-            self.watched_files[fixpath(destpath)] = (source_paths | {os.path.abspath(codepath)}, checksum(compiled.encode(default_encoding)), recompile)
+            codepath = os.path.abspath(codepath)
+            source_paths, old_checksum, recompiles = self.watched_files.get(fixpath(destpath), (frozenset(), None, {}))
+            compiled_checksum = checksum(compiled.encode(default_encoding))
+            if recompile is None:
+                recompiles = {}
+            elif compiled_checksum != old_checksum:
+                recompiles = {codepath: recompile}
+            # (it could be from any of the files that get compiled there, each of which gives something different, since it has its name)
+            elif recompiles:
+                recompiles = recompiles.copy()
+                recompiles[codepath] = recompile
+            # (the paths of everything that's been compiled there, the checksum of what's there, {path: recompile} if it was already there)
+            self.watched_files[fixpath(destpath)] = (source_paths | {codepath}, compiled_checksum, recompiles)
 
     def compiles_to(self, recompile, compiled):
         """Whether the given function, which compiles something, gives exactly the given compiled code (without showing anything)."""
@@ -1040,7 +1050,7 @@ class Command(object):
         be gone too. Returns whether it was deleted."""
         if self.watched_files is None:
             return False
-        source_paths, compiled_checksum, recompile = self.watched_files.get(fixpath(path), (frozenset(), None, None))
+        source_paths, compiled_checksum, recompiles = self.watched_files.get(fixpath(path), (frozenset(), None, {}))
         try:
             if (
                 os.path.abspath(source_path) not in source_paths
@@ -1055,10 +1065,10 @@ class Command(object):
             if gethash(compiled) is None or checksum(compiled.encode(default_encoding)) != compiled_checksum:
                 return False
             # (someone who's moving to plain Python could have edited it before this started, and kept the line with its hash)
-            if recompile is not None:
-                if not self.compiles_to(recompile, compiled):
+            if recompiles:
+                if not any(self.compiles_to(recompile, compiled) for _, recompile in sorted(recompiles.items())):
                     return False
-                self.watched_files[fixpath(path)] = (source_paths, compiled_checksum, None)
+                self.watched_files[fixpath(path)] = (source_paths, compiled_checksum, {})
                 # (which could have taken long enough for any of the above to change)
                 return self.delete_compiled_file(path, source_path)
             retry_if_in_use(lambda: os.remove(path))
