@@ -16646,6 +16646,23 @@ z = 1  #6
         text.split(",")))))  #2
 """,
         ),
+        # (names from a where statement say where they came from too)
+        (
+            """xs = [
+    f(a - b, c + b),
+    f(a + d, c - d),
+] where:
+    b = f(a)
+    d = f(c)
+""",
+            """_coconut_where_b_0 = f(a)  #5
+_coconut_where_d_0 = f(c)  #6
+
+xs = [  #1
+    f(a - _coconut_where_b_0, c + _coconut_where_b_0),  #2
+    f(a + _coconut_where_d_0, c - _coconut_where_d_0)]  #3
+""",
+        ),
         # (as do sections that are put into a comprehension)
         (
             """def f(xs) = (
