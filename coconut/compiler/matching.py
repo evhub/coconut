@@ -204,6 +204,9 @@ def is_simple_name(item):
     return simple_name_regex.match(item) is not None
 
 
+type_checking_check_start = "(not TYPE_CHECKING or "
+
+
 def is_tuple_or_list_check(item):
     """Check whether item is a tuple or a list, which is quick (and quicker than checking for both at once)."""
     return "_coconut.isinstance(" + item + ", _coconut.tuple) or _coconut.isinstance(" + item + ", _coconut.list)"
@@ -214,10 +217,22 @@ def has_items_check(item):
     return "(TYPE_CHECKING or _coconut.getattr(" + item + ", \"ndim\", 1) != 0)"
 
 
-def is_sequence_check(item):
+def is_sequence_check(item, get_items=False):
     """Check whether item is a collections.abc.Sequence, quickly for tuples and lists (and their subclasses,
-    which are always Sequences), since checking against the ABC itself is slow."""
-    return "(" + is_tuple_or_list_check(item) + " or _coconut.isinstance(" + item + ", _coconut.abc.Sequence) and " + has_items_check(item) + ")"
+    which are always Sequences), since checking against the ABC itself is slow. If get_items, item has to be a name, which
+    then gets assigned what _coconut.match_items gives for it, which is never None, but is empty if it doesn't have items."""
+    items_check = "(TYPE_CHECKING or (" + item + " := _coconut.match_items(" + item + ")) is not None)" if get_items else has_items_check(item)
+    return "(" + is_tuple_or_list_check(item) + " or _coconut.isinstance(" + item + ", _coconut.abc.Sequence) and " + items_check + ")"
+
+
+def type_checking_check(check):
+    """Get a version of the given check that only type checkers see (which still know that it passed)."""
+    return type_checking_check_start + check + ")"
+
+
+def is_type_checking_check(check):
+    """Whether the given check is one that type_checking_check gave."""
+    return check.startswith(type_checking_check_start)
 
 
 def is_iterable_check(item, for_mypy=False):
@@ -1076,6 +1091,7 @@ class Matcher(object):
         "pure_defs",
         "fact_aliases",
         "fact_roots",
+        "shared_items",
         "facts_after_guards",
         "runs_other_code",
         "parent",
@@ -1257,6 +1273,8 @@ class Matcher(object):
         self.pure_defs = set()
         self.fact_aliases = {}
         self.fact_roots = set()
+        # (what more than one part of the pattern uses)
+        self.shared_items = ()
         # (the definitions of the facts that have to be gotten again if the guards fail; see case_prefilters)
         self.facts_after_guards = ()
         # (for the top-level matcher, the functions that evaluate the defaults that it uses, and what to call each of them as; see
@@ -1358,6 +1376,8 @@ class Matcher(object):
             for check in checks:
                 fact = self.case_facts.get(check)
                 if fact is None:
+                    if is_type_checking_check(check):
+                        continue
                     return facts
                 if facts and fact.implies == facts[-1].key:
                     facts.pop()
@@ -1378,7 +1398,7 @@ class Matcher(object):
         for checks, _ in self.checkdefs:
             for i, check in enumerate(checks):
                 if self.case_facts.get(check) is fact:
-                    checks[i] = "(not TYPE_CHECKING or " + check + ")"
+                    checks[i] = type_checking_check(check)
                     return
 
     def make_child(self):
@@ -2711,30 +2731,33 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             seq_groups.append((group_type, group_contents))
         return seq_type, seq_groups
 
-    def handle_sequence(self, seq_type, seq_groups, item, iter_match=False, seq_fact_item=None, items_var=None):
+    def sequence_len_range(self, seq_groups):
+        """Get (the least, the most, or None for any number of) items that the given groups of a sequence pattern match."""
+        min_len_int = 0
+        min_len_strs = []
+        bounded = True
+        for gtype, gcontents in seq_groups:
+            if gtype == "capture":
+                bounded = False
+            elif gtype == "elem_matches":
+                min_len_int += len(gcontents)
+            elif gtype == "f_string":
+                str_item, str_len = gcontents
+                min_len_strs.append(str_len)
+            elif gtype == "string":
+                str_item, str_len = gcontents
+                min_len_int += str_len
+            else:
+                raise CoconutInternalException("invalid sequence match group type", gtype)
+        min_len = add_int_and_strs(min_len_int, min_len_strs)
+        return min_len, min_len if bounded else None
+
+    def handle_sequence(self, seq_type, seq_groups, item, iter_match=False, seq_fact_item=None):
         """Handle a processed sequence match (where, if seq_fact_item is given, it's what item is another name for,
-        which has just been checked to be a sequence, and if items_var is given, it's the name of what to index into for just one
-        of its items)."""
+        which has just been checked to be a sequence)."""
         # length check
         if not iter_match:
-            min_len_int = 0
-            min_len_strs = []
-            bounded = True
-            for gtype, gcontents in seq_groups:
-                if gtype == "capture":
-                    bounded = False
-                elif gtype == "elem_matches":
-                    min_len_int += len(gcontents)
-                elif gtype == "f_string":
-                    str_item, str_len = gcontents
-                    min_len_strs.append(str_len)
-                elif gtype == "string":
-                    str_item, str_len = gcontents
-                    min_len_int += str_len
-                else:
-                    raise CoconutInternalException("invalid sequence match group type", gtype)
-            min_len = add_int_and_strs(min_len_int, min_len_strs)
-            max_len = min_len if bounded else None
+            min_len, max_len = self.sequence_len_range(seq_groups)
             check = self.check_len_in(min_len, max_len, item)
             if check is not None and seq_fact_item is not None and isinstance(min_len, int):
                 # (its length is shared as -1 when it isn't a sequence, which no check of its length accepts)
@@ -2746,19 +2769,6 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                     unknown="-1",
                 )
 
-        # match items
-        if items_var is None:
-            self.handle_sequence_items(seq_type, seq_groups, item, item, iter_match)
-        else:
-            # (type checkers see the items as coming from item, which is known to be a sequence by now)
-            indexed_item = self.get_temp_var()
-            self.item_locations[indexed_item] = self.locate(item)
-            self.add_def(indexed_item + " = " + item + " if TYPE_CHECKING else " + items_var)
-            with self.down_a_level():
-                self.handle_sequence_items(seq_type, seq_groups, item, indexed_item, iter_match)
-
-    def handle_sequence_items(self, seq_type, seq_groups, item, indexed_item, iter_match):
-        """Handle what comes after the length check in handle_sequence."""
         # match head
         start_ind_int = 0
         start_ind_strs = []
@@ -2766,7 +2776,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         if seq_groups[0][0] == "elem_matches":
             _, matches = seq_groups.pop(0)
             if not iter_match:
-                self.match_all_in(matches, indexed_item)
+                self.match_all_in(matches, item)
             elif matches:
                 # (what's left doesn't matter if it's just matched to a wildcard)
                 rest_name = self.get_only_capture_name(seq_groups)
@@ -2807,7 +2817,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         if seq_groups[-1][0] == "elem_matches":
             internal_assert(not iter_match, "iter_match=True should not be passed for tail patterns")
             _, matches = seq_groups.pop()
-            tail = [(match, indexed_item + "[-" + str(len(matches) - i) + "]") for i, match in enumerate(matches)]
+            tail = [(match, item + "[-" + str(len(matches) - i) + "]") for i, match in enumerate(matches)]
             if self.order_matters(get_search_matches(seq_groups), matches):
                 late_tail = tail
             else:
@@ -3189,43 +3199,51 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
     def match_sequence(self, tokens, item):
         """Matches an arbitrary sequence pattern."""
         internal_assert(len(tokens) >= 1, "invalid sequence match tokens", tokens)
-        is_named = is_simple_name(item)
-        with self.item_as_name(item) as item:
-            # extract groups
-            seq_type, seq_groups = self.proc_sequence_match(tokens)
 
-            # get what to index into, unless there's nothing to get from it, right after the name for item, if it got a new one
-            if not any(
-                "var" not in match or match[0] != wildcard
-                for gtype, gcontents in (seq_groups[0], seq_groups[-1]) if gtype == "elem_matches"
-                for match in gcontents
-            ):
-                self.match_named_sequence(seq_type, seq_groups, item)
-                return
-            items_var = self.get_temp_var()
-            with self.down_a_level(0 if is_named else -1):
-                self.add_pure_def(items_var + " = " + item + " if " + is_tuple_or_list_check(item) + " else _coconut.match_items(" + item + ")")
-            with self.down_a_level(1 if is_named else 0):
-                self.match_named_sequence(seq_type, seq_groups, item, items_var)
+        # extract groups
+        seq_type, seq_groups = self.proc_sequence_match(tokens)
 
-    def match_named_sequence(self, seq_type, seq_groups, item, items_var=None):
-        """Matches a processed sequence pattern, where item is a name, and items_var, if any, is the name of what _coconut.match_items
-        gives for it."""
+        # only patterns that index into what they match need what _coconut.match_items gives for it, which always has enough
+        #  items to match them if it does; nothing else can see that, so it needs a name that's only used here
+        if not any(
+            match[0] != wildcard if "var" in match else True
+            for gtype, gcontents in (seq_groups[0], seq_groups[-1]) if gtype == "elem_matches"
+            for match in gcontents
+        ):
+            with self.item_as_name(item) as item:
+                self.match_named_sequence(seq_type, seq_groups, item, is_sequence_check(item))
+        else:
+            if item in self.shared_items:
+                # (so that type checkers also know what it is for whatever else uses it)
+                self.add_check(type_checking_check(is_sequence_check(item)))
+                min_len, max_len = self.sequence_len_range(seq_groups)
+                if isinstance(min_len, int):
+                    self.add_check(type_checking_check(len_check(min_len, max_len, "_coconut.len(" + item + ")")))
+            with self.item_as_new_name(item) as items:
+                if self.comp.target_info >= (3, 8):
+                    check = is_sequence_check(items, get_items=True)
+                else:
+                    with self.down_a_level(-1):
+                        self.add_pure_def(handle_indentation("""
+if not ({is_tuple_or_list} or TYPE_CHECKING):
+    {items} = _coconut.match_items({items})
+                        """).format(
+                            is_tuple_or_list=is_tuple_or_list_check(items),
+                            items=items,
+                        ))
+                    check = type_checking_check(is_sequence_check(items))
+                self.match_named_sequence(seq_type, seq_groups, items, check)
+
+    def match_named_sequence(self, seq_type, seq_groups, item, check):
+        """Matches a processed sequence pattern, where item is a name, and check is the check that it's a sequence."""
         # abc check
         fact_item = self.resolve_fact_item(item)
-        check = is_sequence_check(item)
-        if items_var is not None:
-            # (which has already checked it)
-            check = "(TYPE_CHECKING or " + items_var + " is not None) and (not TYPE_CHECKING or " + check + ")"
-        self.add_fact_check(
-            check,
-            None if fact_item is None else CaseFact(key=("seq", fact_item), def_expr=is_sequence_check(fact_item)),
-        )
+        self.add_fact_check(check, None if fact_item is None else CaseFact(key=("seq", fact_item), def_expr=is_sequence_check(fact_item)))
         # TODO: in Coconut v4, switch to PEP 634 rules and don't match strings here
         self.add_old_rule_check(item)
 
         # match sequence
-        self.handle_sequence(seq_type, seq_groups, item, seq_fact_item=fact_item, items_var=items_var)
+        self.handle_sequence(seq_type, seq_groups, item, seq_fact_item=fact_item)
 
     def match_lazy(self, tokens, item):
         """Matches lazy lists."""
@@ -4070,6 +4088,7 @@ else:
         for varname in as_names:
             self.match_var([varname], item, bind_wildcard=True)
         self.names_being_bound += new_names
+        self.shared_items += (item,)
         self.match(match, item)
         self.names_being_bound = outer_names_being_bound
 
@@ -4127,6 +4146,7 @@ else:
 
     def match_and(self, tokens, item):
         """Matches and."""
+        self.shared_items += (item,)
         for match in tokens:
             self.match(match, item)
 

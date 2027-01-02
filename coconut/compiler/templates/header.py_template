@@ -513,9 +513,9 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
         """Only ever used by type checkers, for exhaustiveness checking."""
     @staticmethod
     def match_items(item):
-        """Get what a sequence pattern gets the items of item from, by their positions, or None if it isn't a sequence."""
+        """Get something with the items of item that a sequence pattern can get by their positions, which doesn't have any if it isn't a sequence."""
         if not _coconut.isinstance(item, _coconut.abc.Sequence) or _coconut.getattr(item, "ndim", 1) == 0:{COMMENT.zero_dimensional_arrays_are_Sequences_without_items}
-            return None
+            return ()
         return {_coconut_}map(_coconut_ident, item) if _coconut_is_series(item) else item{COMMENT.what_a_map_iterates_over_is_indexed_by_position}
     @staticmethod
     def match_class(cls, cls_again):

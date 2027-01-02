@@ -12994,20 +12994,26 @@ def assert_matches_however_imported(module: str, make: str) -> None:
     header, which shouldn't import it, is imported first."""
     import_dir = tempfile.mkdtemp()
     try:
-        with open(os.path.join(import_dir, "matches_arrays.py"), "w") as match_file:
-            setup(line_numbers=False, target="sys")
-            match_file.write(parse("""
+        # (without a target, compiled code can't use assignment expressions)
+        for target in ("sys", None):
+            setup(line_numbers=False, target=target)
+            code = parse("""
 def first([x, *_]) = x
+def second(_, [(x, y) as whole, *_]) = (y, whole)
 def check(arr):
     assert first(arr) == 1
-    assert arr matches [1, 2]
-    assert not (arr matches [_])
-            """, "file"))
-        for code in (
-            f"import matches_arrays, sys\nassert not {{'numpy', 'pandas', 'xarray'}} & set(sys.modules)\nimport {module}",
-            f"import {module}, matches_arrays",
-        ):
-            subprocess.check_call([sys.executable, "-c", f"{code}\nmatches_arrays.check({module}.{make}([1, 2]))"], cwd=import_dir)
+    assert arr matches [1, 2] and arr matches [*_, 2]
+    assert not (arr matches [_]) and not (arr matches [2, _])
+    y, whole = second(0, [arr])
+    assert y == 2 and whole is arr
+            """, "file")
+            with open(os.path.join(import_dir, f"matches_arrays_{target}.py"), "w") as match_file:
+                match_file.write(code)
+            for imports in (
+                f"import matches_arrays_{target} as arrs, sys\nassert not {{'numpy', 'pandas', 'xarray'}} & set(sys.modules)\nimport {module}",
+                f"import {module}, matches_arrays_{target} as arrs",
+            ):
+                subprocess.check_call([sys.executable, "-c", f"{imports}\narrs.check({module}.{make}([1, 2]))"], cwd=import_dir)
     finally:
         setup()
         shutil.rmtree(import_dir)
@@ -13215,7 +13221,8 @@ def test_numpy() -> bool:
     assert masked.dtype == np.float64 and masked.tolist() == [1, None, 1.5]
     assert (np.matrix([1, 2]) |> fmap$(. + 1)) `isinstance` np.matrix
     #  (a function that returns tuples gives a tuple of arrays)
-    wholes, parts = ints |> fmap$(x => (x, halves(x)))  # pyright: ignore[reportGeneralTypeIssues]
+    pair: Any = ints |> fmap$(x => (x, halves(x)))
+    wholes, parts = pair
     assert (wholes.dtype, parts.dtype) == (ints.dtype, np.float64) and wholes.tolist() == [1, 2, 3, 4] and parts.tolist() == [1, 1, 1.5, 2]
     #  (and the function only gets called once for each element)
     fmapped: Any = []
@@ -15872,6 +15879,11 @@ changed = 5
         ("match def f(int(a) = 0, str(b) = 'x') = a", "f(1, b=2)", ["b is 2 (an int), but the pattern needs a str"]),
         ("def f((a, 1), _) = a", "f((1, 1))", ["the call has 1 positional argument, but the pattern needs 2"]),
         ("f = def ([x, 1]) => x", "f([1, 2])", ["[1] is 2, but the pattern needs 1"]),
+        # (what isn't a sequence can come from anywhere)
+        ("def f([x, 1]) = x", "f(iter([1]))", ["the argument is a list_iterator, but the pattern needs a sequence"]),
+        ("def f(x):\n    match [_, [a, 1]] in x:\n        return a\n    [a, [b, 1]] = x", "f([1, {2}])", ["[1] is {2} (a set), but the pattern needs a sequence"]),
+        ("def f((str -> [a, 1])) = a", "f(1)", ["the result of str has 1 character, but the pattern needs 2"]),
+        ("def f((len -> [a, 1])) = a", "f([])", ["the result of len is 0 (an int), but the pattern needs a sequence"]),
         ("def f(x):\n    [a, {'k': (b, 1)}] = x", "f([1, {'k': (1, 2)}])", ["[1]['k'][1] is 2, but the pattern needs 1"]),
         ("def f(x):\n    try:\n        [a, 1] = x\n    finally:\n        x = None", "f([1, 2])", ["[1] is 2, but the pattern needs 1"]),
         ("def f(xs):\n    for (a, 1) in xs:\n        a", "f([(1, 1), (1, 2)])", ["[1] is 2, but the pattern needs 1"]),
