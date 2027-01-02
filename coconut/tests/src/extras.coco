@@ -13272,9 +13272,10 @@ def test_numpy() -> bool:
     check_lit([single ; 3, 4], [1, 2, 3, 4], float)
     check_lit([single ; True], [1, 2, 1], "f4")
     check_lit([single ; 1j], [1, 2, 1j], "c8")
-    #   (if they fit in it)
-    check_lit([np.array([1, 2], dtype="i1") ; 300], [1, 2, 300], int)
-    check_lit([np.array([1, 2], dtype="u1") ; -1], [1, 2, -1], int)
+    #   (if they fit in it, and otherwise the type that they'd have on their own, which isn't Coconut's int on Python 2)
+    int_type = np.array(300).dtype
+    check_lit([np.array([1, 2], dtype="i1") ; 300], [1, 2, 300], int_type)
+    check_lit([np.array([1, 2], dtype="u1") ; -1], [1, 2, -1], int_type)
     check_lit([single ; 1e300], [1, 2, 1e300], float)
     check_lit([singles ; 1e300], [[1, 2, 1e300], [3, 4, 1e300]], float)
     check_lit([single ; float("-inf")], [1, 2, float("-inf")], "f4")
@@ -16049,7 +16050,7 @@ changed = 5
         ("def f((a, 1), _) = a", "f((1, 1))", ["the call has 1 positional argument, but the pattern needs 2"]),
         ("f = def ([x, 1]) => x", "f([1, 2])", ["[1] is 2, but the pattern needs 1"]),
         # (what isn't a sequence can come from anywhere)
-        ("def f([x, 1]) = x", "f(iter([1]))", ["the argument is a list_iterator, but the pattern needs a sequence"]),
+        ("def f([x, 1]) = x", "f(iter([1]))", [f"the argument is a {type(iter([1])).__name__}, but the pattern needs a sequence"]),
         ("def f(x):\n    match [_, [a, 1]] in x:\n        return a\n    [a, [b, 1]] = x", "f([1, {2}])", ["[1] is {2} (a set), but the pattern needs a sequence"]),
         ("def f((str -> [a, 1])) = a", "f(1)", ["the result of str has 1 character, but the pattern needs 2"]),
         ("def f((len -> [a, 1])) = a", "f([])", ["the result of len is 0 (an int), but the pattern needs a sequence"]),
