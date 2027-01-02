@@ -2711,9 +2711,10 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
             seq_groups.append((group_type, group_contents))
         return seq_type, seq_groups
 
-    def handle_sequence(self, seq_type, seq_groups, item, iter_match=False, seq_fact_item=None):
+    def handle_sequence(self, seq_type, seq_groups, item, iter_match=False, seq_fact_item=None, items_var=None):
         """Handle a processed sequence match (where, if seq_fact_item is given, it's what item is another name for,
-        which has just been checked to be a sequence)."""
+        which has just been checked to be a sequence, and if items_var is given, it's the name of what to index into for just one
+        of its items)."""
         # length check
         if not iter_match:
             min_len_int = 0
@@ -2745,6 +2746,19 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
                     unknown="-1",
                 )
 
+        # match items
+        if items_var is None:
+            self.handle_sequence_items(seq_type, seq_groups, item, item, iter_match)
+        else:
+            # (type checkers see the items as coming from item, which is known to be a sequence by now)
+            indexed_item = self.get_temp_var()
+            self.item_locations[indexed_item] = self.locate(item)
+            self.add_def(indexed_item + " = " + item + " if TYPE_CHECKING else " + items_var)
+            with self.down_a_level():
+                self.handle_sequence_items(seq_type, seq_groups, item, indexed_item, iter_match)
+
+    def handle_sequence_items(self, seq_type, seq_groups, item, indexed_item, iter_match):
+        """Handle what comes after the length check in handle_sequence."""
         # match head
         start_ind_int = 0
         start_ind_strs = []
@@ -2752,7 +2766,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         if seq_groups[0][0] == "elem_matches":
             _, matches = seq_groups.pop(0)
             if not iter_match:
-                self.match_all_in(matches, item)
+                self.match_all_in(matches, indexed_item)
             elif matches:
                 # (what's left doesn't matter if it's just matched to a wildcard)
                 rest_name = self.get_only_capture_name(seq_groups)
@@ -2793,7 +2807,7 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
         if seq_groups[-1][0] == "elem_matches":
             internal_assert(not iter_match, "iter_match=True should not be passed for tail patterns")
             _, matches = seq_groups.pop()
-            tail = [(match, item + "[-" + str(len(matches) - i) + "]") for i, match in enumerate(matches)]
+            tail = [(match, indexed_item + "[-" + str(len(matches) - i) + "]") for i, match in enumerate(matches)]
             if self.order_matters(get_search_matches(seq_groups), matches):
                 late_tail = tail
             else:
@@ -3174,27 +3188,44 @@ if not TYPE_CHECKING and {assign_to} is _coconut_sentinel:
 
     def match_sequence(self, tokens, item):
         """Matches an arbitrary sequence pattern."""
-        with self.item_as_name(item) as item:
-            self.match_sequence_named(tokens, item)
-
-    def match_sequence_named(self, tokens, item):
-        """Matches an arbitrary sequence pattern, where item is a name."""
         internal_assert(len(tokens) >= 1, "invalid sequence match tokens", tokens)
+        is_named = is_simple_name(item)
+        with self.item_as_name(item) as item:
+            # extract groups
+            seq_type, seq_groups = self.proc_sequence_match(tokens)
 
+            # get what to index into, unless there's nothing to get from it, right after the name for item, if it got a new one
+            if not any(
+                "var" not in match or match[0] != wildcard
+                for gtype, gcontents in (seq_groups[0], seq_groups[-1]) if gtype == "elem_matches"
+                for match in gcontents
+            ):
+                self.match_named_sequence(seq_type, seq_groups, item)
+                return
+            items_var = self.get_temp_var()
+            with self.down_a_level(0 if is_named else -1):
+                self.add_pure_def(items_var + " = " + item + " if " + is_tuple_or_list_check(item) + " else _coconut.match_items(" + item + ")")
+            with self.down_a_level(1 if is_named else 0):
+                self.match_named_sequence(seq_type, seq_groups, item, items_var)
+
+    def match_named_sequence(self, seq_type, seq_groups, item, items_var=None):
+        """Matches a processed sequence pattern, where item is a name, and items_var, if any, is the name of what _coconut.match_items
+        gives for it."""
         # abc check
         fact_item = self.resolve_fact_item(item)
+        check = is_sequence_check(item)
+        if items_var is not None:
+            # (which has already checked it)
+            check = "(TYPE_CHECKING or " + items_var + " is not None) and (not TYPE_CHECKING or " + check + ")"
         self.add_fact_check(
-            is_sequence_check(item),
+            check,
             None if fact_item is None else CaseFact(key=("seq", fact_item), def_expr=is_sequence_check(fact_item)),
         )
         # TODO: in Coconut v4, switch to PEP 634 rules and don't match strings here
         self.add_old_rule_check(item)
 
-        # extract groups
-        seq_type, seq_groups = self.proc_sequence_match(tokens)
-
         # match sequence
-        self.handle_sequence(seq_type, seq_groups, item, seq_fact_item=fact_item)
+        self.handle_sequence(seq_type, seq_groups, item, seq_fact_item=fact_item, items_var=items_var)
 
     def match_lazy(self, tokens, item):
         """Matches lazy lists."""

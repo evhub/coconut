@@ -512,14 +512,23 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     def match_already_handled():
         """Only ever used by type checkers, for exhaustiveness checking."""
     @staticmethod
+    def match_items(item):
+        """Get what a sequence pattern gets the items of item from, by their positions, or None if it isn't a sequence."""
+        if not _coconut.isinstance(item, _coconut.abc.Sequence) or _coconut.getattr(item, "ndim", 1) == 0:{COMMENT.zero_dimensional_arrays_are_Sequences_without_items}
+            return None
+        return {_coconut_}map(_coconut_ident, item) if _coconut_is_series(item) else item{COMMENT.what_a_map_iterates_over_is_indexed_by_position}
+    @staticmethod
     def match_class(cls, cls_again):
         """Only ever used by type checkers, for checking the types of the names patterns bind."""
         return cls
 class _coconut_numpy_array_meta(_coconut_type):
-    """Metaclass of a class that every numpy array type is a subclass of, which, once registered as a Sequence, makes numpy arrays Sequences without having to import numpy, whatever imports it."""
+    """Metaclass of a class that every numpy array, pandas Series, and xarray DataArray type is a subclass of, which, once registered as a Sequence, makes those Sequences without having to import numpy, pandas, or xarray, whatever imports them."""
     def __subclasscheck__(cls, subcls, _coconut=_coconut, _coconut_sys=_coconut_sys):{COMMENT.Sequence_outlives_this_module_whose_variables_Python_2_clears}
-        ndarray = _coconut.getattr(_coconut_sys.modules.get("numpy"), "ndarray", None)
-        return ndarray is not None and _coconut.issubclass(subcls, ndarray)
+        for module, name in (("numpy", "ndarray"), ("pandas", "Series"), ("xarray", "DataArray")):
+            array_type = _coconut.getattr(_coconut_sys.modules.get(module), name, None)
+            if array_type is not None and _coconut.issubclass(subcls, array_type):
+                return True
+        return False
 _coconut_numpy_array = _coconut_numpy_array_meta({py_str_numpy_array}, (_coconut.object,), {{}})
 _coconut.abc.Sequence.register(_coconut_numpy_array)
 class _coconut_cls_bases{object}:
@@ -823,6 +832,10 @@ def _coconut_update_wrapper(wrapper, func):
     wrapper.__wrapped__ = func
 def _coconut_get_base_module(obj):
     return obj.__class__.__module__.split(".", 1)[0]
+def _coconut_is_series(obj):
+    """Whether obj is a pandas Series, the only kind of Sequence whose indexing uses labels rather than positions."""
+    series_type = _coconut.getattr(_coconut_sys.modules.get("pandas"), "Series", None)
+    return series_type is not None and _coconut.isinstance(obj, series_type)
 def _coconut_array_namespace(obj):
     """Get the array API standard namespace of obj, if it's an array API array from a library that doesn't get Coconut's built-in numpy support, else None."""
     get_namespace = _coconut.getattr(obj.__class__, "__array_namespace__", None)
@@ -1567,7 +1580,7 @@ def _coconut_iter_getitem(iterable, index):
                 raise
         return _coconut_iter_getitem_by_iteration(iterable, index)
     obj_iter_getitem = _coconut.getattr(iterable, "__iter_getitem__", None)
-    is_sequence_getitem = obj_iter_getitem is None and iterable_type not in _coconut_iterator_types and (_coconut.isinstance(iterable, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(iterable, _coconut.abc.Sequence))
+    is_sequence_getitem = obj_iter_getitem is None and iterable_type not in _coconut_iterator_types and (_coconut.isinstance(iterable, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(iterable, _coconut.abc.Sequence) and not _coconut_is_series(iterable))
     if is_sequence_getitem:
         obj_iter_getitem = _coconut.getattr(iterable, "__getitem__", None)
     if obj_iter_getitem is not None:
@@ -3427,7 +3440,7 @@ class cycle(_coconut_has_iter):
         iter_len = _coconut_get_len(seq)
         if iter_len is None:
             return _coconut_iter_getitem_by_iteration(self, index)
-        is_seq = _coconut.isinstance(seq, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(seq, _coconut.abc.Sequence)
+        is_seq = _coconut.isinstance(seq, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(seq, _coconut.abc.Sequence) and not _coconut_is_series(seq)
         if not _coconut.isinstance(index, _coconut.slice):
             index = _coconut.operator.index(index)
             if self.times is not None:
@@ -6031,7 +6044,7 @@ def _coconut_ndim(arr):
     if arr_mod in _coconut.xarray_modules:{COMMENT.if_we_got_here_its_a_Dataset_not_a_DataArray}
         return 2
     arr_dim = 0
-    while _coconut.isinstance(arr, _coconut.abc.Sequence) and not _coconut.isinstance(arr, (_coconut.str, _coconut.bytes)):
+    while _coconut.isinstance(arr, _coconut.abc.Sequence) and not _coconut.isinstance(arr, (_coconut.str, _coconut.bytes)) and _coconut_get_base_module(arr) not in _coconut.pandas_modules + _coconut.xarray_modules:{COMMENT.which_are_items_in_a_list_of_them}
         if not _coconut.len(arr):
             return arr_dim + 1
         inner_arr = arr[0]{COMMENT.compared_only_for_string_likes_since_arrays_in_a_list_cant_be}

@@ -420,6 +420,8 @@ def match_must_handle_union(leftover: ExhaustiveMatch) -> None:
     """Rejects any union variants left unhandled by a match."""
 def match_already_handled() -> _t.NoReturn:
     """Marks where no case matched something that a case handles as unreachable."""
+def match_items(item: object) -> _t.Any:
+    """Gets what a sequence pattern gets the items of item from, or None if it isn't a sequence."""
 class _DataType(_t.Protocol):
     """What data types look like to type checkers."""
     _coconut_is_data: bool

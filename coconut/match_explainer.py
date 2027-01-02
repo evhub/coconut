@@ -1270,7 +1270,12 @@ class Explainer(object):
             look = self.look(left)
             return Failure(look.place, code_of(right), value=look.value, is_obvious=look.place.is_root())
         elif isinstance(op, ast.IsNot) or is_sentinel(right):
-            if is_constant(right) and called_name(self.look(left).code) not in ("match_fields", "match_data_fields"):
+            left_code = self.look(left).code
+            if isinstance(left_code, ast.IfExp) and called_name(left_code.orelse) == "match_items":
+                # (which gives None for anything that isn't a sequence)
+                look = self.look(left_code.orelse.args[0])
+                return Failure(look.place, needed_types["Sequence"], value=look.value, says_type=True)
+            if is_constant(right) and called_name(left_code) not in ("match_fields", "match_data_fields"):
                 look = self.look(left)
                 return None if look.place is None else Failure(look.place, "something other than " + code_of(right), look.value, is_obvious=look.place.is_root())
             return self.describe_missing(left)

@@ -12989,6 +12989,30 @@ def test_kernel() -> bool:
     return True
 
 
+def assert_matches_however_imported(module: str, make: str) -> None:
+    """Assert that what the given function from the given module makes matches sequence patterns whether that module or Coconut's
+    header, which shouldn't import it, is imported first."""
+    import_dir = tempfile.mkdtemp()
+    try:
+        with open(os.path.join(import_dir, "matches_arrays.py"), "w") as match_file:
+            setup(line_numbers=False, target="sys")
+            match_file.write(parse("""
+def first([x, *_]) = x
+def check(arr):
+    assert first(arr) == 1
+    assert arr matches [1, 2]
+    assert not (arr matches [_])
+            """, "file"))
+        for code in (
+            f"import matches_arrays, sys\nassert not {{'numpy', 'pandas', 'xarray'}} & set(sys.modules)\nimport {module}",
+            f"import {module}, matches_arrays",
+        ):
+            subprocess.check_call([sys.executable, "-c", f"{code}\nmatches_arrays.check({module}.{make}([1, 2]))"], cwd=import_dir)
+    finally:
+        setup()
+        shutil.rmtree(import_dir)
+
+
 def test_numpy_imports() -> None:
     """Test that importing (part of) numpy does what it does in Python, and that numpy arrays match sequence patterns no matter
     what imported numpy."""
@@ -13002,25 +13026,7 @@ def test_numpy_imports() -> None:
     assert rfn is recfunctions is sys.modules["numpy.lib.recfunctions"] and rfn.merge_arrays is merge_arrays
     lazy import numpy.linalg as la
     assert la.norm([3, 4]) == 5
-    import_dir = tempfile.mkdtemp()
-    try:
-        with open(os.path.join(import_dir, "makes_arrays.py"), "w") as arrays_file:
-            arrays_file.write("def make_array(*items):\n    import numpy\n    return numpy.array(items)\n")
-        with open(os.path.join(import_dir, "matches_arrays.py"), "w") as match_file:
-            setup(line_numbers=False, target="sys")
-            match_file.write(parse("""
-from makes_arrays import make_array  # type: ignore
-def first([x, *_]) = x
-import sys
-assert "numpy" not in sys.modules
-assert first(make_array(1, 2)) == 1
-assert not (make_array(1, 2) matches [_])
-print("<success>")
-            """, "file"))
-        assert subprocess.check_output([sys.executable, os.path.join(import_dir, "matches_arrays.py")]).strip() == b"<success>"
-    finally:
-        setup()
-        shutil.rmtree(import_dir)
+    assert_matches_however_imported("numpy", "array")
 
 
 def test_numpy() -> bool:
@@ -13269,6 +13275,7 @@ def test_array_api() -> bool:
 
 
 def test_pandas() -> bool:
+    import warnings
     import pandas as pd
     # use \np to avoid shadowing warning since np is imported elsewhere in this file
     import numpy as \np
@@ -13320,6 +13327,40 @@ def test_pandas() -> bool:
     pd_arr = pd.array([1, 2])
     assert pd_arr |> (.[0] = 5) |> list == [5, 2]
     assert list(pd_arr) == [1, 2]
+    # a Series is a sequence of its items, whatever their labels are
+    assert_matches_however_imported("pandas", "Series")
+    def match_three([a, b, c]) = (a, b, c)
+    def match_plus([a] + rest + [b]) = (a, rest, b)
+    case def first_rest:
+        case([]) = None
+        case([x]) = x
+        case([x, *xs]) = (x, xs)
+    def search([*before, 6, *after]) = (before, after)
+    for index in (None, [0, 1, 2], [3, 2, 1], [1, 2, 0], ["a", "b", "c"], [0.5, 1.5, -1.], pd.to_datetime(["2020", "2021", "2022"])):
+        series = pd.Series([5, 6, 7], index=index)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert match_three(series) == (5, 6, 7)
+            assert match_plus(series) == (5, [6], 7) and match_plus(series.iloc[:2]) == (5, [], 6)
+            assert first_rest(series) == (5, [6, 7])
+            assert first_rest(series.iloc[:1]) == 5
+            assert first_rest(series.iloc[:0]) is None
+            assert search(series) == ([5], [7])
+            assert series matches [5, 6, 7] and series matches [_, *_] and series matches [*_, 7] and series matches (_, _, _)
+            assert not (series matches [5, 6]) and not (series matches [6, *_]) and not (series matches [])
+            assert [0, series] matches [0, [5, _, 7]] and {"s": series} matches {"s": [5, *_]}
+            match [a, *_] as whole in series:
+                assert a == 5 and whole is series
+            else:
+                assert False
+        assert series `isinstance` Sequence
+        assert series$[0] == 5 and series$[-1] == 7 and series$[1:] |> list == [6, 7] and cycle(series)[4] == 6
+    assert pd.Series([[1, 2], [3, 4]], index=[1, 0]) matches [[1, 2], [3, _]]
+    assert not (d1 matches [_, _]) and not (d1 `isinstance` Sequence)
+    #  (but it's still a single item when it's in a list in an array literal)
+    nums = d1["nums"]
+    [[num1, num2], [one, two]] = [nums, nums ;; 1, 2]
+    assert num1 is num2 is nums and (one, two) == (1, 2)
     for bad_update in ((.[0, "a"] = 5) <.. .loc, (.loc = 5), (.loc.obj = 5)):
         try:
             bad_update(old_df)
@@ -13332,6 +13373,7 @@ def test_pandas() -> bool:
 
 
 def test_xarray() -> bool:
+    import warnings
     import pandas as pd
     import xarray as xr
     # use \np to avoid shadowing warning since np is imported elsewhere in this file
@@ -13386,6 +13428,23 @@ def test_xarray() -> bool:
     assert all_equal(ds) is False
     assert multi_enumerate(da) |> list == [((0, 0), 10), ((0, 1), 11), ((1, 0), 12), ((1, 1), 13)]
     assert multi_enumerate(da)[2] == ((1, 0), 12)
+    # DataArrays are sequences, except for zero-dimensional ones
+    assert_matches_however_imported("xarray", "DataArray")
+    case def first_rest:
+        case([]) = None
+        case([x]) = int(x)
+        case([x, *xs]) = (int(x), xs |> map$(int) |> list)
+    for coords in ({}, {"x": [2, 1, 0]}, {"x": ["a", "b", "c"]}):
+        row = xr.DataArray([5, 6, 7], dims="x", coords=coords)
+        assert row `isinstance` Sequence and not (ds `isinstance` Sequence)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert first_rest(row) == (5, [6, 7]) and first_rest(row[:1]) == 5 and first_rest(row[:0]) is None
+            assert row matches [5, 6, 7] and row matches [5] + _ + [7] and row matches [*_, 6, 7]
+            assert not (row matches [5, 6]) and not (row matches [6, *_])
+        assert row$[-1] == 7 and row$[1:] |> map$(int) |> list == [6, 7]
+    assert da matches [[10, 11], [12, _]] and not (da matches [_])
+    assert not any([da[0, 0] matches [_], da[0, 0] matches [*_], da[0, 0] matches (), ds matches [_, _]])
     assert len(multi_enumerate(ds)) == 8
     # update sections don't change the original, though copy.copy shares its items
     arr = \np.array([1, 2;; 3, 4])
@@ -15658,6 +15717,7 @@ changed = 5
             ("P(P(1, [2, 'b']), 3)", ["x.y[1] is 'b', but the pattern needs 'a'"]),
             ("P(P(1, [2]), 3)", ["x.y has 1 item, but the pattern needs 2"]),
             ("P(P(1, None), 3)", ["x.y is None, but the pattern needs a sequence"]),
+            ("P(P(1, 2), 3)", ["x.y is 2 (an int), but the pattern needs a sequence"]),
         ]),
         # (the error itself already says it when it's the fields that the pattern leaves out)
         ("D(x=1)", [("D(1, 2)", []), ("D(2)", ["x is 2, but the pattern needs 1"])]),
