@@ -13140,6 +13140,36 @@ def test_kernel() -> bool:
     return True
 
 
+def assert_matches_however_imported(module: str, make: str) -> None:
+    """Assert that what the given function from the given module makes matches sequence patterns whether that module or Coconut's
+    header, which shouldn't import it, is imported first."""
+    import_dir = tempfile.mkdtemp()
+    try:
+        # (without a target, compiled code can't use assignment expressions)
+        for target in ("sys", None):
+            setup(line_numbers=False, target=target)
+            code = parse("""
+def first([x, *_]) = x
+def second(_, [(x, y) as whole, *_]) = (y, whole)
+def check(arr):
+    assert first(arr) == 1
+    assert arr matches [1, 2] and arr matches [*_, 2]
+    assert not (arr matches [_]) and not (arr matches [2, _])
+    y, whole = second(0, [arr])
+    assert y == 2 and whole is arr
+            """, "file")
+            with open(os.path.join(import_dir, f"matches_arrays_{target}.py"), "w") as match_file:
+                match_file.write(code)
+            for imports in (
+                f"import matches_arrays_{target} as arrs, sys\nassert not {{'numpy', 'pandas', 'xarray'}} & set(sys.modules)\nimport {module}",
+                f"import {module}, matches_arrays_{target} as arrs",
+            ):
+                subprocess.check_call([sys.executable, "-c", f"{imports}\narrs.check({module}.{make}([1, 2]))"], cwd=import_dir)
+    finally:
+        setup()
+        shutil.rmtree(import_dir)
+
+
 def test_numpy_imports() -> None:
     """Test that importing (part of) numpy does what it does in Python, and that numpy arrays match sequence patterns no matter
     what imported numpy."""
@@ -13153,25 +13183,7 @@ def test_numpy_imports() -> None:
     assert rfn is recfunctions is sys.modules["numpy.lib.recfunctions"] and rfn.merge_arrays is merge_arrays
     lazy import numpy.linalg as la
     assert la.norm([3, 4]) == 5
-    import_dir = tempfile.mkdtemp()
-    try:
-        with open(os.path.join(import_dir, "makes_arrays.py"), "w") as arrays_file:
-            arrays_file.write("def make_array(*items):\n    import numpy\n    return numpy.array(items)\n")
-        with open(os.path.join(import_dir, "matches_arrays.py"), "w") as match_file:
-            setup(line_numbers=False, target="sys")
-            match_file.write(parse("""
-from makes_arrays import make_array  # type: ignore
-def first([x, *_]) = x
-import sys
-assert "numpy" not in sys.modules
-assert first(make_array(1, 2)) == 1
-assert not (make_array(1, 2) matches [_])
-print("<success>")
-            """, "file"))
-        assert subprocess.check_output([sys.executable, os.path.join(import_dir, "matches_arrays.py")]).strip() == b"<success>"
-    finally:
-        setup()
-        shutil.rmtree(import_dir)
+    assert_matches_however_imported("numpy", "array")
 
 
 def test_numpy() -> bool:
@@ -13223,6 +13235,61 @@ def test_numpy() -> bool:
     assert [A ; A] `np.array_equal` np.array([1,2,1,2 ;; 3,4,3,4])
     assert [A ;; A] `np.array_equal` np.array([1,2;; 3,4;; 1,2;; 3,4])
     assert [A ;;; A].shape == (2, 2, 2)  # type: ignore
+    # (broadcasting anything that needs it)
+    def check_lit(arr: Any, expected, dtype: Any = A.dtype) -> None:
+        assert arr `isinstance` np.ndarray and arr.dtype == dtype and arr.tolist() == expected, arr
+    v = np.array([5, 6])
+    check_lit([A ; 0], [[1, 2, 0], [3, 4, 0]])
+    check_lit([0 ; A], [[0, 1, 2], [0, 3, 4]])
+    check_lit([A ;; 0], [[1, 2], [3, 4], [0, 0]])
+    check_lit([0 ;; A], [[0, 0], [1, 2], [3, 4]])
+    check_lit([A ;;; 0], [[[1, 2], [3, 4]], [[0, 0], [0, 0]]])
+    check_lit([0 ; A ; A ; 1], [[0, 1, 2, 1, 2, 1], [0, 3, 4, 3, 4, 1]])
+    check_lit([A ; v], [[1, 2, 5, 6], [3, 4, 5, 6]])
+    check_lit([A ; 5, 6], [[1, 2, 5, 6], [3, 4, 5, 6]])
+    check_lit([v ;; 0], [[5, 6], [0, 0]])
+    check_lit([A ; 0 ;; 1], [[1, 2, 0], [3, 4, 0], [1, 1, 1]])
+    check_lit([1 ;; A ; np.array([7;; 8])], [[1, 1, 1], [1, 2, 7], [3, 4, 8]])
+    check_lit([A ; np.array([[7]])], [[1, 2, 7], [3, 4, 7]])
+    check_lit([A ; np.array(7)], [[1, 2, 7], [3, 4, 7]])
+    check_lit([. ; 0](A), [[1, 2, 0], [3, 4, 0]])
+    check_lit([;](A, 0), [[1, 2, 0], [3, 4, 0]])
+    check_lit([np.zeros((0, 2), dtype=A.dtype) ; 0], [])
+    D = np.arange(8).reshape((2, 2, 2))
+    check_lit([D ; 0], [[[0, 1, 0], [2, 3, 0]], [[4, 5, 0], [6, 7, 0]]], D.dtype)
+    check_lit([D ;; 9], [[[0, 1], [2, 3], [9, 9]], [[4, 5], [6, 7], [9, 9]]], D.dtype)
+    check_lit([D ;; A], [[[0, 1], [2, 3], [1, 2], [3, 4]], [[4, 5], [6, 7], [1, 2], [3, 4]]], np.result_type(A, D))
+    #  (where Python numbers get the type that numpy would give them)
+    singles = A.astype("f4")
+    check_lit([singles ; 0], [[1, 2, 0], [3, 4, 0]], "f4")
+    check_lit([singles ; 0.5 ;; 1], [[1, 2, 0.5], [3, 4, 0.5], [1, 1, 1]], "f4")
+    check_lit([A ; 0.5], [[1, 2, 0.5], [3, 4, 0.5]], float)
+    check_lit([singles ; np.float64(0.5)], [[1, 2, 0.5], [3, 4, 0.5]], float)
+    single = singles[0]
+    check_lit([single ; 0], [1, 2, 0], "f4")
+    check_lit([0.5 ; single ; 1], [0.5, 1, 2, 1], "f4")
+    check_lit([np.array([1, 2], dtype="i1") ; 3], [1, 2, 3], "i1")
+    check_lit([single ; 3, 4], [1, 2, 3, 4], float)
+    check_lit([single ; True], [1, 2, 1], "f4")
+    check_lit([single ; 1j], [1, 2, 1j], "c8")
+    #   (if they fit in it)
+    check_lit([np.array([1, 2], dtype="i1") ; 300], [1, 2, 300], int)
+    check_lit([np.array([1, 2], dtype="u1") ; -1], [1, 2, -1], int)
+    check_lit([single ; 1e300], [1, 2, 1e300], float)
+    check_lit([singles ; 1e300], [[1, 2, 1e300], [3, 4, 1e300]], float)
+    check_lit([single ; float("-inf")], [1, 2, float("-inf")], "f4")
+    check_lit([np.array(["a"]) ; 1], ["a", "1"], np.concatenate([np.array(["a"]), [1]]).dtype)
+    #  (and lists do the same)
+    A_list = A.tolist()
+    assert [A_list ; 0] == [[1, 2, 0], [3, 4, 0]] and [0 ; A_list ; 5, 6] == [[0, 1, 2, 5, 6], [0, 3, 4, 5, 6]]
+    assert [A_list ; [[7]]] == [[1, 2, 7], [3, 4, 7]] and [[[7]] ; A_list ; 0] == [[7, 1, 2, 0], [7, 3, 4, 0]]
+    assert [A_list ;; [[7]]] == [[1, 2], [3, 4], [7]] and [[[7]] ; [[8]]] == [[7, 8]]
+    assert [[A_list, A_list] ; A_list ; [[[9]]]] == [[[1, 2, 1, 2, 9], [3, 4, 3, 4, 9]]] * 2
+    assert [[A_list, A_list] ;; 9] == [[[1, 2], [3, 4], [9]]] * 2
+    rows: Any = [[v, v] ; 0]
+    assert rows |> map$(.tolist()) |> list == [[5, 6, 0]] * 2
+    for bad_lit in (=> [A ;; 1, 2, 3], => [A ; np.array([1;; 2;; 3])], => [A ;; D[:, :, :1] ; 1 ; 2]):
+        assert_raises(bad_lit, ValueError)
     assert A @ B `np.array_equal` C
     assert A @ np.identity(2) @ np.identity(2) `np.array_equal` A
     assert (@)(A, B) `np.array_equal` C
@@ -13278,6 +13345,58 @@ def test_numpy() -> bool:
     assert all_equal(A) is False and all_equal(np.array([1, 1])) is True
     no_rows = np.zeros((0, 3))
     assert (no_rows |> fmap$(.+1)).shape == (0, 3) and (no_rows |> fmap$(.+1)) is not no_rows
+
+    # fmap gives an array a type that fits all of the results, rather than just the first
+    def check_fmap(func, arr, expected: Any, dtype: Any) -> None:
+        result: Any = fmap(func, arr)
+        assert result.dtype == np.dtype(dtype), (result, result.dtype)
+        assert result.tolist() == (np.array(expected, dtype=dtype).tolist() if dtype is not object else expected), result
+    ints = np.array([1, 2, 3, 4])
+    def halves(x) = x / 2 if x > 1 else x
+    check_fmap(halves, ints, [1, 1, 1.5, 2], float)
+    check_fmap(halves, np.array([1, 2;; 3, 4]).T, [1, 1.5;; 1, 2], float)
+    check_fmap(halves, np.array([1, 3], dtype="u1"), [1, 1.5], float)
+    check_fmap((def x => x * 1j if x > 1 else x), np.array([1, 2]), [1, 2j], complex)
+    check_fmap((def x => x if x > 1 else True), np.array([1, 2]), [1, 2], int)
+    check_fmap((def x => x if x > 1 else None), np.array([1, 2]), [None, 2], object)
+    check_fmap((def x => x if x > 1 else None), np.array([2, 1]), [2, None], object)
+    check_fmap((def x => x if x > 1 else "a"), np.array([1, 2]), ["a", 2], object)
+    check_fmap((def x => x if x > 1 else "a"), np.array([2, 1]), [2, "a"], object)
+    check_fmap((2 ** .), np.array([1, 80]), [2, 2 ** 80], object)
+    check_fmap((def x => [x, x]), np.array([1, 2]), [[1, 1], [2, 2]], object)
+    check_fmap((def x => {"a": x}), np.array([1, 2]), [{"a": 1}, {"a": 2}], object)
+    check_fmap((. > 1), np.array([1, 2]), [False, True], bool)
+    check_fmap(str, np.array([1, 2, 30]), ["1", "2", "30"], "U2")
+    check_fmap(len, np.array(["a", "bcd"]), [1, 3], int)
+    check_fmap(ident, np.array([1, "a", None], dtype=object), [1, "a", None], object)
+    #  (which keeps types other than the default ones, with Python numbers getting the type of the numpy ones next to them, if they fit)
+    def relu(x) = x if x > 0 else 0
+    for small in ([1, -2, 3], [-1, 2, 3]):
+        for dtype in ("f4", "f8", "i1", "i4", "c8"):
+            check_fmap(ident, np.array(small, dtype=dtype), small, dtype)
+        for dtype in ("f4", "i1"):
+            check_fmap(relu, np.array(small, dtype=dtype), [max(x, 0) for x in small], dtype)
+        check_fmap((def x => x if x > 0 else 1000), np.array(small, dtype="i1"), [x if x > 0 else 1000 for x in small], int)
+    dates = np.array(["2020-01-01", "2021-01-01"], dtype="M8[D]")
+    check_fmap(ident, dates, dates, "M8[D]")
+    check_fmap((. - dates[0]), dates, [0, 366], "m8[D]")
+    records = np.array([(1, 2.5), (3, 4.5)], dtype="i8,f4")
+    check_fmap(ident, records, records, records.dtype)
+    check_fmap(.[1], records, [2.5, 4.5], "f4")
+    #  (and zero-dimensional arrays, and the classes of arrays)
+    check_fmap((. / 2), np.array(5), 2.5, float)
+    check_fmap(ident, np.array(5, dtype="f4"), 5, "f4")
+    masked: Any = np.ma.array([1, 2, 3], mask=[False, True, False]) |> fmap$(halves)
+    assert masked.dtype == np.float64 and masked.tolist() == [1, None, 1.5]
+    assert (np.matrix([1, 2]) |> fmap$(. + 1)) `isinstance` np.matrix
+    #  (a function that returns tuples gives a tuple of arrays)
+    pair: Any = ints |> fmap$(x => (x, halves(x)))
+    wholes, parts = pair
+    assert (wholes.dtype, parts.dtype) == (ints.dtype, np.float64) and wholes.tolist() == [1, 2, 3, 4] and parts.tolist() == [1, 1, 1.5, 2]
+    #  (and the function only gets called once for each element)
+    fmapped: Any = []
+    ints |> fmap$(fmapped.append)
+    assert fmapped == [1, 2, 3, 4]
 
     # an updated copy of an array is of the same class
     class UnitArray(np.ndarray):
@@ -13359,6 +13478,12 @@ def test_array_api() -> bool:
     assert m 10 `arr_eq` m * 10
     assert a b `arr_eq` xp.asarray([3, 8])
 
+    assert [m ; 0] `arr_eq` xp.asarray([1, 2, 0;; 3, 4, 0])
+    assert [0 ;; m] `arr_eq` xp.asarray([0, 0;; 1, 2;; 3, 4])
+    assert [m ; a ;; 0] `arr_eq` xp.asarray([1, 2, 1, 2;; 3, 4, 1, 2;; 0, 0, 0, 0])
+    singles: Any = [xp.asarray([1., 2.;; 3., 4.], dtype=xp.float32) ; 0]
+    assert singles.dtype == xp.float32 and singles.shape == (2, 3)
+
     assert fmap(=> _ + 1, m) `arr_eq` xp.asarray([2, 3;; 4, 5])
     assert fmap(=> _ * 2, xp.asarray([])) `arr_eq` xp.asarray([])
 
@@ -13369,6 +13494,7 @@ def test_array_api() -> bool:
 
 
 def test_pandas() -> bool:
+    import warnings
     import pandas as pd
     # use \np to avoid shadowing warning since np is imported elsewhere in this file
     import numpy as \np
@@ -13420,6 +13546,40 @@ def test_pandas() -> bool:
     pd_arr = pd.array([1, 2])
     assert pd_arr |> (.[0] = 5) |> list == [5, 2]
     assert list(pd_arr) == [1, 2]
+    # a Series is a sequence of its items, whatever their labels are
+    assert_matches_however_imported("pandas", "Series")
+    def match_three([a, b, c]) = (a, b, c)
+    def match_plus([a] + rest + [b]) = (a, rest, b)
+    case def first_rest:
+        case([]) = None
+        case([x]) = x
+        case([x, *xs]) = (x, xs)
+    def search([*before, 6, *after]) = (before, after)
+    for index in (None, [0, 1, 2], [3, 2, 1], [1, 2, 0], ["a", "b", "c"], [0.5, 1.5, -1.], pd.to_datetime(["2020", "2021", "2022"])):
+        series = pd.Series([5, 6, 7], index=index)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert match_three(series) == (5, 6, 7)
+            assert match_plus(series) == (5, [6], 7) and match_plus(series.iloc[:2]) == (5, [], 6)
+            assert first_rest(series) == (5, [6, 7])
+            assert first_rest(series.iloc[:1]) == 5
+            assert first_rest(series.iloc[:0]) is None
+            assert search(series) == ([5], [7])
+            assert series matches [5, 6, 7] and series matches [_, *_] and series matches [*_, 7] and series matches (_, _, _)
+            assert not (series matches [5, 6]) and not (series matches [6, *_]) and not (series matches [])
+            assert [0, series] matches [0, [5, _, 7]] and {"s": series} matches {"s": [5, *_]}
+            match [a, *_] as whole in series:
+                assert a == 5 and whole is series
+            else:
+                assert False
+        assert series `isinstance` Sequence
+        assert series$[0] == 5 and series$[-1] == 7 and series$[1:] |> list == [6, 7] and cycle(series)[4] == 6
+    assert pd.Series([[1, 2], [3, 4]], index=[1, 0]) matches [[1, 2], [3, _]]
+    assert not (d1 matches [_, _]) and not (d1 `isinstance` Sequence)
+    #  (but it's still a single item when it's in a list in an array literal)
+    nums = d1["nums"]
+    [[num1, num2], [one, two]] = [nums, nums ;; 1, 2]
+    assert num1 is num2 is nums and (one, two) == (1, 2)
     for bad_update in ((.[0, "a"] = 5) <.. .loc, (.loc = 5), (.loc.obj = 5)):
         try:
             bad_update(old_df)
@@ -13432,6 +13592,7 @@ def test_pandas() -> bool:
 
 
 def test_xarray() -> bool:
+    import warnings
     import pandas as pd
     import xarray as xr
     # use \np to avoid shadowing warning since np is imported elsewhere in this file
@@ -13476,6 +13637,11 @@ def test_xarray() -> bool:
             pass
         else:
             assert False
+    #  (anything that isn't a DataArray gets broadcast to the shape that it needs)
+    assert [da ; 0].identical(xr.DataArray([10, 11, 0;; 12, 13, 0], dims=["x", "y"]))
+    assert [0 ;; da ;; 1, 2].identical(xr.DataArray([0, 0;; 10, 11;; 12, 13;; 1, 2], dims=["x", "y"]))
+    assert [da.astype("f4") ; 0 ;; 1].dtype == \np.float32
+    assert [da3 ; 0 ; \np.array([1;; 2])].identical(xr.concat([da3, 0 * da3[:, :, :1], da3[0, :, :1] * 0 + xr.DataArray([1, 2], dims="y")], dim="z"))
     # and so should fmap
     da2_plus_1 = da2 |> fmap$(. + 1)
     assert da2_plus_1.identical((da2 + 1).assign_attrs(da2.attrs))
@@ -13486,6 +13652,23 @@ def test_xarray() -> bool:
     assert all_equal(ds) is False
     assert multi_enumerate(da) |> list == [((0, 0), 10), ((0, 1), 11), ((1, 0), 12), ((1, 1), 13)]
     assert multi_enumerate(da)[2] == ((1, 0), 12)
+    # DataArrays are sequences, except for zero-dimensional ones
+    assert_matches_however_imported("xarray", "DataArray")
+    case def first_rest:
+        case([]) = None
+        case([x]) = int(x)
+        case([x, *xs]) = (int(x), xs |> map$(int) |> list)
+    for coords in ({}, {"x": [2, 1, 0]}, {"x": ["a", "b", "c"]}):
+        row = xr.DataArray([5, 6, 7], dims="x", coords=coords)
+        assert row `isinstance` Sequence and not (ds `isinstance` Sequence)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert first_rest(row) == (5, [6, 7]) and first_rest(row[:1]) == 5 and first_rest(row[:0]) is None
+            assert row matches [5, 6, 7] and row matches [5] + _ + [7] and row matches [*_, 6, 7]
+            assert not (row matches [5, 6]) and not (row matches [6, *_])
+        assert row$[-1] == 7 and row$[1:] |> map$(int) |> list == [6, 7]
+    assert da matches [[10, 11], [12, _]] and not (da matches [_])
+    assert not any([da[0, 0] matches [_], da[0, 0] matches [*_], da[0, 0] matches (), ds matches [_, _]])
     assert len(multi_enumerate(ds)) == 8
     # update sections don't change the original, though copy.copy shares its items
     arr = \np.array([1, 2;; 3, 4])
@@ -15758,6 +15941,7 @@ changed = 5
             ("P(P(1, [2, 'b']), 3)", ["x.y[1] is 'b', but the pattern needs 'a'"]),
             ("P(P(1, [2]), 3)", ["x.y has 1 item, but the pattern needs 2"]),
             ("P(P(1, None), 3)", ["x.y is None, but the pattern needs a sequence"]),
+            ("P(P(1, 2), 3)", ["x.y is 2 (an int), but the pattern needs a sequence"]),
         ]),
         # (the error itself already says it when it's the fields that the pattern leaves out)
         ("D(x=1)", [("D(1, 2)", []), ("D(2)", ["x is 2, but the pattern needs 1"])]),
@@ -15864,6 +16048,11 @@ changed = 5
         ("match def f(int(a) = 0, str(b) = 'x') = a", "f(1, b=2)", ["b is 2 (an int), but the pattern needs a str"]),
         ("def f((a, 1), _) = a", "f((1, 1))", ["the call has 1 positional argument, but the pattern needs 2"]),
         ("f = def ([x, 1]) => x", "f([1, 2])", ["[1] is 2, but the pattern needs 1"]),
+        # (what isn't a sequence can come from anywhere)
+        ("def f([x, 1]) = x", "f(iter([1]))", ["the argument is a list_iterator, but the pattern needs a sequence"]),
+        ("def f(x):\n    match [_, [a, 1]] in x:\n        return a\n    [a, [b, 1]] = x", "f([1, {2}])", ["[1] is {2} (a set), but the pattern needs a sequence"]),
+        ("def f((str -> [a, 1])) = a", "f(1)", ["the result of str has 1 character, but the pattern needs 2"]),
+        ("def f((len -> [a, 1])) = a", "f([])", ["the result of len is 0 (an int), but the pattern needs a sequence"]),
         ("def f(x):\n    [a, {'k': (b, 1)}] = x", "f([1, {'k': (1, 2)}])", ["[1]['k'][1] is 2, but the pattern needs 1"]),
         ("def f(x):\n    try:\n        [a, 1] = x\n    finally:\n        x = None", "f([1, 2])", ["[1] is 2, but the pattern needs 1"]),
         ("def f(xs):\n    for (a, 1) in xs:\n        a", "f([(1, 1), (1, 2)])", ["[1] is 2, but the pattern needs 1"]),
