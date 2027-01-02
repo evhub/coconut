@@ -10987,6 +10987,11 @@ if __name__ == "__main__":
             "src/sub/second.coco": "x = 1\n",
             "src/sub/in_python.py": "x = 1\n",
             "src/old.coco": "x = 1\n",
+            "src/edited.coco": "x = 1\n",
+            "src/untouched.coco": "x = 1\nx == 1\n",
+            "src/pkg/__init__.coco": "",
+            "src/pkg/edited.coco": "x = 1\n",
+            "src/pkg/untouched.coco": "x = 1\n",
         }) as temp_dir:
             src_dir = os.path.join(temp_dir, "src")
 
@@ -11000,22 +11005,39 @@ if __name__ == "__main__":
             # (with what was already gone before it started, which it can only warn about)
             call_coconut([src_dir])
             os.remove(os.path.join(src_dir, "old.coco"))
+            # (an edited file that still has the line with its hash looks like it's up to date)
+            for name in ("edited.py", "pkg/edited.py"):
+                edited_path = os.path.join(src_dir, *name.split("/"))
+                with univ_open(edited_path, "r") as edited:
+                    edited_code = edited.read()
+                assert "__coconut_hash__" in edited_code and edited_code.count("x = 1") == 1, edited_code
+                with univ_open(edited_path, "w") as edited:
+                    edited.write(edited_code.replace("x = 1", "x = 2"))
             with running_watch([src_dir], os.path.join(temp_dir, "watch.log")) as watch:
                 with univ_open(os.path.join(src_dir, "changed.py"), "a") as changed:
                     changed.write("y = 2\n")
-                os.remove(os.path.join(src_dir, "changed.coco"))
+                for name in ("changed.coco", "edited.coco", "pkg/edited.coco"):
+                    os.remove(os.path.join(src_dir, *name.split("/")))
                 os.remove(os.path.join(src_dir, "two.coc"))
                 # (as an editor that saves by deleting the file first does)
                 os.remove(os.path.join(src_dir, "saved.coco"))
                 with univ_open(os.path.join(src_dir, "saved.coco"), "w") as saved:
                     saved.write("x = 1\n")
-                watch.wait_for("a warning about a changed file", lambda: "changed.py, which was compiled from changed.coco, which doesn't exist" in watch.read_log())
-                assert compiled_files() == ["changed.py", "gone.py", "old.py", "saved.py", "sub/first.py", "sub/in_python.py", "sub/second.py", "two.py"]
+                watch.wait_for("a warning about the changed files", lambda: all(
+                    os.path.join("src", *name.split("/")) in watch.read_log().split("Watching ")[-1]
+                    for name in ("changed.py", "edited.py", "pkg/edited.py")
+                ))
+                assert compiled_files() == [
+                    "changed.py", "edited.py", "gone.py", "old.py", "pkg/__init__.py", "pkg/edited.py", "pkg/untouched.py", "saved.py",
+                    "sub/first.py", "sub/in_python.py", "sub/second.py", "two.py", "untouched.py",
+                ]
                 assert "Deleted" not in watch.read_log(), watch.read_log()
-                for name in ("gone.coco", "two.coco", "sub/first.coco", "sub/second.coco"):
+                for name in ("gone.coco", "two.coco", "sub/first.coco", "sub/second.coco", "untouched.coco", "pkg/untouched.coco"):
                     os.remove(os.path.join(src_dir, *name.split("/")))
-                watch.wait_for("what's gone to be deleted", lambda: len(re.findall("^Deleted ", watch.read_log(), re.M)) == 4)
-                assert compiled_files() == ["changed.py", "old.py", "saved.py", "sub/in_python.py"]
+                watch.wait_for("what's gone to be deleted", lambda: len(re.findall("^Deleted ", watch.read_log(), re.M)) == 6)
+                assert compiled_files() == ["changed.py", "edited.py", "old.py", "pkg/__init__.py", "pkg/edited.py", "saved.py", "sub/in_python.py"]
+                # (compiling it again to check whether it was edited doesn't show anything)
+                assert "does nothing" not in watch.read_log(), watch.read_log()
                 assert watch.read_log().count("old.py, which was compiled from old.coco") == 1, watch.read_log()
                 watch.stop()
 

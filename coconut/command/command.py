@@ -271,7 +271,7 @@ class Command(object):
     raise_errors = False  # whether to raise errors rather than showing them and exiting (as for compiling a module when it's imported)
     profile = False  # corresponds to --profile flag
     dest_to_source = {}  # maps compiled file paths to their Coconut source paths
-    watched_files = None  # with --watch, maps compiled file paths to (the paths of everything that's been compiled there, the checksum of what's there)
+    watched_files = None  # with --watch, maps compiled file paths to what's known about what's in them (see note_compiled)
     dirs_missing_init = frozenset()  # the directories that --strict has already warned about not having an __init__
 
     prompt = Prompt()
@@ -1013,19 +1013,34 @@ class Command(object):
             )
         return set(stale_files), deleted
 
-    def note_compiled(self, destpath, codepath, compiled):
-        """With --watch, keep track of what's in a compiled file, and what it was compiled from, for delete_compiled_file."""
+    def note_compiled(self, destpath, codepath, compiled, recompile=None):
+        """With --watch, keep track of what's in a compiled file, and what it was compiled from, for delete_compiled_file. If it was
+        already there, so that it could have been edited since it was compiled, recompile is a function that compiles it again."""
         if self.watched_files is not None:
-            source_paths, _ = self.watched_files.get(fixpath(destpath), (frozenset(), None))
-            self.watched_files[fixpath(destpath)] = (source_paths | {os.path.abspath(codepath)}, checksum(compiled.encode(default_encoding)))
+            # (the paths of everything that's been compiled there, the checksum of what's there, recompile)
+            source_paths = self.watched_files.get(fixpath(destpath), (frozenset(),))[0]
+            self.watched_files[fixpath(destpath)] = (source_paths | {os.path.abspath(codepath)}, checksum(compiled.encode(default_encoding)), recompile)
+
+    def compiles_to(self, recompile, compiled):
+        """Whether the given function, which compiles something, gives exactly the given compiled code (without showing anything)."""
+        old_quiet, logger.quiet = logger.quiet, True
+        try:
+            with logger.collect_warnings():
+                return recompile() == compiled
+        except Exception:
+            logger.log_exc()
+            return False
+        finally:
+            logger.quiet = old_quiet
 
     def delete_compiled_file(self, path, source_path):
         """With --watch, delete what the given Coconut file, which is gone, was compiled to, but only if it's certain that that's all that
-        would be lost: we have to have compiled it (or found that it was up to date), nothing can have changed it since then, and
-        everything else that was compiled to the same path has to be gone too. Returns whether it was deleted."""
+        would be lost: we have to have compiled it (or found that it was up to date, and that compiling the same source again gives
+        exactly what's in it), nothing can have changed it since then, and everything else that was compiled to the same path has to
+        be gone too. Returns whether it was deleted."""
         if self.watched_files is None:
             return False
-        source_paths, compiled_checksum = self.watched_files.get(fixpath(path), (frozenset(), None))
+        source_paths, compiled_checksum, recompile = self.watched_files.get(fixpath(path), (frozenset(), None, None))
         try:
             if (
                 os.path.abspath(source_path) not in source_paths
@@ -1039,6 +1054,13 @@ class Command(object):
                 compiled = opened.read()
             if gethash(compiled) is None or checksum(compiled.encode(default_encoding)) != compiled_checksum:
                 return False
+            # (someone who's moving to plain Python could have edited it before this started, and kept the line with its hash)
+            if recompile is not None:
+                if not self.compiles_to(recompile, compiled):
+                    return False
+                self.watched_files[fixpath(path)] = (source_paths, compiled_checksum, None)
+                # (which could have taken long enough for any of the above to change)
+                return self.delete_compiled_file(path, source_path)
             retry_if_in_use(lambda: os.remove(path))
         except (OSError, IOError, ValueError):
             logger.log_exc()
@@ -1291,9 +1313,21 @@ class Command(object):
             if package is True and package_level == 0:
                 self.create_package(destdir)
 
+        parse_kwargs = dict(
+            codepath=codepath,
+            destpath=destpath,
+        )
+        if package is True:
+            parse_method = "parse_package"
+            parse_kwargs["package_level"] = package_level
+        elif package is False:
+            parse_method = "parse_file"
+        else:
+            raise CoconutInternalException("invalid value for package", package)
+
         unchanged_compiled = None if force else self.has_hash_of(destpath, code, package_level)
         if unchanged_compiled:
-            self.note_compiled(destpath, codepath, unchanged_compiled)
+            self.note_compiled(destpath, codepath, unchanged_compiled, lambda: getattr(self.comp, parse_method)(code, use_cache=False, **parse_kwargs))
             if show_unchanged and not already_compiled:
                 logger.show_tabulated("Left unchanged", showpath(destpath), "(pass --force to overwrite).")
             if self.display and not already_compiled:
@@ -1339,17 +1373,7 @@ class Command(object):
                 if callback is not None:
                     callback(destpath)
 
-            parse_kwargs = dict(
-                codepath=codepath,
-                destpath=destpath,
-                use_cache=self.use_cache,
-            )
-            if package is True:
-                self.submit_comp_job(codepath, inner_callback, syntax_err_callback, handling_exceptions_kwargs, "parse_package", code, package_level=package_level, **parse_kwargs)
-            elif package is False:
-                self.submit_comp_job(codepath, inner_callback, syntax_err_callback, handling_exceptions_kwargs, "parse_file", code, **parse_kwargs)
-            else:
-                raise CoconutInternalException("invalid value for package", package)
+            self.submit_comp_job(codepath, inner_callback, syntax_err_callback, handling_exceptions_kwargs, parse_method, code, use_cache=self.use_cache, **parse_kwargs)
 
     def get_package_level(self, codepath, in_package=True, source_dir=None):
         """Get the relative level to the base directory of the package (which there has to be one of if in_package).
