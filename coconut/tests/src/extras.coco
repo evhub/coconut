@@ -2920,6 +2920,16 @@ def test_other_language_errors() -> bool:
         ("data Point(int x, y)", "a field's type goes after its name (as in 'x: int') (line 1)", ("int x", "x: int")),
         ("def f(...args) = args", "use '*args' instead of '...args' for any number of arguments (line 1)", ("...args", "*args")),
         ("def f(...) = 1", "use '*args' instead of '...' for any number of arguments (line 1)", ("...", "*args")),
+        ("def g() = f(...args, 1)", "use '*args' instead of '...args' to pass all the items of an iterable as arguments (or '**args' for keyword arguments) (line 1)", ("...args", "*args")),
+        ("def g() = f$(1, ...a.b)", "use '*a.b' instead of '...a.b' to pass all the items of an iterable as arguments (or '**a.b' for keyword arguments) (line 1)", ("...a.b", "*a.b")),
+        ("def g() = f(1, args...)", "use '*args' instead of 'args...' to pass all the items of an iterable as arguments (or '**args' for keyword arguments) (line 1)", ("args...", "*args")),
+        ("x = [1, ...xs]", "use '*xs' instead of '...xs' to include the items of another iterable (line 1)", ("...xs", "*xs")),
+        ("x = (...xs, 1)", "use '*xs' instead of '...xs' to include the items of another iterable (line 1)", ("...xs", "*xs")),
+        ("x = [xs...]", "use '*xs' instead of 'xs...' to include the items of another iterable (line 1)", ("xs...", "*xs")),
+        ("x = {...d}", "use '**d' instead of '...d' to include the items of another dict (or '*d' for the items of an iterable in a set) (line 1)", ("...d", "**d")),
+        ("x = {...d, 'a': 1}", "use '**' instead of '...' to include the items of another dict (as in '**d') (line 1)", None),
+        ("x = ...y", "'...' can't be called, as in '...y' (to unpack something, use '*y' in a call, list, or tuple) (line 1)", None),
+        ("x = [... y]", "use '*y' instead of '...y' to include the items of another iterable (line 1)", None),
         ("def f(g: int => int) = g", "the type of a function uses '->' rather than '=>' (as in 'int -> str') (line 1)", ("=>", "->")),
         ("x: int => int = f", "the type of a function uses '->' rather than '=>' (as in 'int -> str') (line 1)", ("=>", "->")),
         ("type F = (int) => int", "the type of a function uses '->' rather than '=>' (as in 'int -> str') (line 1)", ("=>", "->")),
@@ -3332,7 +3342,9 @@ def test_other_language_errors() -> bool:
         "data D(x: int -> int, *xs)",
         "xs[f..g]",
         "xs[...]",
-        "f(...xs)",
+        "f(...), [..., x], {..., x}, xs[..., 0]",
+        "x = (... .attr, f(a=...), f(... if x else y), (...)(x))",
+        "x: Callable[..., int] = y",
         "with f as g: pass",
     ):
         assert parse_block(good_code), good_code
@@ -3627,6 +3639,21 @@ def test_mistake_errors() -> bool:
         # (and what's suggested compiles)
         if suggestion is not None:
             assert parse_block(bad_code.replace(*suggestion)), bad_code
+    for bad_code, expected_msg, location in (
+        ("x = (a=1, b=2, a=3)", "duplicate field 'a' in an anonymous namedtuple", (0, 15, 0, 16)),
+        ("x = (a=, b=f(a=1),\n    a: int=3)", "duplicate field 'a' in an anonymous namedtuple", (1, 4, 1, 5)),
+        ("x = (a=1, _b=2)", "the name of a field of an anonymous namedtuple can't start with an underscore (found '_b')", (0, 10, 0, 12)),
+        ("x = f((_=1))", "the name of a field of an anonymous namedtuple can't start with an underscore (found '_')", (0, 7, 0, 8)),
+        ("from __future__ import braces", "not a chance (blocks are indented in Coconut, as in Python)", (0, 23, 0, 29)),
+        ("from __future__ import division, lambdas", "__future__ has no feature 'lambdas' (Coconut does everything that it has automatically, other than 'annotations')", (0, 33, 0, 40)),
+        ("from __future__ import *", "star imports from __future__ aren't allowed", (0, 23, 0, 24)),
+    ):
+        try:
+            parse_block(bad_code)
+        except CoconutSyntaxError as err:
+            assert (err.bare_message, err.location) == (expected_msg, location), (bad_code, err.bare_message, err.location)
+        else:
+            assert False, bad_code
     # (but not where something else is wrong, or where nothing is)
     for bad_code, expected_msg in (
         ("x = (**) . => y", "unexpected '=>'"),
@@ -3643,6 +3670,9 @@ def test_mistake_errors() -> bool:
         "x = {'a' 'b': 1, 'c'.d: 2}",
         "del (x), y[0], z.a",
         "x = -(=> 1)()",
+        "x = (a=(a=1, b_=2), \\match=2, count=3, b=f(a=1, _a=2))",
+        "from __future__ import nested_scopes, generators, division, absolute_import, with_statement, print_function, unicode_literals, barry_as_FLUFL, generator_stop, annotations",
+        "import __future__",
         "for x in *a, *b: pass",
     ):
         assert parse_block(good_code), good_code

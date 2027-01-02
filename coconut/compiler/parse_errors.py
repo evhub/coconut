@@ -6949,6 +6949,40 @@ def namedtuple_without_values_message(original, endpoint):
     return None
 
 
+def spread_message(original, loc, name=None, after=False):
+    """Get (message, suggestion or None) for the JavaScript-style '...' at loc, where name is what it's before (or after, if after),
+    if that can be shown."""
+    open_index = unclosed_bracket(original, loc)
+    open_bracket = None if open_index is None else original[open_index]
+    item_start = 0 if open_index is None else len(original[:loc]) - len(split_top_level(original[open_index + 1:loc], ",")[-1])
+    has_args = open_index is not None and re.search(r"[\w)\]}$" + unwrapper + r"]\Z", original[:open_index], re.U) and not before_bracket_keyword_re.search(original[:open_index])
+    is_call = has_args and open_bracket == "("
+    shown = (name or "xs") + "..." if after else "..." + (name or "xs")
+    unpacked = ("**" if open_bracket == "{" else "*") + (name or "xs")
+    use = "use '" + unpacked + "' instead of '" + shown + "'"
+    # (it can also have a space in it, or be a single character)
+    suggestion = (shown, unpacked) if name and original.startswith(shown, loc - len(name) if after else loc) else None
+    close_index = None if open_index is None else closing_bracket(original, open_index + 1, len(original))
+    if (
+        open_bracket is None
+        or has_args and open_bracket == "["
+        or not after and original[item_start:loc].strip(" \t\x0c\n")
+        # (something in parentheses, rather than a tuple)
+        or open_bracket == "(" and not is_call and close_index is not None and "," not in top_level_text(original[open_index + 1:close_index])
+    ):
+        return "'...' can't be called" + (", as in '" + shown + "'" if name else "") + " (to unpack something, use '*" + (name or "xs") + "' in a call, list, or tuple)", None
+    if is_call:
+        return use + " to pass all the items of an iterable as arguments (or '**" + (name or "xs") + "' for keyword arguments)", suggestion
+    elif open_bracket == "{":
+        return use + " to include the items of another dict (or '*" + (name or "xs") + "' for the items of an iterable in a set)", suggestion
+    else:
+        return use + " to include the items of another iterable", suggestion
+
+
+# a keyword that what's in the bracket after it isn't the arguments of a call of
+before_bracket_keyword_re = lazy_regex(r"(?<![\w.])(?:" + "|".join(hard_keywords) + r")[ \t\x0c]*\Z", re.U)
+
+
 def other_mistake_message(original, endpoint):
     """Get (message, where it points[, suggestion]) for a likely mistake that nothing else has explained, as in 'f await x',
     '[x if x > 0 for x in xs]', or 'import .x', or None."""
@@ -7001,6 +7035,15 @@ def other_mistake_message(original, endpoint):
             return ("a parameter with a '*' can't have a default value", after_loc)
         if found and stripped_after.startswith("..") and "*" not in found.group(1):
             return ("use '*" + found.group(1) + "' instead of '" + found.group(1) + "...' for any number of arguments", after_loc)
+
+    # (something like 'f(args...)')
+    if open_index is not None and not in_pattern(original, endpoint) and not is_in_type(original, endpoint):
+        found = re.match(r"[ \t\x0c]*((?:[^\W\d]\w*\.)*[^\W\d]\w*)[ \t\x0c]*\Z", item_before, re.U)
+        # (not a type like 'tuple[int...]')
+        is_subscript = open_bracket == "[" and re.search(r"[\w)\]}]\Z", original[:open_index], re.U)
+        if found and not is_subscript and re.match(r"(?:\.\.\.|\u2026)[ \t\x0c]*[,)\]}]", stripped_after):
+            message, suggestion = spread_message(original, after_loc, found.group(1), after=True)
+            return (message, after_loc, suggestion)
 
     # imports
     found = re.match(r"import[ \t]*(\.+)[ \t]*([^\W\d]\w*)?", code, re.U)

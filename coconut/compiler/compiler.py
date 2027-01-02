@@ -163,6 +163,7 @@ from coconut.constants import (
     python_exceptions,
     type_checked_builtins,
     highlight_exceptions,
+    future_features,
     pure_mutation_ok_methods,
     unshadow_checked_builtins,
     in_place_op_funcs,
@@ -319,6 +320,7 @@ from coconut.compiler.parse_errors import (
     loc_to_line_col,
     misindented_statement,
     misplaced_bracket,
+    spread_message,
     unexpected_token,
     match_after_for_message,
     missing_operand_in_brackets_message,
@@ -16774,6 +16776,19 @@ __slots__ = (){slots_type}
                     name = item[len(lazy_get_func) + 1:-1]
                 else:
                     name = item
+            # (which namedtuple doesn't allow either)
+            if name in names or name.startswith("_"):
+                # (find the field in the source, where its name might be escaped, or in the '...=name' form)
+                item_loc = loc + sum(len(part) + 1 for part in split_at_top_level(original, ",", loc, stop_at=")")[0][:i])
+                name_match = re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)", re.U).search(original, item_loc)
+                return self.deferred_error(
+                    CoconutSyntaxError,
+                    "duplicate field '" + name + "' in an anonymous namedtuple" if name in names
+                    else "the name of a field of an anonymous namedtuple can't start with an underscore (found '" + name + "')",
+                    original,
+                    loc if name_match is None else name_match.start(),
+                    endpoint=None if name_match is None else name_match.end(),
+                )
             names.append(name)
             items.append(item)
 
@@ -17123,6 +17138,18 @@ else:
                 raise self.make_err(CoconutSyntaxError, "cannot lazy import from __future__", original, loc)
             # from __future__ import annotations turns annotations into strings (rather than lazily evaluating them),
             #  which the header only does itself when it's backporting lazy annotations (on 3.7 through 3.13)
+            for imp in imports:
+                if imp[0] not in future_features and imp[0] not in __future__.all_feature_names:
+                    name_loc, name_endpoint = self.find_span(original, loc, r"\bimport\b.*?(?<!\w)(" + re.escape(imp[0]) + r")(?!\w)")
+                    raise self.make_err(
+                        CoconutSyntaxError,
+                        "not a chance (blocks are indented in Coconut, as in Python)" if imp[0] == "braces"
+                        else "star imports from __future__ aren't allowed" if imp[0] == "*"
+                        else "__future__ has no feature '" + imp[0] + "' (Coconut does everything that it has automatically, other than 'annotations')",
+                        original,
+                        name_loc,
+                        endpoint=name_endpoint,
+                    )
             future_names = get_imported_names(imports)[0]
             if "annotations" in future_names:
                 self.explicit_future_annotations = True
@@ -24200,6 +24227,20 @@ async with {iter_item} as {temp_var}:
                 )
             return "(" + " * ".join(tokens) + ")"
         else:
+            # (which isn't a function, so this would always raise a TypeError)
+            if strip_enclosing_parens(tokens[0]) in ("...", "_coconut.Ellipsis"):
+                name = self.compiled_as_written(tokens[1])
+                dots_loc, endpoint = self.find_span(original, loc, r"\.\.\.|\u2026")
+                message, suggestion = spread_message(original, dots_loc, name if dotted_name_regex.match(name) else None)
+                # (if what's around this doesn't parse, as in '[a, ...rest] = xs', what's wrong with that explains it better)
+                return self.deferred_error(
+                    CoconutSyntaxError,
+                    message,
+                    original,
+                    dots_loc,
+                    endpoint=endpoint,
+                    suggestion=suggestion,
+                )
             return "_coconut_call_or_coefficient(" + ", ".join(tokens) + ")"
 
     def check_impl_call_across_lines(self, original, loc, first_is_num):

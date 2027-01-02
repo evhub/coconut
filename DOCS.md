@@ -3421,7 +3421,7 @@ The syntax for anonymous namedtuple literals is:
 ```coconut
 (<name> [: <type>] = <value>, ...)
 ```
-where, if `<type>` is given for any field, [`typing.NamedTuple`](https://docs.python.org/3/library/typing.html#typing.NamedTuple) is used instead of `collections.namedtuple`.
+where, if `<type>` is given for any field, [`typing.NamedTuple`](https://docs.python.org/3/library/typing.html#typing.NamedTuple) is used instead of `collections.namedtuple`. As with any other `namedtuple`, the names of the fields can't start with an underscore, and each one has to be different.
 
 When compiling for Python 3.6 and higher (e.g. with `--target sys`), type checkers see the fields of anonymous `namedtuple`s, with the types of their values, so `(a=1, b="x").b` is a `str` (and `(a=1).c` is an error); on lower targets, type checkers see a plain `tuple`.
 
