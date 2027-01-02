@@ -529,7 +529,9 @@ class Explainer(object):
         self.didnt_run = []
         nodes = run_nodes(self.scopes[0].body)
         # (whatever checks an argument comes after what gives it its default, so it's as if that was what it had been given)
-        defaults = [node.body[0] for node in nodes if is_default(node)]
+        defaults = [node.body[0] for node in nodes if is_default(node) or is_items_def(node)]
+        # (the names of what might have been replaced by what match_items gives for it; see look_assigned)
+        self.items_names = set(called.args[0].id for called in ast.walk(self.scopes[0]) if called_name(called) == "match_items")
         for node in nodes:
             if isinstance(node, ast.Assign) and not any(node is default for default in defaults) and isinstance(node.targets[0], ast.Name) and node.targets[0].id.startswith("_coconut"):
                 self.assignments.setdefault(node.targets[0].id, []).append(node)
@@ -732,6 +734,9 @@ class Explainer(object):
 
     def truth_of_compare(self, node):
         """Get the truth of a comparison."""
+        if called_name(getattr(node.left, "value", None)) == "match_items":
+            # ('(<variable> := _coconut.match_items(<variable>)) is not None', which always is; see is_sequence_check)
+            return True, True
         operands = [node.left] + node.comparators
         if isinstance(node.left, ast.Name) and node.left.id in self.checks:
             value = self.checks[node.left.id]
@@ -818,8 +823,12 @@ class Explainer(object):
                 look = self.look(code)
             except Exception:
                 pass
-        if is_set:
-            look = Look(self.frame_vars[name], fixed=True)
+        value = self.frame_vars[name] if is_set else None
+        if name in self.items_names and (type(value).__name__ == "map" or type(value) is tuple and not value):
+            # (what match_items gives for something else, which has to come from where the variable got it)
+            look = self.look(code)
+        elif is_set:
+            look = Look(value, fixed=True)
         elif look is None:
             return None
         value = look.value
@@ -1036,7 +1045,7 @@ class Explainer(object):
 
     def step_if(self, stmt, after):
         """Go through an if statement."""
-        if is_default(stmt):
+        if is_default(stmt) or is_items_def(stmt):
             return
         conjuncts = conjuncts_of(stmt.test)
         first_passes, _ = self.truth(conjuncts[0])
@@ -1577,6 +1586,11 @@ def is_default(stmt):
         return False
     test = conjuncts_of(stmt.test)[-1]
     return isinstance(test, ast.Compare) and isinstance(test.ops[0], ast.Is) and is_sentinel(test.comparators[0]) and names_in(test.left) == names_in(stmt.body[0].targets[0])
+
+
+def is_items_def(stmt):
+    """Whether the given statement replaces something that a sequence pattern matches with what match_items gives for it."""
+    return isinstance(stmt, ast.If) and isinstance(stmt.body[0], ast.Assign) and called_name(stmt.body[0].value) == "match_items"
 
 
 def is_match_var(node):

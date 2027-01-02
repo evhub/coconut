@@ -512,14 +512,23 @@ class _coconut{object}:{COMMENT.EVERYTHING_HERE_MUST_BE_COPIED_TO_STUB_FILE}
     def match_already_handled():
         """Only ever used by type checkers, for exhaustiveness checking."""
     @staticmethod
+    def match_items(item):
+        """Get something with the items of item that a sequence pattern can get by their positions, which doesn't have any if it isn't a sequence."""
+        if not _coconut.isinstance(item, _coconut.abc.Sequence) or _coconut.getattr(item, "ndim", 1) == 0:{COMMENT.zero_dimensional_arrays_are_Sequences_without_items}
+            return ()
+        return {_coconut_}map(_coconut_ident, item) if _coconut_is_series(item) else item{COMMENT.what_a_map_iterates_over_is_indexed_by_position}
+    @staticmethod
     def match_class(cls, cls_again):
         """Only ever used by type checkers, for checking the types of the names patterns bind."""
         return cls
 class _coconut_numpy_array_meta(_coconut_type):
-    """Metaclass of a class that every numpy array type is a subclass of, which, once registered as a Sequence, makes numpy arrays Sequences without having to import numpy, whatever imports it."""
+    """Metaclass of a class that every numpy array, pandas Series, and xarray DataArray type is a subclass of, which, once registered as a Sequence, makes those Sequences without having to import numpy, pandas, or xarray, whatever imports them."""
     def __subclasscheck__(cls, subcls, _coconut=_coconut, _coconut_sys=_coconut_sys):{COMMENT.Sequence_outlives_this_module_whose_variables_Python_2_clears}
-        ndarray = _coconut.getattr(_coconut_sys.modules.get("numpy"), "ndarray", None)
-        return ndarray is not None and _coconut.issubclass(subcls, ndarray)
+        for module, name in (("numpy", "ndarray"), ("pandas", "Series"), ("xarray", "DataArray")):
+            array_type = _coconut.getattr(_coconut_sys.modules.get(module), name, None)
+            if array_type is not None and _coconut.issubclass(subcls, array_type):
+                return True
+        return False
 _coconut_numpy_array = _coconut_numpy_array_meta({py_str_numpy_array}, (_coconut.object,), {{}})
 _coconut.abc.Sequence.register(_coconut_numpy_array)
 class _coconut_cls_bases{object}:
@@ -823,6 +832,10 @@ def _coconut_update_wrapper(wrapper, func):
     wrapper.__wrapped__ = func
 def _coconut_get_base_module(obj):
     return obj.__class__.__module__.split(".", 1)[0]
+def _coconut_is_series(obj):
+    """Whether obj is a pandas Series, the only kind of Sequence whose indexing uses labels rather than positions."""
+    series_type = _coconut.getattr(_coconut_sys.modules.get("pandas"), "Series", None)
+    return series_type is not None and _coconut.isinstance(obj, series_type)
 def _coconut_array_namespace(obj):
     """Get the array API standard namespace of obj, if it's an array API array from a library that doesn't get Coconut's built-in numpy support, else None."""
     get_namespace = _coconut.getattr(obj.__class__, "__array_namespace__", None)
@@ -861,12 +874,8 @@ def _coconut_xarray_concat(arrs, axis):
             elif _coconut_get_base_module(arrs[i]) in _coconut.pandas_modules + _coconut.xarray_modules:
                 return None
         dims = _coconut.max([arrs[i].dims for i in _coconut.sorted(new_dims)], key=_coconut.len)
-        arrs = [
-            xarray.DataArray(_coconut.numpy.asarray(a), dims=dims) if i not in new_dims
-            else a.expand_dims(dims[:new_dims[i]]) if new_dims[i]
-            else a
-            for i, a in _coconut.enumerate(arrs)
-        ]
+        arrs = _coconut_broadcast_arrs(_coconut.numpy, [a.expand_dims(dims[:new_dims[i]]) if new_dims.get(i) else a for i, a in _coconut.enumerate(arrs)], axis)
+        arrs = [a if i in new_dims else xarray.DataArray(a, dims=dims) for i, a in _coconut.enumerate(arrs)]
     for a in arrs:
         if _coconut.set(a.dims) != _coconut.set(dims):{COMMENT.which_xarray_would_broadcast}
             raise _coconut.ValueError("can't concatenate xarray objects with different dimensions: " + _coconut.repr(dims) + " and " + _coconut.repr(_coconut.tuple(a.dims)))
@@ -1567,7 +1576,7 @@ def _coconut_iter_getitem(iterable, index):
                 raise
         return _coconut_iter_getitem_by_iteration(iterable, index)
     obj_iter_getitem = _coconut.getattr(iterable, "__iter_getitem__", None)
-    is_sequence_getitem = obj_iter_getitem is None and iterable_type not in _coconut_iterator_types and (_coconut.isinstance(iterable, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(iterable, _coconut.abc.Sequence))
+    is_sequence_getitem = obj_iter_getitem is None and iterable_type not in _coconut_iterator_types and (_coconut.isinstance(iterable, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(iterable, _coconut.abc.Sequence) and not _coconut_is_series(iterable))
     if is_sequence_getitem:
         obj_iter_getitem = _coconut.getattr(iterable, "__getitem__", None)
     if obj_iter_getitem is not None:
@@ -3427,7 +3436,7 @@ class cycle(_coconut_has_iter):
         iter_len = _coconut_get_len(seq)
         if iter_len is None:
             return _coconut_iter_getitem_by_iteration(self, index)
-        is_seq = _coconut.isinstance(seq, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(seq, _coconut.abc.Sequence)
+        is_seq = _coconut.isinstance(seq, (_coconut.tuple, _coconut.list)) or _coconut.isinstance(seq, _coconut.abc.Sequence) and not _coconut_is_series(seq)
         if not _coconut.isinstance(index, _coconut.slice):
             index = _coconut.operator.index(index)
             if self.times is not None:
@@ -5290,6 +5299,52 @@ def derive_data_methods(cls):
             derive("index", index)
     return cls
 {class_amap}
+def _coconut_array_of_results(results):
+    """Make a one-dimensional numpy array of the given nonempty list of results, with a type that fits all of them."""
+    numpy = _coconut.numpy
+    result_types = _coconut.list(_coconut_map_iter(_coconut_type, results))
+    samples = [results[i] for i in _coconut.sorted(result_types.index(cls) for cls in _coconut.set(result_types))]{COMMENT.the_first_of_each_type}
+    try:
+        dtype = numpy.asarray(samples[0]).dtype
+        if _coconut.len(samples) == 1 and dtype.kind in "biufc":{COMMENT.the_usual_case_which_this_makes_faster}
+            return numpy.fromiter(results, dtype)
+    except _coconut.Exception:{COMMENT.such_as_integers_that_are_too_large}
+        pass
+    try:
+        arr = numpy.array(results)
+    except _coconut.Exception:
+        arr = None
+    if arr is None or arr.ndim != 1 or arr.dtype.kind in "SU" and _coconut.any(numpy.asarray(x).dtype.kind != arr.dtype.kind for x in samples):{COMMENT.numpy_would_turn_numbers_next_to_strings_into_strings}
+        arr = numpy.empty(_coconut.len(results), "O")
+        for i, x in _coconut.enumerate(results):
+            arr[i] = x
+        return arr
+    numpy_dtypes = [x.dtype for x in samples if _coconut.isinstance(x, (numpy.generic, numpy.ndarray))]
+    if 0 < _coconut.len(numpy_dtypes) < _coconut.len(samples):{COMMENT.Python_numbers_take_the_type_of_the_numpy_ones_next_to_them_if_they_fit_in_it}
+        dtype = numpy.result_type(*numpy_dtypes)
+        if dtype.kind == arr.dtype.kind in "fc" or dtype.kind in "iu" and arr.dtype.kind in "iu" and (arr.astype(dtype) == arr).all():
+            return arr.astype(dtype)
+    return arr
+def _coconut_numpy_fmap(func, arr):
+    """Call func on each element of the given numpy array and put the results in an array of the same shape, or, if they're all tuples of the same length, in a tuple of that many arrays."""
+    numpy = _coconut.numpy
+    items = numpy.asarray(arr)
+    if not items.size:{COMMENT.there_are_no_results_to_get_a_type_from}
+        return numpy.array(arr)
+    items = items.ravel().tolist() if items.dtype.kind in "OSU" or items.dtype in (numpy.int_, numpy.float64, numpy.complex128) else items.flat{COMMENT.giving_func_Python_objects__which_are_faster__unless_numpy_wouldnt_give_them_the_same_type_back}
+    results = _coconut.list(_coconut_map_iter(func, items))
+    def to_arr(results):
+        new_arr = _coconut_array_of_results(results)
+        if arr.__class__ is numpy.ndarray:
+            return new_arr.reshape(arr.shape)
+        wrapped = arr.astype("O"){COMMENT.which_keeps_the_class_of_arr_and_the_mask_of_a_masked_array}
+        numpy.asarray(wrapped)[...] = new_arr.astype("O").reshape(arr.shape)
+        return wrapped.astype(new_arr.dtype)
+    if _coconut.isinstance(results[0], _coconut.tuple) and _coconut.all(_coconut.isinstance(x, _coconut.tuple) for x in results):
+        lens = _coconut.set(_coconut_map_iter(_coconut_tuple_len, results))
+        if _coconut.len(lens) == 1 and 0 not in lens:
+            return _coconut.tuple(to_arr(_coconut.list(_coconut_map_iter(_coconut_tuple_getitem, results, _coconut.itertools.repeat(i)))) for i in _coconut.range(_coconut.max(lens)))
+    return to_arr(results)
 def fmap(func, obj, **kwargs):
     """fmap(func, obj) creates a copy of obj with func applied to its contents.
 
@@ -5300,7 +5355,7 @@ def fmap(func, obj, **kwargs):
     * `range`, iterators, and what a `dict`'s .keys(), .values(), and .items() return (gives a lazy `map`)
     * `array.array`, `types.MappingProxyType`, and the containers in `collections`
     * asynchronous iterables
-    * numpy arrays (uses np.vectorize)
+    * numpy arrays (calls func on each element, as np.vectorize does)
     * pandas objects (uses .apply)
 
     Override by defining obj.__fmap__(func).
@@ -5349,9 +5404,7 @@ def fmap(func, obj, **kwargs):
         import jax.numpy as jnp
         return jnp.vectorize(func)(obj)
     if obj_module in _coconut.numpy_modules:
-        if 0 in _coconut.numpy.shape(obj):{COMMENT.which_vectorize_cant_tell_the_type_of_the_results_for}
-            return _coconut.numpy.array(obj)
-        return _coconut.numpy.vectorize(func)(obj)
+        return _coconut_numpy_fmap(func, _coconut.numpy.asanyarray(obj))
     xp = _coconut_array_namespace(obj)
     if xp is not None:
         if 0 in obj.shape:
@@ -5987,7 +6040,7 @@ def _coconut_ndim(arr):
     if arr_mod in _coconut.xarray_modules:{COMMENT.if_we_got_here_its_a_Dataset_not_a_DataArray}
         return 2
     arr_dim = 0
-    while _coconut.isinstance(arr, _coconut.abc.Sequence) and not _coconut.isinstance(arr, (_coconut.str, _coconut.bytes)):
+    while _coconut.isinstance(arr, _coconut.abc.Sequence) and not _coconut.isinstance(arr, (_coconut.str, _coconut.bytes)) and _coconut_get_base_module(arr) not in _coconut.pandas_modules + _coconut.xarray_modules:{COMMENT.which_are_items_in_a_list_of_them}
         if not _coconut.len(arr):
             return arr_dim + 1
         inner_arr = arr[0]{COMMENT.compared_only_for_string_likes_since_arrays_in_a_list_cant_be}
@@ -6005,7 +6058,46 @@ def _coconut_expand_arr(arr, new_dims):
     for _ in _coconut.range(new_dims):
         arr = [arr]
     return arr
-def _coconut_concatenate(arrs, axis):
+def _coconut_numbers_to_arrs(xp, arrs, new_arrs):
+    """Give any of new_arrs, which are arrs as arrays from xp, that are just a Python number the type of the others if it fits, as xp's own operators do."""
+    numbers = {empty_dict}
+    for i, a in _coconut.enumerate(arrs):
+        while a.__class__ is _coconut.list and _coconut.len(a) == 1:
+            a = a[0]
+        if _coconut.isinstance(a, (_coconut.int, _coconut.float, _coconut.complex)) and not _coconut.isinstance(a, _coconut.bool) and _coconut_get_base_module(a) not in _coconut.numpy_modules:
+            numbers[i] = a
+    if not numbers:
+        return
+    min_num, max_num = -_coconut.float("inf"), _coconut.float("inf")
+    try:
+        dtype = xp.result_type(*[numbers[i] * 0 if i in numbers else new_arrs[i].dtype for i in _coconut.range(_coconut.len(arrs))]){COMMENT.before_v2_numpys_result_type_also_depends_on_the_values}
+        for get_info in (xp.iinfo, xp.finfo):
+            try:
+                info = get_info(dtype)
+                min_num, max_num = _coconut.int(info.min), _coconut.int(info.max)
+            except _coconut.Exception:{COMMENT.since_it_isnt_that_kind_of_type}
+                pass
+        for i, a in numbers.items():
+            if a * 0 != 0 or min_num <= a.real <= max_num and min_num <= a.imag <= max_num:{COMMENT.infinities_and_nans_always_fit}
+                new_arrs[i] = xp.asarray(arrs[i], dtype=dtype)
+    except _coconut.Exception:{COMMENT.such_as_for_arrays_of_strings}
+        pass
+def _coconut_broadcast_arrs(xp, arrs, axis):
+    """Make arrs into arrays from xp that it can concatenate along axis, broadcasting them if they aren't already. Leaves xarray objects and any arrays that can't be broadcast as they are."""
+    to_arr = _coconut.getattr(xp, "asanyarray", xp.asarray)
+    new_arrs = [a if _coconut_get_base_module(a) in _coconut.xarray_modules else to_arr(a) for a in arrs]
+    _coconut_numbers_to_arrs(xp, arrs, new_arrs)
+    shapes = [_coconut.tuple(a.shape) for a in new_arrs]
+    if _coconut.len(_coconut.set([(shape[:axis], shape[axis + 1:], _coconut.len(shape)) for shape in shapes])) > 1:
+        ndim = _coconut.max(_coconut_map_iter(_coconut.len, shapes))
+        shapes = [(1,) * (ndim - _coconut.len(shape)) + shape for shape in shapes]
+        sizes = [_coconut.next((shape[i] for shape in shapes if shape[i] != 1), 1) for i in _coconut.range(ndim)]
+        for i, shape in _coconut.enumerate(shapes):
+            if _coconut_get_base_module(new_arrs[i]) not in _coconut.xarray_modules:
+                new_arrs[i] = xp.broadcast_to(xp.reshape(new_arrs[i], shape), _coconut.tuple(sizes[j] if n == 1 and j != axis else n for j, n in _coconut.enumerate(shape)))
+    return new_arrs
+def _coconut_concatenate(arrs, axis, missing_dims=()):
+    """Concatenate arrs along axis, where missing_dims is how many more dimensions they each need to have the same number, which only matters for lists."""
     for a in arrs:
         if _coconut.hasattr(a.__class__, "__matconcat__"):
             return a.__class__.__matconcat__(arrs, axis=axis)
@@ -6021,22 +6113,29 @@ def _coconut_concatenate(arrs, axis):
     for a in arrs:
         xp = _coconut_array_namespace(a)
         if xp is not None:
-            return xp.concat([xp.asarray(a) for a in arrs], axis=axis)
+            return xp.concat(_coconut_broadcast_arrs(xp, arrs, axis), axis=axis)
     if _coconut.any(mod in _coconut.jax_numpy_modules for mod in arr_modules):
         import jax.numpy
-        return jax.numpy.concatenate(arrs, axis=axis)
+        return jax.numpy.concatenate(_coconut_broadcast_arrs(jax.numpy, arrs, axis), axis=axis)
     if _coconut.any(mod in _coconut.numpy_modules for mod in arr_modules):
-        return _coconut.numpy.concatenate(arrs, axis=axis)
+        return _coconut.numpy.concatenate(_coconut_broadcast_arrs(_coconut.numpy, arrs, axis), axis=axis)
     if not axis:
         return _coconut.list(_coconut.itertools.chain.from_iterable(arrs))
+    arrs = _coconut.list(arrs)
+    for i, num_dims in _coconut.enumerate(missing_dims):
+        for _ in _coconut.range(num_dims):
+            arrs[i] = _coconut.itertools.repeat(arrs[i])
+    lens = _coconut.set(_coconut_get_len(a) for a in arrs if a.__class__ is not _coconut.itertools.repeat)
+    if _coconut.len(lens) == 2 and 1 in lens and None not in lens:{COMMENT.otherwise_either_nothing_needs_to_be_repeated_or_the_lengths_dont_fit}
+        arrs = [_coconut.itertools.repeat(a[0]) if a.__class__ is not _coconut.itertools.repeat and _coconut.len(a) == 1 else a for a in arrs]
     return [_coconut_concatenate(rows, axis - 1) for rows in _coconut.zip(*arrs)]
 def _coconut_arr_concat_op(dim, *arrs):
     """Coconut multi-dimensional array concatenation operator."""
     arr_dims = [_coconut_ndim(a) for a in arrs]
     arrs = [_coconut_expand_arr(a, dim - d) if d < dim else a for a, d in _coconut.zip(arrs, arr_dims)]
-    arr_dims.append(dim)
+    arr_dims = [_coconut.max(d, dim) for d in arr_dims]
     max_arr_dim = _coconut.max(arr_dims)
-    return _coconut_concatenate(arrs, max_arr_dim - dim)
+    return _coconut_concatenate(arrs, max_arr_dim - dim, [max_arr_dim - d for d in arr_dims])
 def _coconut_call_or_coefficient(func, *args):
     if _coconut.callable(func):
         return func(*args)
