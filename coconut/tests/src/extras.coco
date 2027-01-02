@@ -4374,6 +4374,17 @@ def test_same_named_data_types() -> bool:
         "data Atom(a, b)\nxs = [1 for Atom in (int, str) if input() matches Atom()]",
         "data Atom(a, b)\ndef f(x):\n    def g() = x matches Atom(1)\n    data Atom(value)\n    return g()",
         "data Atom(a, b)\ndef f(x):\n    from q import Atom\n    return x matches Atom(1)",
+        # (where a pattern gives a value the name of what's a type somewhere else, or might not be one)
+        "def g():\n    data Atom(value)\n    return Atom\ndef f(x):\n    match x:\n        case (Atom, y): return Atom, y",
+        "def g():\n    class Atom\n    return Atom\ndef f(x):\n    match x:\n        case (Atom, y): return Atom, y",
+        "def g():\n    type Atom = list\n    return Atom\ndef f(x):\n    match x:\n        case (Atom, y): return Atom, y",
+        "class Foo:\n    class Atom\n    def f(self, x):\n        match x:\n            case (Atom, y): return Atom, y",
+        "class Atom\ndef g(Atom):\n    def f(x):\n        match x:\n            case (Atom, y): return Atom, y\n    return f, Atom",
+        "class Atom\ndef g(x):\n    for Atom in x:\n        print(Atom)\n    def f(x):\n        match x:\n            case (Atom, y): return Atom, y\n    return f, Atom",
+        "def g(x):\n    class Atom\n    if x:\n        Atom = x\n    def f(x):\n        match x:\n            case (Atom, y): return Atom, y\n    return f, Atom",
+        "def g(x):\n    class Atom\n    def f(x):\n        match x:\n            case (Atom, y): return Atom, y\n    Atom = f(x)\n    return f, Atom",
+        "from q import deco\n@deco\nclass Atom\ndef f(x):\n    match x:\n        case (Atom, y): return Atom, y",
+        "from q import Meta\nclass Atom(metaclass=Meta)\ndef f(x):\n    match x:\n        case (Atom, y): return Atom, y",
     ):
         assert parse(good_code), good_code
     for bad_code, expected in (
@@ -4392,10 +4403,21 @@ def test_same_named_data_types() -> bool:
         ("type Atom = int | str\ndef f(x):\n    match x:\n        case Atom as y: return y", "to match an instance of 'Atom', use 'Atom()'"),
         ("union Atom:\n    data A(x)\n    data B\ndef f(x):\n    match x:\n        case Atom as y: return y", "to match an instance of 'Atom', use 'Atom()'"),
         ("class Atom\ndef f(x):\n    match x:\n        case Atom as y: return y", "to match an instance of 'Atom', use 'Atom()'"),
-        ("@dataclass\nclass Atom:\n    value: int\ndef f(x):\n    match x:\n        case Atom as y: return y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("from dataclasses import dataclass\n@dataclass\nclass Atom:\n    value: int\ndef f(x):\n    match x:\n        case Atom as y: return y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("class Atom\ndef f(x):\n    match x:\n        case (Atom, y): return Atom, y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("def g():\n    class Atom\n    def f(x):\n        match x:\n            case (Atom, y): return Atom, y\n    return f, Atom", "to match an instance of 'Atom', use 'Atom()'"),
+        ("def g(x):\n    class Atom\n    match x:\n        case (Atom, y): return Atom, y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("from functools import total_ordering\n@total_ordering\nclass Atom\ndef f(x):\n    match x:\n        case (Atom, y): return Atom, y", "to match an instance of 'Atom', use 'Atom()'"),
+        ("def g(Atom) = Atom\nclass Atom\ncase def f:\n    case(Atom, y) = (Atom, y)", "to match an instance of 'Atom', use 'Atom()'"),
         ("type Atom[T] = list[T]\ndef f(x):\n    match x:\n        case Atom(): return 1", "(use 'list' rather than 'list[T]' in the type alias)"),
     ):
         assert_raises(=> parse(bad_code), CoconutStyleError, err_has=expected)
+    # (a name that isn't a type still makes the cases after it unreachable)
+    for start, expected in (
+        ("class Atom\ndef f(x):", "to match an instance of 'Atom', use 'Atom()'"),
+        ("class Atom\ndef f(Atom):", "irrefutable pattern makes the remaining cases unreachable"),
+    ):
+        assert_raises(=> parse(start + "\n    match 1:\n        case Atom: return 1\n        case _: return 2"), CoconutStyleError, err_has=expected)
 
     # what type checkers see is the same as if all of the names were different
     code_template = """

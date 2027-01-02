@@ -1330,6 +1330,8 @@ class Compiler(Grammar, CompilerSettings):
             "bindings": {},
             # ({the name of each data type, union, and type alias defined in this scope: what each TypeTable has for it})
             "type_infos": {},
+            # ({the name of each ordinary class defined in this scope: where it's defined}; see note_scoped_class)
+            "classes": {},
             # (the names that the parameters bind, once the ones of the pattern-matching function that this is for are being matched)
             "param_names": (),
             # (what the type aliases defined in this scope are aliases for; see note_protocol_alias)
@@ -1485,6 +1487,8 @@ class Compiler(Grammar, CompilerSettings):
         self.module_type_infos = {}
         # every name that any scope has type_infos for
         self.type_info_names = set()
+        # and every name that any scope has an ordinary class for
+        self.scoped_class_names = set()
         # names of all the fields of the data types defined so far, by data type name, with a * before a starred one (or None if
         #  we don't know them), which pattern-matching uses to tell type checkers how the data types will be matched
         self.data_type_fields = TypeTable(self, "fields")
@@ -11966,6 +11970,57 @@ if TYPE_CHECKING:
     )
     def_params_regex = lazy_compile_regex(r"\bdef\b[^\n(]*(" + nested_brackets_pattern("(", ")") + r")", re.U)
 
+    def note_scoped_class(self, name, loc, bases, decorators):
+        """Keep track of the given name being that of the class that's being compiled, which is defined at loc, in the scope around
+        it, unless the class has bases that we don't know, keyword arguments, or decorators that might make it something else."""
+        scope = self.current_parsing_context("scope")["parent"]
+        if scope is not None and bases is not None and not any("=" in base or "*" in base for base in bases) and self.keeps_class(decorators):
+            self.scoped_class_names.add(name)
+            scope["classes"].setdefault(name, set()).add(loc)
+
+    def is_visible_class(self, name, scope):
+        """Whether the given name, which a pattern in the given scope binds, was certainly that of an ordinary class there before,
+        going by what's been compiled so far (which doesn't have, e.g., the parameters of what it's in yet). This is separate from
+        find_type_info, which is only for what Coconut defines itself."""
+        if name not in self.scoped_class_names or name in self.global_names or name in self.passthrough_names:
+            return False
+        info = self.name_info[name]
+        # (other patterns in the same scope don't matter, since they probably make the same mistake)
+        ignored_locs = info["referenced"] | info["pattern_assigned"]
+        in_scope = True
+        while scope is not None:
+            # (the names of a class around the scope aren't visible in it)
+            if in_scope or not scope.get("is_class"):
+                bindings = set(scope["bindings"].get(name, ())) - ignored_locs
+                class_locs = scope["classes"].get(name, ())
+                if bindings or class_locs:
+                    # (anything else that binds the name there could be what it means)
+                    return len(bindings) <= len(class_locs)
+            ignored_locs = info["referenced"]
+            in_scope = in_scope and (scope.get("assigns_to") is not None or "inner_pattern" in scope)
+            scope = scope["parent"] if scope["parent"] is not None else scope.get("assigns_to")
+        return False
+
+    def misread_class_message(self, original, loc, name):
+        """Get misread_type_message for what might be the name of an ordinary class. Whether it is (see is_visible_class) is only
+        known once everything has been parsed, so this is only for deciding whether to check then."""
+        if not self.is_visible_class(name, self.current_parsing_context("scope")):
+            return None
+        return misread_type_message(original, loc, name, is_other_type=True)
+
+    def warn_misread_class(self, original, loc, name, scope, misread_type, ln):
+        """Give the given misread_class_message about the name that the pattern at loc in the given scope binds, if it is that of a
+        class, once everything has been parsed."""
+        msg, suggestion, mistake = misread_type
+        if mistake not in self.explained_mistakes and self.is_visible_class(name, scope):
+            self.explained_mistakes.add(mistake)
+            self.strict_err_or_warn(msg, original, loc, ln=ln, endpoint=loc + len(name), suggestion=suggestion)
+
+    def warn_unless_class(self, name, scope, warn):
+        """Call warn unless there's a warn_misread_class warning about the given name instead, once everything has been parsed."""
+        if not self.is_visible_class(name, scope):
+            warn({})
+
     def might_redefine_type(self, original, loc, name):
         """Whether the name of a data type in the pattern at loc might turn out to mean something other than what find_type_info says
         that it does, since something else binds it too. This is only good enough for warnings."""
@@ -13404,6 +13459,7 @@ else:
         )
         self.note_if_no_dict(class_name, known_bases, self.with_raw_funcdefs(body) if has_slots else "", has_slots)
         self.note_if_class(class_name, known_bases, decorators)
+        self.note_scoped_class(class_name, loc, known_bases, decorators)
 
         joined_bases = ", ".join(base_classes)
         if lazy_get_func + "(" in joined_bases:
@@ -16050,6 +16106,10 @@ def __hash__(self) -> _coconut.int: ...
     # decorators that return the class that they're given
     same_class_decorator_regex = lazy_compile_regex(r"@(?:\w+\.)*(?:dataclass|total_ordering|final|runtime_checkable)\b", re.U)
 
+    def keeps_class(self, decorators):
+        """Whether all of the given decorators, if there are any, are ones that are known to return the class that they're given."""
+        return all(self.same_class_decorator_regex.match(line) for line in (decorators or "").splitlines() if line.startswith("@"))
+
     def note_if_class(self, name, bases, decorators):
         """Keep track of the given name being defined as a class, unless it has decorators or keyword arguments (e.g. a
         metaclass), or bases is None because it might, since those could define it as something else."""
@@ -16058,7 +16118,7 @@ def __hash__(self) -> _coconut.int: ...
             self.num_class_defs[name] += 1
         if (
             bases is not None
-            and all(self.same_class_decorator_regex.match(line) for line in (decorators or "").splitlines() if line.startswith("@"))
+            and self.keeps_class(decorators)
             and all(
                 base.startswith(union_base_prefix) or base.split("[")[0].strip().split(".")[-1] in self.unindexable_class_names
                 for base in bases
@@ -22078,17 +22138,23 @@ if not TYPE_CHECKING:
                 if pattern_endpoints is not None:
                     pattern_endpoint = pattern_endpoints[i]
                 # (that one gets a warning about the name, as in 'case int:')
-                if self.misread_type_message(original, pattern_loc, original[pattern_loc:pattern_endpoint].split(None, 1)[0]) is not None:
+                first_word = original[pattern_loc:pattern_endpoint].split(None, 1)[0]
+                if self.misread_type_message(original, pattern_loc, first_word) is not None:
                     break
                 name = matches[0] if "var" in matches else wildcard
-                self.when_constants_known(original, [name] if original.startswith(name, pattern_loc) else [], partial(
+                warn = partial(
                     self.warn_irrefutable_case,
                     original,
                     pattern_loc,
                     pattern_endpoint,
                     "irrefutable pattern makes the remaining {what} unreachable (Python makes this a syntax error)".format(what="else" if is_last else "cases"),
                     self.outer_ln,
-                ))
+                )
+                if self.misread_class_message(original, pattern_loc, first_word) is not None:
+                    scope = self.current_parsing_context("scope")
+                    self.root_scope(scope)["callbacks"].append(partial(self.warn_unless_class, first_word, scope, warn))
+                else:
+                    self.when_constants_known(original, [name] if original.startswith(name, pattern_loc) else [], warn)
                 break
         self.check_covered_cases(
             original,
@@ -22098,12 +22164,7 @@ if not TYPE_CHECKING:
 
     def misread_type_message(self, original, loc, name):
         """misread_type_message, with what's known about what the given name means."""
-        is_other_type = (
-            name in self.outer_union_variant_names
-            or name in self.outer_type_alias_types
-            # (classes aren't kept track of by scope, so one with a name this short could be something else here)
-            or len(name) > 1 and (self.class_names is not None and name in self.class_names or name in self.unindexable_class_names)
-        )
+        is_other_type = name in self.outer_union_variant_names or name in self.outer_type_alias_types
         return misread_type_message(original, loc, name, self.outer_data_type_fields, is_other_type)
 
     def warn_irrefutable_case(self, original, loc, endpoint, msg, ln, all_meant):
@@ -26718,6 +26779,9 @@ else:
         ):
             # (importing TYPE_CHECKING from typing, or setting it to False, as is usual in Python, is fine)
             misread_type = self.misread_type_message(original, loc, name)
+            misread_class = self.misread_class_message(original, loc, name) if misread_type is None else None
+            if misread_class is not None:
+                self.root_scope(scope)["callbacks"].append(partial(self.warn_misread_class, original, loc, name, scope, misread_class, self.outer_ln))
             shadows_builtin = False
             # (in a matches or not pattern, check_inner_pattern_names already says to call it something else, other than for the names
             #  bound by expressions in it, which are handled greedily, so parses that don't get used mustn't add a callback)
