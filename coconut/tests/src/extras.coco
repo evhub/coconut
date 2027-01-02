@@ -13360,7 +13360,7 @@ def test_numpy() -> bool:
     check_fmap(halves, np.array([1, 2;; 3, 4]).T, [1, 1.5;; 1, 2], float)
     check_fmap(halves, np.array([1, 3], dtype="u1"), [1, 1.5], float)
     check_fmap((def x => x * 1j if x > 1 else x), np.array([1, 2]), [1, 2j], complex)
-    check_fmap((def x => x if x > 1 else True), np.array([1, 2]), [1, 2], int)
+    check_fmap((def x => x if x > 1 else True), np.array([1, 2]), [1, 2], int_type)
     check_fmap((def x => x if x > 1 else None), np.array([1, 2]), [None, 2], object)
     check_fmap((def x => x if x > 1 else None), np.array([2, 1]), [2, None], object)
     check_fmap((def x => x if x > 1 else "a"), np.array([1, 2]), ["a", 2], object)
@@ -13370,7 +13370,7 @@ def test_numpy() -> bool:
     check_fmap((def x => {"a": x}), np.array([1, 2]), [{"a": 1}, {"a": 2}], object)
     check_fmap((. > 1), np.array([1, 2]), [False, True], bool)
     check_fmap(str, np.array([1, 2, 30]), ["1", "2", "30"], "U2")
-    check_fmap(len, np.array(["a", "bcd"]), [1, 3], int)
+    check_fmap(len, np.array(["a", "bcd"]), [1, 3], int_type)
     check_fmap(ident, np.array([1, "a", None], dtype=object), [1, "a", None], object)
     #  (which keeps types other than the default ones, with Python numbers getting the type of the numpy ones next to them, if they fit)
     def relu(x) = x if x > 0 else 0
@@ -13379,7 +13379,7 @@ def test_numpy() -> bool:
             check_fmap(ident, np.array(small, dtype=dtype), small, dtype)
         for dtype in ("f4", "i1"):
             check_fmap(relu, np.array(small, dtype=dtype), [max(x, 0) for x in small], dtype)
-        check_fmap((def x => x if x > 0 else 1000), np.array(small, dtype="i1"), [x if x > 0 else 1000 for x in small], int)
+        check_fmap((def x => x if x > 0 else 1000), np.array(small, dtype="i1"), [x if x > 0 else 1000 for x in small], int_type)
     dates = np.array(["2020-01-01", "2021-01-01"], dtype="M8[D]")
     check_fmap(ident, dates, dates, "M8[D]")
     check_fmap((. - dates[0]), dates, [0, 366], "m8[D]")
