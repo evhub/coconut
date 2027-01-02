@@ -332,12 +332,13 @@ def except_guard_test() -> bool:
         return got
     assert nested() == [None, (1, (1,)), "four"]
 
-    # type aliases
-    assert classify_alias(HttpError(404)) == ("app", "HttpError")
-    assert classify_alias(ServerError(500)) == ("app", "ServerError")
-    assert classify_alias(KeyError()) == ("app", "KeyError")
-    assert classify_alias(ValueError(1)) == "value"
-    assert classify_alias(ValueError()) == classify_alias(IndexError(1)) == "other"
+    # type aliases (ones with a union in them need typing.Union, which there isn't one of on Python 2)
+    if sys.version_info >= (3, 5):
+        assert classify_alias(HttpError(404)) == ("app", "HttpError")
+        assert classify_alias(ServerError(500)) == ("app", "ServerError")
+        assert classify_alias(KeyError()) == ("app", "KeyError")
+        assert classify_alias(ValueError(1)) == "value"
+        assert classify_alias(ValueError()) == classify_alias(IndexError(1)) == "other"
 
     # super() works in guards
     assert SubError(500).classify(ServerError(501)) == "same"
