@@ -5048,7 +5048,7 @@ async def fmap_over_async_iters(func, async_iter):
 which allows mapping a synchronous function over an asynchronous iterable, except that closing what `fmap` returns with `aclose` also closes `async_iter`, if it has an `aclose`, so `aclosing(fmap(func, async_gen()))` cleans up `async_gen` right away (see [`async with for`](#async-with-for)). To map an asynchronous function over an asynchronous iterable, use an asynchronous generator expression, as in `(await async_func(item) async for item in async_iter)`. To map one over a synchronous iterable, see [`async_map`](#async_map).
 
 Some objects from external libraries are also given special support:
-* For [`numpy`](#numpy-integration) objects, `fmap` will use [`np.vectorize`](https://numpy.org/doc/stable/reference/generated/numpy.vectorize.html) to produce the result. That calls the function once for each element, which is much slower than `numpy`'s own operators and functions, and makes the type of the first result that of the whole array, so, when there's a way to write it without `fmap`, as in `arr * 2` rather than `arr |> fmap$(. * 2)`, prefer that.
+* For [`numpy`](#numpy-integration) objects, `fmap` will call the function once for each element, as [`np.vectorize`](https://numpy.org/doc/stable/reference/generated/numpy.vectorize.html) does, but gives the new array a type that fits all of the results, rather than that of the first one (`object` if there's no better one). That's much slower than `numpy`'s own operators and functions, so, when there's a way to write it without `fmap`, as in `arr * 2` rather than `arr |> fmap$(. * 2)`, prefer that.
 * For [`pandas`](https://pandas.pydata.org/) objects, `fmap` will use [`.apply`](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.apply.html) along the last axis (so row-wise for `DataFrame`'s, element-wise for `Series`'s).
 * For [`xarray`](https://docs.xarray.dev/en/stable/) objects, `fmap` will first convert them into `pandas` objects, apply `fmap`, then convert them back (a `DataArray` keeps its name, dimensions, coordinates, and attributes).
 * For other arrays that implement the [Python array API standard](#numpy-integration), `fmap` will call the function on each element (as a zero-dimensional array) and put the results in an array of the same shape.
@@ -7001,7 +7001,7 @@ To allow for better use of [`numpy`](https://numpy.org/) objects in Coconut, all
 
 - Coconut's [multidimensional array literal and array concatenation syntax](#multidimensional-array-literalconcatenation-syntax) supports `numpy` objects, including using fast `numpy` concatenation methods if given `numpy` arrays rather than Coconut's default much slower implementation built for Python lists of lists.
 - Many of Coconut's built-ins include special `numpy` support, specifically:
-  * [`fmap`](#fmap) will use [`numpy.vectorize`](https://numpy.org/doc/stable/reference/generated/numpy.vectorize.html) to map over `numpy` arrays.
+  * [`fmap`](#fmap) maps over the elements of `numpy` arrays, giving an array with a type that fits all of the results.
   * [`multi_enumerate`](#multi_enumerate) allows for easily looping over all the multidimensional indices in a `numpy` array.
   * [`cartesian_product`](#cartesian_product) can compute the Cartesian product of given `numpy` arrays as a `numpy` array.
   * [`all_equal`](#all_equal) allows for easily checking if all the elements in a `numpy` array are the same.

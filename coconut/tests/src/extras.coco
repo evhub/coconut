@@ -13128,6 +13128,57 @@ def test_numpy() -> bool:
     no_rows = np.zeros((0, 3))
     assert (no_rows |> fmap$(.+1)).shape == (0, 3) and (no_rows |> fmap$(.+1)) is not no_rows
 
+    # fmap gives an array a type that fits all of the results, rather than just the first
+    def check_fmap(func, arr, expected: Any, dtype: Any) -> None:
+        result: Any = fmap(func, arr)
+        assert result.dtype == np.dtype(dtype), (result, result.dtype)
+        assert result.tolist() == (np.array(expected, dtype=dtype).tolist() if dtype is not object else expected), result
+    ints = np.array([1, 2, 3, 4])
+    def halves(x) = x / 2 if x > 1 else x
+    check_fmap(halves, ints, [1, 1, 1.5, 2], float)
+    check_fmap(halves, np.array([1, 2;; 3, 4]).T, [1, 1.5;; 1, 2], float)
+    check_fmap(halves, np.array([1, 3], dtype="u1"), [1, 1.5], float)
+    check_fmap((def x => x * 1j if x > 1 else x), np.array([1, 2]), [1, 2j], complex)
+    check_fmap((def x => x if x > 1 else True), np.array([1, 2]), [1, 2], int)
+    check_fmap((def x => x if x > 1 else None), np.array([1, 2]), [None, 2], object)
+    check_fmap((def x => x if x > 1 else None), np.array([2, 1]), [2, None], object)
+    check_fmap((def x => x if x > 1 else "a"), np.array([1, 2]), ["a", 2], object)
+    check_fmap((def x => x if x > 1 else "a"), np.array([2, 1]), [2, "a"], object)
+    check_fmap((2 ** .), np.array([1, 80]), [2, 2 ** 80], object)
+    check_fmap((def x => [x, x]), np.array([1, 2]), [[1, 1], [2, 2]], object)
+    check_fmap((def x => {"a": x}), np.array([1, 2]), [{"a": 1}, {"a": 2}], object)
+    check_fmap((. > 1), np.array([1, 2]), [False, True], bool)
+    check_fmap(str, np.array([1, 2, 30]), ["1", "2", "30"], "U2")
+    check_fmap(len, np.array(["a", "bcd"]), [1, 3], int)
+    check_fmap(ident, np.array([1, "a", None], dtype=object), [1, "a", None], object)
+    #  (which keeps types other than the default ones, with Python numbers getting the type of the numpy ones next to them, if they fit)
+    def relu(x) = x if x > 0 else 0
+    for small in ([1, -2, 3], [-1, 2, 3]):
+        for dtype in ("f4", "f8", "i1", "i4", "c8"):
+            check_fmap(ident, np.array(small, dtype=dtype), small, dtype)
+        for dtype in ("f4", "i1"):
+            check_fmap(relu, np.array(small, dtype=dtype), [max(x, 0) for x in small], dtype)
+        check_fmap((def x => x if x > 0 else 1000), np.array(small, dtype="i1"), [x if x > 0 else 1000 for x in small], int)
+    dates = np.array(["2020-01-01", "2021-01-01"], dtype="M8[D]")
+    check_fmap(ident, dates, dates, "M8[D]")
+    check_fmap((. - dates[0]), dates, [0, 366], "m8[D]")
+    records = np.array([(1, 2.5), (3, 4.5)], dtype="i8,f4")
+    check_fmap(ident, records, records, records.dtype)
+    check_fmap(.[1], records, [2.5, 4.5], "f4")
+    #  (and zero-dimensional arrays, and the classes of arrays)
+    check_fmap((. / 2), np.array(5), 2.5, float)
+    check_fmap(ident, np.array(5, dtype="f4"), 5, "f4")
+    masked: Any = np.ma.array([1, 2, 3], mask=[False, True, False]) |> fmap$(halves)
+    assert masked.dtype == np.float64 and masked.tolist() == [1, None, 1.5]
+    assert (np.matrix([1, 2]) |> fmap$(. + 1)) `isinstance` np.matrix
+    #  (a function that returns tuples gives a tuple of arrays)
+    wholes, parts = ints |> fmap$(x => (x, halves(x)))  # pyright: ignore[reportGeneralTypeIssues]
+    assert (wholes.dtype, parts.dtype) == (ints.dtype, np.float64) and wholes.tolist() == [1, 2, 3, 4] and parts.tolist() == [1, 1, 1.5, 2]
+    #  (and the function only gets called once for each element)
+    fmapped: Any = []
+    ints |> fmap$(fmapped.append)
+    assert fmapped == [1, 2, 3, 4]
+
     # an updated copy of an array is of the same class
     class UnitArray(np.ndarray):
         unit: Any = None

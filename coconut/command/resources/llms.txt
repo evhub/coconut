@@ -575,7 +575,7 @@ assert dict(user_id=) == {"user_id": 7}      # keyword argument name elision: f(
 assert [1, 2;; 3, 4] == [[1, 2], [3, 4]]     # multidimensional array literals (;; stacks rows, ; joins columns; numpy-aware)
 # with numpy, the result is an array if anything in it is one, as in [A ; B], and np.array([1, 2;; 3, 4]) makes one from a literal; arrays
 #  work with pipes, (.[mask] = 0) (an updated copy; with pandas, (.loc[rows, col] = 0) too), and [x, *rest] patterns; for math, use numpy's own operators and functions, as in
-#  arr * 2 or arr |> np.exp, not arr |> fmap$(. * 2), which is slow and gives everything the type of the first result
+#  arr * 2 or arr |> np.exp, not arr |> fmap$(. * 2), which is slow
 final MAX_SIZE = 10                          # final: reassigning it is a compile error (--pure makes every name final)
 def final clamp(x) = min(x, MAX_SIZE)        # final works on the names of defs, classes, and data types too
 # a later def of a final name (or of any name, under --pure) can only add to it, with addpattern def, @overload,

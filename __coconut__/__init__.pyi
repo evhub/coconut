@@ -3363,7 +3363,7 @@ def fmap(func: _t.Callable[[_T], _U], obj: _t.Iterable[_T], *, fallback_to_init:
     * `range`, iterators, and what a `dict`'s .keys(), .values(), and .items() return (gives a lazy `map`)
     * `array.array`, `types.MappingProxyType`, and the containers in `collections`
     * asynchronous iterables
-    * numpy arrays (uses np.vectorize)
+    * numpy arrays (calls func on each element, as np.vectorize does)
     * pandas objects (uses .apply)
 
     Override by defining obj.__fmap__(func).

@@ -5290,6 +5290,52 @@ def derive_data_methods(cls):
             derive("index", index)
     return cls
 {class_amap}
+def _coconut_array_of_results(results):
+    """Make a one-dimensional numpy array of the given nonempty list of results, with a type that fits all of them."""
+    numpy = _coconut.numpy
+    result_types = _coconut.list(_coconut_map_iter(_coconut_type, results))
+    samples = [results[i] for i in _coconut.sorted(result_types.index(cls) for cls in _coconut.set(result_types))]{COMMENT.the_first_of_each_type}
+    try:
+        dtype = numpy.asarray(samples[0]).dtype
+        if _coconut.len(samples) == 1 and dtype.kind in "biufc":{COMMENT.the_usual_case_which_this_makes_faster}
+            return numpy.fromiter(results, dtype)
+    except _coconut.Exception:{COMMENT.such_as_integers_that_are_too_large}
+        pass
+    try:
+        arr = numpy.array(results)
+    except _coconut.Exception:
+        arr = None
+    if arr is None or arr.ndim != 1 or arr.dtype.kind in "SU" and _coconut.any(numpy.asarray(x).dtype.kind != arr.dtype.kind for x in samples):{COMMENT.numpy_would_turn_numbers_next_to_strings_into_strings}
+        arr = numpy.empty(_coconut.len(results), "O")
+        for i, x in _coconut.enumerate(results):
+            arr[i] = x
+        return arr
+    numpy_dtypes = [x.dtype for x in samples if _coconut.isinstance(x, (numpy.generic, numpy.ndarray))]
+    if 0 < _coconut.len(numpy_dtypes) < _coconut.len(samples):{COMMENT.Python_numbers_take_the_type_of_the_numpy_ones_next_to_them_if_they_fit_in_it}
+        dtype = numpy.result_type(*numpy_dtypes)
+        if dtype.kind == arr.dtype.kind in "fc" or dtype.kind in "iu" and arr.dtype.kind in "iu" and (arr.astype(dtype) == arr).all():
+            return arr.astype(dtype)
+    return arr
+def _coconut_numpy_fmap(func, arr):
+    """Call func on each element of the given numpy array and put the results in an array of the same shape, or, if they're all tuples of the same length, in a tuple of that many arrays."""
+    numpy = _coconut.numpy
+    items = numpy.asarray(arr)
+    if not items.size:{COMMENT.there_are_no_results_to_get_a_type_from}
+        return numpy.array(arr)
+    items = items.ravel().tolist() if items.dtype.kind in "OSU" or items.dtype in (numpy.int_, numpy.float64, numpy.complex128) else items.flat{COMMENT.giving_func_Python_objects__which_are_faster__unless_numpy_wouldnt_give_them_the_same_type_back}
+    results = _coconut.list(_coconut_map_iter(func, items))
+    def to_arr(results):
+        new_arr = _coconut_array_of_results(results)
+        if arr.__class__ is numpy.ndarray:
+            return new_arr.reshape(arr.shape)
+        wrapped = arr.astype("O"){COMMENT.which_keeps_the_class_of_arr_and_the_mask_of_a_masked_array}
+        numpy.asarray(wrapped)[...] = new_arr.astype("O").reshape(arr.shape)
+        return wrapped.astype(new_arr.dtype)
+    if _coconut.isinstance(results[0], _coconut.tuple) and _coconut.all(_coconut.isinstance(x, _coconut.tuple) for x in results):
+        lens = _coconut.set(_coconut_map_iter(_coconut_tuple_len, results))
+        if _coconut.len(lens) == 1 and 0 not in lens:
+            return _coconut.tuple(to_arr(_coconut.list(_coconut_map_iter(_coconut_tuple_getitem, results, _coconut.itertools.repeat(i)))) for i in _coconut.range(_coconut.max(lens)))
+    return to_arr(results)
 def fmap(func, obj, **kwargs):
     """fmap(func, obj) creates a copy of obj with func applied to its contents.
 
@@ -5300,7 +5346,7 @@ def fmap(func, obj, **kwargs):
     * `range`, iterators, and what a `dict`'s .keys(), .values(), and .items() return (gives a lazy `map`)
     * `array.array`, `types.MappingProxyType`, and the containers in `collections`
     * asynchronous iterables
-    * numpy arrays (uses np.vectorize)
+    * numpy arrays (calls func on each element, as np.vectorize does)
     * pandas objects (uses .apply)
 
     Override by defining obj.__fmap__(func).
@@ -5349,9 +5395,7 @@ def fmap(func, obj, **kwargs):
         import jax.numpy as jnp
         return jnp.vectorize(func)(obj)
     if obj_module in _coconut.numpy_modules:
-        if 0 in _coconut.numpy.shape(obj):{COMMENT.which_vectorize_cant_tell_the_type_of_the_results_for}
-            return _coconut.numpy.array(obj)
-        return _coconut.numpy.vectorize(func)(obj)
+        return _coconut_numpy_fmap(func, _coconut.numpy.asanyarray(obj))
     xp = _coconut_array_namespace(obj)
     if xp is not None:
         if 0 in obj.shape:
