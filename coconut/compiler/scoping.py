@@ -420,6 +420,8 @@ class Renamer(object):
 
         for str_tok, name_tok in self.closure_entries:
             if name_tok in renamed_toks:
+                # (what goes in the namespace is the variable itself, not the item of it that class_store makes the new name)
+                name_tok.text = name_tok.text.split("[0]", 1)[0]
                 str_tok.text = '"' + name_tok.text + '"'
 
         # at the top level of a module, the renamed variables are globals
