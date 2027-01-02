@@ -1632,6 +1632,18 @@ class ShortcutRemover(ast.NodeTransformer):
                 return check
         return node
 
+    def visit_Subscript(self, node):
+        """Turn '(not TYPE_CHECKING and (<class>,) or <what MyPy sees>)[0]' (see Matcher.add_data_isinstance_check) into just the class."""
+        self.generic_visit(node)
+        if isinstance(node.value, ast.BoolOp) and isinstance(node.value.op, ast.Or):
+            runtime = node.value.values[0]
+            if (
+                isinstance(runtime, ast.BoolOp) and isinstance(runtime.op, ast.And) and is_not_type_checking(runtime.values[0])
+                and isinstance(runtime.values[1], ast.Tuple) and len(runtime.values[1].elts) == 1
+            ):
+                return runtime.values[1].elts[0]
+        return node
+
     def visit_If(self, node):
         """Leave out what sets the variables from share_data_fields to _coconut_sentinel."""
         self.generic_visit(node)

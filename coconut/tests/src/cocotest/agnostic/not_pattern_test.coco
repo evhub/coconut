@@ -206,4 +206,10 @@ def not_pattern_test() -> bool:
     def note(x) = x if ran.append(x) is None else None
     assert (0, 1) not matches (not 0, not (note -> 1)) and ran == []
     assert (1, 1) not matches (not 0, not (note -> 1)) and ran == [1]
+
+    # a lambda in it can use the names that it has bound
+    assert [1, 3] matches not [_y, (def (x) => x + _y) -> 5]
+    assert [1, 4] not matches not [_y, (def (x) => x * 5 - _y) -> 19]
+    match not [_y, (def (x, *_) => x + _y) -> 5] in [2, 3]:
+        assert False
     return True

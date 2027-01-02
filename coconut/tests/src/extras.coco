@@ -3390,6 +3390,10 @@ def test_one_token_errors() -> bool:
         ("f(\"a\", b\", \"c\")\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 8, 0, 9), None),
         ("x = \"abc\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 4, 0, 5), None),
         ("y = 'a' + 'b\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 10, 0, 11), None),
+        ("f(a\", \"b\")\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 3, 0, 4), None),
+        ("f(\"a\", rb\", \"c\")\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 9, 0, 10), None),
+        ("x = f\"{1}\" + \"b\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 13, 0, 14), None),
+        ("x = '''a 'b' c''' + d'''e''' + 'f\n", "unclosed string (a string has to end on the line that it starts on, unless its quotes are tripled)", (0, 31, 0, 32), None),
         ("x = a `f` b + c g` d\n", "unmatched '`' (an infix call looks like 'a `f` b')", (0, 17, 0, 17), None),
         ("x = a `f b\n", "unmatched '`' (an infix call looks like 'a `f` b')", (0, 6, 0, 6), None),
         # (patterns and type signatures)
@@ -4034,6 +4038,7 @@ def kept(xs):
             "for i in xs:\n    import os\n    fs.append(=> os)",
             "for i in xs: fs.append([(=> i)() for _ in ys])",
             "for i in xs: pass\nelse:\n    fs.append(=> i)",
+            "run_all = (=> [f() for f in fs])\nfor i in xs:\n    fs.append(=> i)\n    run_all()",
         ):
             if target != "3.8" and ("nonlocal" in code or "async" in code):
                 continue
@@ -4409,7 +4414,14 @@ def test_api() -> bool:
     assert_raises(=> cmd("-pa ."), SystemExit)
     assert_raises(=> cmd("-n . ."), SystemExit)
     # (these shouldn't start the interpreter)
-    cmd("--strict", state=None)
+    cmd(args=["--strict"], state=None)
+    # (the arguments are those of the current program by default)
+    old_argv = sys.argv
+    sys.argv = ["extras.py", "--nonexistent"]
+    try:
+        assert_raises(=> cmd(state=None), SystemExit)
+    finally:
+        sys.argv = old_argv
     cmd_sys("--strict", state=None)
 
     setup()
@@ -4484,6 +4496,7 @@ line 6''')
     # (and form feeds at the start of a line don't count toward its indentation, and lines of just form feeds are page breaks)
     assert parse_with_state("if True:\n\x0c    x = 1\n    y = 2\n") == parse_with_state("if True:\n    x = 1\n    y = 2\n")
     assert parse_with_state("# coconut: --strict\nx = 1\n\x0c\ny = 2\n")
+    assert_raises(=> parse_with_state("# a\x0cb\u2028c\n# coconut: --strict\nx = (lambda y: y)\n"), CoconutStyleError, err_has="(line 3)")
     assert_raises(=> parse_with_state("# coconut: --strict\nx = 1\x0c\n"), CoconutStyleError, err_has="trailing whitespace")
 
     setup(line_numbers=False, strict=True)
@@ -6528,6 +6541,8 @@ found undefined name 'न\u094dx' (use explicit '\\न\u094dx' syntax to bypass)
             setup(line_numbers=False, target=params_target)
             assert_raises(=> parse("def f(" + bad_params + "): pass"), CoconutSyntaxError, err_has=err_has)
             assert_raises(=> parse("lambda " + bad_params + ": 1"), CoconutSyntaxError, err_has=err_has)
+    for bad_def in ("def f(*): pass", "match def f([x], *) = x", "f = def (*) => 1", "case def f:\n    case(1, *) = 2"):
+        assert_raises(=> parse(bad_def), CoconutSyntaxError, err_has="star separator must come before keyword-only arguments")
     setup(line_numbers=False, target="2.7")
     # (each version of a function only has the same version of the functions in it)
     nested_params_code = parse("def f(*, a):\n    def g(*, b):\n        def h(*, c) = c\n", "lenient")
@@ -14119,6 +14134,23 @@ def test_non_sequences_taken() -> bool:
     return True
 
 
+def test_split_lines() -> bool:
+    from coconut.command.util import rem_encoding
+    from coconut.tracebacks import register_coconut_source, get_source_lines
+    from coconut.util import split_lines
+    # (only where Python splits lines, unlike str.splitlines)
+    for text in ("", "a", "a\n", "a\n\nb", "a\r\nb\rc\n\r", "\n", "\r\n"):
+        for keep_newlines in (False, True):
+            assert split_lines(text, keep_newlines) == text.splitlines(keep_newlines), (text, keep_newlines)
+    odd_line = "x = 'a\x0cb\x85c\u2028d'"
+    assert split_lines(odd_line + "\r\ny") == [odd_line, "y"]
+    assert split_lines(odd_line + "\r\ny", keep_newlines=True) == [odd_line + "\r\n", "y"]
+    assert rem_encoding("# -*- coding: utf-8 -*-\n" + odd_line + "\ny") == odd_line + "\ny"
+    register_coconut_source("<test_split_lines>", source="\x0c\n" + odd_line + "\ny")
+    assert get_source_lines("<test_split_lines>", "<test_split_lines>") == ["\x0c", odd_line, "y"]
+    return True
+
+
 def test_interpreter_input() -> bool:
     from coconut.command import Command
     from coconut.command.util import clean_pasted_code
@@ -15742,6 +15774,13 @@ changed = 5
                 lines = expected if is_cell else [re.sub(r" \(line \d+\)", "", line) for line in expected]
                 assert explanation == lines, (def_code, call_code, explanation, lines)
 
+        # (with --mypy, the checks for classes also have what only MyPy sees in them)
+        setup(line_numbers=True, target="sys", use_mypy_types=True)
+        module = run("mypy_types", "class C:\n    x = 1\ndef f([C(x=2)]) = 0\nfailing = => f([3])\nother = => f([C()])", False)
+        assert explain(module["failing"]) == ["[0] is 3 (an int), but the pattern needs a C"]
+        assert explain(module["other"]) == ["[0].x is 1, but the pattern needs 2"]
+        setup(line_numbers=True, target="sys")
+
         # the code is only parsed once for lots of errors (without keeping anything from them), unless the file changes
         class Obj
         def obj_error(module) -> weakref.ref:
@@ -15959,6 +15998,7 @@ def test_eager_calls() -> bool:
     # (sections in a class body can't use its names in a comprehension)
     in_class = parse("class A:\n    n = 1\n    a = xs |> map$(. + n) |> list\n    b = xs |> map$(x => x + 1) |> list\n", "block")
     assert "a = (list)((map)(" in in_class and "b = [x + 1 for x in xs]" in in_class, in_class
+    assert "a = (list)((map)(" in parse("class A:\n    # comment\n    n = 1\n\n    # comment\n    a = xs |> map$(. + n) |> list\n", "block")
     # Python 2 evaluates list comprehensions in the scope around them
     setup(target="2", line_numbers=False)
     assert compiled("xs |> map$(x => x + 1) |> list") == "[_coconut_comp_x + 1 for _coconut_comp_x in xs]"
@@ -19637,6 +19677,7 @@ def test_extras() -> bool:
     assert test_item_functions() is True
     assert test_reused_iterators() is True
     assert test_non_sequences_taken() is True
+    assert test_split_lines() is True
     assert test_interpreter_input() is True
     assert test_wrong_super_warnings() is True
     assert test_interpreter_warnings() is True

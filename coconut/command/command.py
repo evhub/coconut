@@ -134,6 +134,7 @@ from coconut.util import (
     write_atomically,
     first_import_time,
     native_filename,
+    split_lines,
 )
 from coconut.command.util import (
     clean_pasted_code,
@@ -1022,8 +1023,8 @@ class Command(object):
         """Show what formatting the given code would change."""
         import difflib  # (here since most commands don't need it, and starting up should be fast)
         logger.print("".join(difflib.unified_diff(
-            code.splitlines(True),
-            formatted.splitlines(True),
+            split_lines(code, keep_newlines=True),
+            split_lines(formatted, keep_newlines=True),
             fromfile=shown_path,
             tofile=shown_path + " (formatted)",
         )).rstrip("\n"))
@@ -1245,12 +1246,12 @@ class Command(object):
             if package is True and package_level == 0:
                 self.create_package(destdir)
 
-        foundhash = None if force else self.has_hash_of(destpath, code, package_level)
-        if foundhash:
+        unchanged_compiled = None if force else self.has_hash_of(destpath, code, package_level)
+        if unchanged_compiled:
             if show_unchanged:
                 logger.show_tabulated("Left unchanged", showpath(destpath), "(pass --force to overwrite).")
             if self.display:
-                logger.print(foundhash)
+                logger.print(unchanged_compiled)
             if run:
                 self.execute_file(destpath)
             if callback is not None:
@@ -1572,7 +1573,7 @@ class Command(object):
             sys.exit(self.exit_code)
 
     def has_hash_of(self, destpath, code, package_level):
-        """Determine if a file has the hash of the code."""
+        """Get the compiled code in a file if it has the hash of the code (or else False)."""
         if destpath is not None and os.path.isfile(destpath):
             with univ_open(destpath, "r") as opened:
                 compiled = opened.read()
@@ -1580,7 +1581,7 @@ class Command(object):
             if hashash is not None:
                 newhash = self.settings.genhash(code, package_level)
                 if hashash == newhash:
-                    return True
+                    return compiled
                 logger.log("old __coconut_hash__", hashash, "!= new __coconut_hash__", newhash)
         return False
 
@@ -2456,7 +2457,7 @@ class Command(object):
                 continue
             if source_path not in source_lines_cache:
                 try:
-                    source_lines_cache[source_path] = read_text(source_path).splitlines()
+                    source_lines_cache[source_path] = split_lines(read_text(source_path))
                 except IOError:
                     source_lines_cache[source_path] = []
             source_lines = source_lines_cache[source_path]
@@ -2491,7 +2492,7 @@ class Command(object):
         if compiled_path not in compiled_lines_cache:
             try:
                 with univ_open(compiled_path, "r") as compiled_file:
-                    compiled_lines_cache[compiled_path] = compiled_file.read().splitlines()
+                    compiled_lines_cache[compiled_path] = split_lines(compiled_file.read())
             except IOError:
                 compiled_lines_cache[compiled_path] = []
         compiled_lines = compiled_lines_cache[compiled_path]
@@ -2540,7 +2541,7 @@ class Command(object):
         key = ("source", source_path)
         if key not in compiled_lines_cache:
             try:
-                compiled_lines_cache[key] = read_text(source_path).splitlines()
+                compiled_lines_cache[key] = split_lines(read_text(source_path))
             except IOError:
                 compiled_lines_cache[key] = []
         return compiled_lines_cache[key]

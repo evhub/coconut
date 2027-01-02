@@ -27,6 +27,7 @@ from coconut.root import *  # NOQA
 import difflib
 import re
 
+from coconut.util import split_lines
 from coconut.tracebacks import get_uncommented_source_line
 
 LINE_COMMENT_RE = re.compile(r"\s*#(\d+) \(line in Coconut source\)\s*$")
@@ -37,7 +38,7 @@ STRING_PREFIX_CHARS = "rRbBuUfFtT"
 def parse_line_map(compiled):
     """Return, for each compiled line, the 0-based Coconut source line it came from (or None)."""
     line_map = []
-    for line in compiled.splitlines():
+    for line in split_lines(compiled):
         m = LINE_COMMENT_RE.search(line)
         line_map.append(int(m.group(1)) - 1 if m else None)
     return line_map
@@ -154,8 +155,8 @@ class CompiledDocument(object):
     def __init__(self, source, compiled):
         self.source = source
         self.compiled = compiled
-        self.source_lines = source.splitlines()
-        self.compiled_lines = compiled.splitlines()
+        self.source_lines = split_lines(source)
+        self.compiled_lines = split_lines(compiled)
         self.line_map = parse_line_map(compiled)
         self.src_to_compiled = {}
         for ci, si in enumerate(self.line_map):

@@ -9948,7 +9948,8 @@ class Bracket(object):
         return self.ends_line and close_char_for(self.char) == char and self.indent == len(line) - len(line.lstrip())
 
 
-line_string_regex = lazy_regex(r"""(?<![^\W\d])([rbfutRBFUT]{0,2})("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|#""")
+# (a letter right before a quote is only part of the string if it starts a word and could be a prefix)
+line_string_regex = lazy_regex(r"""(?:(?<!\w)[bdfrtuBDFRTU]{1,3})?("{3}(?:\\.|[^\\])*?"{3}|'{3}(?:\\.|[^\\])*?'{3}|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|#""", re.U)
 keywords_after_string = frozenset(("if", "else", "for", "and", "or", "in", "is", "not", "as", "then", "where", "from", "matches", "async", "with"))
 
 
@@ -9957,15 +9958,15 @@ def find_unclosed_string(line, open_col):
     they're paired up from the start of the line is at open_col, since leaving out a quote makes every quote after it start a string
     instead of ending one, or the other way around, as in 'f("a, "b")', where what's right after the '"a, "' is a name."""
     for match in line_string_regex.finditer(line, 0, open_col):
-        if match.group(2) is None:
+        if match.group(1) is None:
             break
         after_match = re.match(r"\w+", line[match.end():], re.U)
         if after_match and after_match.group() not in keywords_after_string:
-            return match.start(2)
+            return match.start(1)
         # (as in 'f(a", "b")', where the '"' before the ', ' is what isn't matched)
-        last_match = re.search(r"\w+\Z", line[:match.start(2)], re.U)
+        last_match = re.search(r"\w+\Z", line[:match.start()], re.U)
         if last_match and last_match.group() not in keywords_after_string and last_match.group().lower() not in ("return", "yield", "assert", "case", "raise", "await", "import", "lambda"):
-            return match.start(2)
+            return match.start(1)
     return open_col
 
 

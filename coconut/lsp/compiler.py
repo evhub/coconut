@@ -31,6 +31,7 @@ import sys
 import threading
 import traceback
 
+from coconut.util import split_lines
 from coconut.lsp.sourcemap import CompiledDocument, word_occurrences
 from coconut.lsp.uris import uri_to_path
 from coconut.notebooks import InvalidNotebook, format_cell, format_notebook
@@ -481,7 +482,7 @@ def compile_coconut(code, settings=None):
     """Compile code; returns {"compiled": str or None, "diagnostics": [...], "info": {...}}. If the other_errors setting is False, only
     looks for the first syntax error, which takes less time for code that has any, and the result says whether there "could_be_others"."""
     settings = dict(DEFAULT_SETTINGS, **(settings or {}))
-    source_lines = code.splitlines()
+    source_lines = split_lines(code)
     diagnostics = []
     compiled = None
     could_be_others = False

@@ -47,6 +47,7 @@ import warnings
 
 from coconut.util import (
     get_source_encoding,
+    split_lines,
     to_text,
 )
 from coconut.constants import header_code_filename
@@ -119,7 +120,7 @@ def register_coconut_source(compiled_filename, source=None, source_path=None):
     if source is None:
         source_lines = None
     else:
-        source_lines = to_text(source).splitlines()
+        source_lines = split_lines(to_text(source))
     unwritten_sources[to_text(compiled_filename)] = (to_text(compiled_filename if source_path is None else source_path), source_lines)
 
 
@@ -434,7 +435,7 @@ def has_code_without_line_numbers(compiled_code, line_map):
     section_match = compiled_code_section_regex.search(compiled_code)
     if section_match is not None:
         compiled_code = compiled_code[section_match.end():]
-    for line in compiled_code.splitlines():
+    for line in split_lines(compiled_code):
         line = line.strip()
         if line and not line.startswith("#"):
             return True

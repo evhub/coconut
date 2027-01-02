@@ -40,6 +40,7 @@ from coconut.constants import (
     unwrapper,
     lnwrapper,
     reserved_prefix,
+    comp_var_prefix,
     wildcard,
     func_var,
     lambda_func_start,
@@ -1056,6 +1057,92 @@ class NonlocalToGlobal(Renamer):
                 return False
             scope = scope.parent
         return True
+
+
+class InlinedCompRenamer(Renamer):
+    """Renames the variables of list, set, and dict comprehensions that would break other uses of their names on Python 3.12+.
+
+    It runs the comprehensions in a function (or in another comprehension) in that function itself. So if something around the function
+    (or the other comprehension) has a variable of the same name as one of the comprehension's, whatever else in there uses that can get
+    the wrong value or raise a NameError (or even crash Python) if something in the comprehension closes over its variable, or if
+    a lambda or another comprehension in there uses the outer one. Those can be ones that Coconut makes, as for 'f(x) ?? x' or
+    'map$(. + x)'. (That happens in class bodies too; see Compiler.breaks_names_in_class_body.)"""
+
+    def rename(self, code):
+        """Get the given compiled statements with all the variables that have to be renamed renamed."""
+        toks = self.go_through(code, Scope("root"))
+        uses_by_name = OrderedDict()
+        for use in self.uses:
+            uses_by_name.setdefault(use.name, []).append((use, self.get_scope_of(use.name, use.scope)))
+        # {new name: [(the scope of the comprehension, the name of its variable)] for the variables to rename to that}
+        to_rename = OrderedDict()
+        for name, uses in uses_by_name.items():
+            comp_scopes = set(scope for _, scope in uses if scope is not None and self.is_inlined(scope))
+            for comp_scope in sorted(comp_scopes, key=lambda scope: scope.bound[name]):
+                if self.breaks_others(name, comp_scope, uses):
+                    num = 0
+                    new_name = comp_var_prefix + name
+                    # (comprehensions in each other need different names so that they don't break each other)
+                    while new_name in uses_by_name or any(self.is_in(comp_scope, other) or self.is_in(other, comp_scope) for other, _ in to_rename.get(new_name, ())):
+                        num += 1
+                        new_name = comp_var_prefix + str(num) + "_" + name
+                    to_rename.setdefault(new_name, []).append((comp_scope, name))
+        if not to_rename:
+            return code
+        for new_name, renamed in to_rename.items():
+            self.rename_uses(lambda use: (self.get_scope_of(use.name, use.scope), use.name) in renamed, {renamed[0][1]: new_name})
+        return join_toks(toks)
+
+    def breaks_others(self, name, comp_scope, uses):
+        """Whether the variable with the given name of the given comprehension might break other uses of that name, given
+        [(use, the scope that has what it refers to)] for all of them."""
+        func_scope = self.get_func_scope(comp_scope)
+        closed_over = any(scope is comp_scope and self.get_func_scope(use.scope) is not func_scope for use, scope in uses)
+        scope = comp_scope
+        while scope is not func_scope:
+            scope = scope.parent
+            outer_scope = self.get_scope_of(name, scope)
+            if outer_scope is scope:
+                if scope is func_scope:
+                    return False
+                # (the other comprehension's variable might get renamed itself)
+                continue
+            # (globals only break in a comprehension, and only before Python 3.12.4)
+            if scope.kind in ("function", "comprehension") and (scope.kind == "comprehension" or outer_scope is not None and outer_scope.kind != "root"):
+                outer_uses = [use for use, used_scope in uses if used_scope is outer_scope and self.is_in(use.scope, scope)]
+                if outer_uses and (closed_over or any(use.scope is not scope for use in outer_uses)):
+                    return True
+        return False
+
+    def is_inlined(self, scope):
+        """Whether Python 3.12+ runs what's in the given scope in the scope around it."""
+        return scope.kind == "comprehension" and not scope.is_generator
+
+    def get_func_scope(self, scope):
+        """Get the scope of the function (or class body, generator expression, or module) that runs what's in the given scope."""
+        while self.is_inlined(scope):
+            scope = scope.parent
+        return scope
+
+    def get_scope_of(self, name, scope):
+        """Get the scope that has the variable that the given name refers to in the given scope, or None if it's a global one."""
+        class_visible = True
+        while scope is not None:
+            declared = scope.declared.get(name)
+            if declared == "global":
+                return None
+            if declared is None and name in scope.bound and (class_visible or scope.kind != "class"):
+                return scope
+            if scope.kind != "transparent":
+                class_visible = False
+            scope = scope.parent
+        return None
+
+    def is_in(self, scope, outer_scope):
+        """Whether the given scope is the given outer one or in it."""
+        while scope is not None and scope is not outer_scope:
+            scope = scope.parent
+        return scope is not None
 
 
 class LazyListCapturer(Renamer):

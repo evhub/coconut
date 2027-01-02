@@ -442,6 +442,17 @@ def normalize_newlines(text):
     return norm_text
 
 
+def split_lines(text, keep_newlines=False):
+    """Version of text.splitlines that only splits lines where Python (and thus Coconut's line numbers) does, and so not at
+    the other characters that str.splitlines splits lines at, such as form feeds and the separators U+2028 and U+0085."""
+    if keep_newlines:
+        return re.findall(r"[^\r\n]*(?:\r\n?|\n)|[^\r\n]+", text)
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if not lines[-1]:
+        lines.pop()
+    return lines
+
+
 def native_filename(filename):
     """Convert the given filename to a native string (bytes on Python 2), as code objects and sys.path need."""
     if PY2 and not isinstance(filename, py_bytes):
