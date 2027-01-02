@@ -29090,8 +29090,10 @@ else:
             return
         if "right partial" in tok_grp:
             op_start, op_func, arg_start, arg, arg_end = tok_grp
+            op_start = int(op_start)
         elif "left partial" in tok_grp:
             arg_start, arg, arg_end, op_func, op_end = tok_grp
+            op_end = int(op_end)
         else:
             raise CoconutInternalException("invalid operator function implicit partial token group", tok_grp)
         arg_start, arg_end = int(arg_start), int(arg_end)
@@ -29103,27 +29105,28 @@ else:
 
         # build each version from the original source, so that it keeps its spacing (other than any line breaks)
         raw_arg = on_one_line(raw_arg)
+        # (what the message calls what's given to the partial, which can't be a name that's used in it)
+        used_names = word_regex.findall(original[op_start:arg_end] if "right partial" in tok_grp else original[arg_start:op_end])
+        param = next((name for name in "xyzabcdefghijklmnopqrstuvw" if name not in used_names), "x")
         if "right partial" in tok_grp:
-            op_start = int(op_start)
             partial_loc = original.rfind(".", 0, op_start)
             # (skip the check if the stored locations don't line up with the partial)
             if partial_loc == -1 or original[partial_loc + 1:op_start].strip():
                 return
             raw_op = on_one_line(original[partial_loc + 1:arg_start])
             raw_partial = "(." + raw_op + raw_arg + ")"
-            raw_means = "x" + raw_op + "(" + raw_arg + ")"
-            raw_reads_as = "x" + raw_op + raw_arg
+            raw_means = param + raw_op + "(" + raw_arg + ")"
+            raw_reads_as = param + raw_op + raw_arg
             raw_explicit = "(." + raw_op + "(" + raw_arg + "))"
         else:
-            op_end = int(op_end)
             # (skip the check if the stored locations don't line up with the partial)
             if not original[op_end:].startswith("."):
                 return
             partial_loc = arg_start
             raw_op = on_one_line(original[arg_end:op_end])
             raw_partial = "(" + raw_arg + raw_op + ".)"
-            raw_means = "(" + raw_arg + ")" + raw_op + "x"
-            raw_reads_as = raw_arg + raw_op + "x"
+            raw_means = "(" + raw_arg + ")" + raw_op + param
+            raw_reads_as = raw_arg + raw_op + param
             raw_explicit = "((" + raw_arg + ")" + raw_op + ".)"
         means, reads_as = (self.reformat(code, ignore_errors=True).strip() for code in (raw_means, raw_reads_as))
 
@@ -29144,8 +29147,9 @@ else:
         if in_backticks:
             partial, explicit = ("`" + code[1:-1] + "`" for code in (partial, explicit))
         self.strict_err_or_warn(
-            "ambiguous operator partial '{partial}', which means 'x => {means}', not 'x => {reads_as}', since its operand extends to the closing {closing} (this will be a syntax error in Coconut v4); write '{explicit}' to keep the current meaning, or use a lambda or function composition instead".format(
+            "ambiguous operator partial '{partial}', which means '{param} => {means}', not '{param} => {reads_as}', since its operand extends to the closing {closing} (this will be a syntax error in Coconut v4); write '{explicit}' to keep the current meaning, or use a lambda or function composition instead".format(
                 partial=partial,
+                param=param,
                 means=means,
                 reads_as=reads_as,
                 closing="backtick" if in_backticks else "parenthesis",

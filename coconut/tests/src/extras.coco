@@ -11914,6 +11914,9 @@ type D4 = ValueError | Point
     assert partial_warnings("x = 3 |> (.*2+1)") |> .[0] |> .startswith("ambiguous operator partial '(.*2+1)', which means 'x => x*(2+1)'")
     assert "write '(. % (2 == 0))' to keep the current meaning" in partial_warnings("f = (. % 2 == 0)")[0]
     assert partial_warnings("a, b = 1, 2\nf = (a+b*.)") |> .[0] |> .startswith("ambiguous operator partial '(a+b*.)', which means 'x => (a+b)*x'")
+    # (the lambda that it's explained as doesn't use the name of something in the partial for its parameter)
+    assert partial_warnings("x, y = 1, 2\nf = (. and x or y)") |> .[0] |> .startswith("ambiguous operator partial '(. and x or y)', which means 'z => z and (x or y)', not 'z => z and x or y'")
+    assert partial_warnings("x = 1\nf = (-x ** .)") |> .[0] |> .startswith("ambiguous operator partial '(-x ** .)', which means 'y => (-x) ** y'")
     for ambiguous in (
         "f = (.-1-1)",
         "f = (.<1<2)",
