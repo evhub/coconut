@@ -2996,9 +2996,9 @@ array([[1, 2],
 ```
 As can be seen, `np.array` (or equivalent) can be used to turn the resulting list of lists into an actual array. This syntax works because `;;` inside of a list literal functions as a concatenation/stack along the `-2` axis (with the inner arrays being broadcast to `(1, 2)` arrays before concatenation). Note that this concatenation is done entirely in Python lists of lists here, since the `np.array` call comes only at the end.
 
-In general, the number of semicolons indicates the dimension from the end on which to concatenate. Thus, `;` indicates concatenation along the `-1` axis, `;;` along the `-2` axis, and so on. Before concatenation, arrays are always broadcast to a shape which is large enough to allow the concatenation.
+In general, the number of semicolons indicates the dimension from the end on which to concatenate. Thus, `;` indicates concatenation along the `-1` axis, `;;` along the `-2` axis, and so on. Before concatenation, arrays are always broadcast to a shape which is large enough to allow the concatenation. Thus, if `a` is a two-dimensional array, `[a ; 0]` adds a column of zeros to it, and `[a ;; 0]` a row of them: whatever has a length of 1 along an axis (or doesn't have that axis) is repeated along it to match the others, except along the axis of the concatenation. Python numbers that get broadcast take on the type of the arrays as they do in `a + 0`, so `[a ; 0]` is an array of `float32`s if `a` is.
 
-Thus, if `a` is a `numpy` array, `[a; a]` is equivalent to `np.concatenate((a, a), axis=-1)`, while `[a ;; a]` would be equivalent to a version of `np.concatenate((a, a), axis=-2)` that also ensures that `a` is at least two dimensional. For normal lists of lists, the behavior is the same for arrays whose rows all have the same length, but is implemented without any `numpy` calls, and uneven rows are fine too, as in `[1, 2 ;; 3] == [[1, 2], [3]]`, where `numpy` would raise an error.
+Thus, if `a` is a `numpy` array, `[a; a]` is equivalent to `np.concatenate((a, a), axis=-1)`, while `[a ;; a]` would be equivalent to a version of `np.concatenate((a, a), axis=-2)` that also ensures that `a` is at least two dimensional. For normal lists of lists, the behavior is the same for arrays whose rows all have the same length, but is implemented without any `numpy` calls, and uneven rows are fine too, as in `[1, 2 ;; 3] == [[1, 2], [3]]`, where `numpy` would raise an error. That's why a list with fewer dimensions than the others is only repeated along the axes before the one of the concatenation: `[[[1, 2], [3, 4]] ; 0] == [[1, 2, 0], [3, 4, 0]]`, but `[[[1, 2], [3, 4]] ;; 0] == [[1, 2], [3, 4], [0]]`.
 
 If multiple different concatenation operators are used, the operators with the least number of semicolons will bind most tightly. Thus, you can write a 3D array literal as:
 ```coconut_pycon
@@ -3049,6 +3049,9 @@ array([[[1, 2],
 
        [[1, 2],
         [3, 4]]])
+>>> [a ; 0]
+array([[1, 2, 0],
+       [3, 4, 0]])
 ```
 _General showcase of how the different concatenation operators work using `numpy` arrays._
 
@@ -7009,7 +7012,7 @@ To allow for better use of [`numpy`](https://numpy.org/) objects in Coconut, all
 - `numpy` objects are allowed seamlessly in Coconut's [implicit coefficient syntax](#implicit-function-application-and-coefficients), allowing the use of e.g. `A B**2` shorthand for `A * B**2` when `A` and `B` are `numpy` arrays (note: **not** `A @ B**2`).
 - Coconut supports `@` for matrix multiplication of `numpy` arrays on all Python versions, as well as supplying the `(@)` [operator function](#operator-functions).
 
-Additionally, Coconut provides the exact same support for [`pandas`](https://pandas.pydata.org/), [`xarray`](https://docs.xarray.dev/en/stable/), [`pytorch`](https://pytorch.org/), and [`jax.numpy`](https://docs.jax.dev/en/latest/jax.numpy.html) objects. Since the dimensions of `xarray` objects have names, concatenating `xarray.DataArray`s uses [`xarray.concat`](https://docs.xarray.dev/en/stable/generated/xarray.concat.html) along the dimension that `numpy` would concatenate along, so they have to have the same dimensions and the same coordinates along all the others, or else it's an error (anything else in the literal, such as a `numpy` array or a list, is taken to have the same dimensions in the same order). The rows of a `Dataset` go along its first dimension, so `[ds1 ;; ds2]` concatenates along that one.
+Additionally, Coconut provides the exact same support for [`pandas`](https://pandas.pydata.org/), [`xarray`](https://docs.xarray.dev/en/stable/), [`pytorch`](https://pytorch.org/), and [`jax.numpy`](https://docs.jax.dev/en/latest/jax.numpy.html) objects. Since the dimensions of `xarray` objects have names, concatenating `xarray.DataArray`s uses [`xarray.concat`](https://docs.xarray.dev/en/stable/generated/xarray.concat.html) along the dimension that `numpy` would concatenate along, so they have to have the same dimensions and the same coordinates along all the others, or else it's an error (anything else in the literal, such as a `numpy` array or a list, is taken to have the same dimensions in the same order, and gets broadcast if it needs to be). The rows of a `Dataset` go along its first dimension, so `[ds1 ;; ds2]` concatenates along that one. `pandas` objects can only be concatenated with other `pandas` objects, which [`pandas.concat`](https://pandas.pydata.org/docs/reference/api/pandas.concat.html) lines up by their labels rather than broadcasting them.
 
 `pandas.Series` and `xarray.DataArray` are registered as `Sequence`s too, so that sequence patterns match them (but not a `DataFrame` or a `Dataset`, which aren't sequences of their rows). Patterns always go by the order of the items, whatever the labels in the index of a `Series` are.
 

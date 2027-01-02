@@ -874,12 +874,8 @@ def _coconut_xarray_concat(arrs, axis):
             elif _coconut_get_base_module(arrs[i]) in _coconut.pandas_modules + _coconut.xarray_modules:
                 return None
         dims = _coconut.max([arrs[i].dims for i in _coconut.sorted(new_dims)], key=_coconut.len)
-        arrs = [
-            xarray.DataArray(_coconut.numpy.asarray(a), dims=dims) if i not in new_dims
-            else a.expand_dims(dims[:new_dims[i]]) if new_dims[i]
-            else a
-            for i, a in _coconut.enumerate(arrs)
-        ]
+        arrs = _coconut_broadcast_arrs(_coconut.numpy, [a.expand_dims(dims[:new_dims[i]]) if new_dims.get(i) else a for i, a in _coconut.enumerate(arrs)], axis)
+        arrs = [a if i in new_dims else xarray.DataArray(a, dims=dims) for i, a in _coconut.enumerate(arrs)]
     for a in arrs:
         if _coconut.set(a.dims) != _coconut.set(dims):{COMMENT.which_xarray_would_broadcast}
             raise _coconut.ValueError("can't concatenate xarray objects with different dimensions: " + _coconut.repr(dims) + " and " + _coconut.repr(_coconut.tuple(a.dims)))
@@ -6062,7 +6058,32 @@ def _coconut_expand_arr(arr, new_dims):
     for _ in _coconut.range(new_dims):
         arr = [arr]
     return arr
-def _coconut_concatenate(arrs, axis):
+def _coconut_broadcast_arrs(xp, arrs, axis):
+    """Make arrs into arrays from xp that it can concatenate along axis, broadcasting them if they aren't already. Leaves xarray objects and any arrays that can't be broadcast as they are."""
+    to_arr = _coconut.getattr(xp, "asanyarray", xp.asarray)
+    new_arrs = [a if _coconut_get_base_module(a) in _coconut.xarray_modules else to_arr(a) for a in arrs]
+    shapes = [_coconut.tuple(a.shape) for a in new_arrs]
+    if _coconut.len(_coconut.set([(shape[:axis], shape[axis + 1:], _coconut.len(shape)) for shape in shapes])) == 1:
+        return new_arrs
+    ndim = _coconut.max(_coconut_map_iter(_coconut.len, shapes))
+    shapes = [(1,) * (ndim - _coconut.len(shape)) + shape for shape in shapes]
+    sizes = [_coconut.next((shape[i] for shape in shapes if shape[i] != 1), 1) for i in _coconut.range(ndim)]
+    new_shapes = [_coconut.tuple(sizes[i] if n == 1 and i != axis else n for i, n in _coconut.enumerate(shape)) for shape in shapes]
+    numbers = {empty_dict}{COMMENT.from_the_indices_of_arrs_to_the_Python_number_there_if_it_is_one__which_gets_the_type_of_the_arrays}
+    for i, a in _coconut.enumerate(arrs):
+        while a.__class__ is _coconut.list and _coconut.len(a) == 1:
+            a = a[0]
+        if _coconut.isinstance(a, (_coconut.int, _coconut.float, _coconut.complex)) and _coconut_get_base_module(a) not in _coconut.numpy_modules:
+            numbers[i] = a
+    dtype = xp.result_type(*[numbers.get(i, a.dtype) for i, a in _coconut.enumerate(new_arrs)])
+    for i, a in _coconut.enumerate(new_arrs):
+        if i in numbers:
+            a = xp.asarray(numbers[i], dtype=dtype)
+        if _coconut_get_base_module(a) not in _coconut.xarray_modules:
+            new_arrs[i] = xp.broadcast_to(a if i in numbers else xp.reshape(a, shapes[i]), new_shapes[i])
+    return new_arrs
+def _coconut_concatenate(arrs, axis, missing_dims=()):
+    """Concatenate arrs, which have to have the same number of dimensions, except that, if they're lists, missing_dims is how many more they each need, along axis."""
     for a in arrs:
         if _coconut.hasattr(a.__class__, "__matconcat__"):
             return a.__class__.__matconcat__(arrs, axis=axis)
@@ -6078,22 +6099,25 @@ def _coconut_concatenate(arrs, axis):
     for a in arrs:
         xp = _coconut_array_namespace(a)
         if xp is not None:
-            return xp.concat([xp.asarray(a) for a in arrs], axis=axis)
+            return xp.concat(_coconut_broadcast_arrs(xp, arrs, axis), axis=axis)
     if _coconut.any(mod in _coconut.jax_numpy_modules for mod in arr_modules):
         import jax.numpy
-        return jax.numpy.concatenate(arrs, axis=axis)
+        return jax.numpy.concatenate(_coconut_broadcast_arrs(jax.numpy, arrs, axis), axis=axis)
     if _coconut.any(mod in _coconut.numpy_modules for mod in arr_modules):
-        return _coconut.numpy.concatenate(arrs, axis=axis)
+        return _coconut.numpy.concatenate(_coconut_broadcast_arrs(_coconut.numpy, arrs, axis), axis=axis)
     if not axis:
         return _coconut.list(_coconut.itertools.chain.from_iterable(arrs))
+    for i, num_dims in _coconut.enumerate(missing_dims):
+        for _ in _coconut.range(num_dims):
+            arrs[i] = _coconut.itertools.repeat(arrs[i])
     return [_coconut_concatenate(rows, axis - 1) for rows in _coconut.zip(*arrs)]
 def _coconut_arr_concat_op(dim, *arrs):
     """Coconut multi-dimensional array concatenation operator."""
     arr_dims = [_coconut_ndim(a) for a in arrs]
     arrs = [_coconut_expand_arr(a, dim - d) if d < dim else a for a, d in _coconut.zip(arrs, arr_dims)]
-    arr_dims.append(dim)
+    arr_dims = [_coconut.max(d, dim) for d in arr_dims]
     max_arr_dim = _coconut.max(arr_dims)
-    return _coconut_concatenate(arrs, max_arr_dim - dim)
+    return _coconut_concatenate(arrs, max_arr_dim - dim, [max_arr_dim - d for d in arr_dims])
 def _coconut_call_or_coefficient(func, *args):
     if _coconut.callable(func):
         return func(*args)

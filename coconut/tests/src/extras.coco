@@ -13078,6 +13078,43 @@ def test_numpy() -> bool:
     assert [A ; A] `np.array_equal` np.array([1,2,1,2 ;; 3,4,3,4])
     assert [A ;; A] `np.array_equal` np.array([1,2;; 3,4;; 1,2;; 3,4])
     assert [A ;;; A].shape == (2, 2, 2)  # type: ignore
+    # (broadcasting anything that needs it)
+    def check_lit(arr: Any, expected, dtype: Any = A.dtype) -> None:
+        assert arr `isinstance` np.ndarray and arr.dtype == dtype and arr.tolist() == expected, arr
+    v = np.array([5, 6])
+    check_lit([A ; 0], [[1, 2, 0], [3, 4, 0]])
+    check_lit([0 ; A], [[0, 1, 2], [0, 3, 4]])
+    check_lit([A ;; 0], [[1, 2], [3, 4], [0, 0]])
+    check_lit([0 ;; A], [[0, 0], [1, 2], [3, 4]])
+    check_lit([A ;;; 0], [[[1, 2], [3, 4]], [[0, 0], [0, 0]]])
+    check_lit([0 ; A ; A ; 1], [[0, 1, 2, 1, 2, 1], [0, 3, 4, 3, 4, 1]])
+    check_lit([A ; v], [[1, 2, 5, 6], [3, 4, 5, 6]])
+    check_lit([A ; 5, 6], [[1, 2, 5, 6], [3, 4, 5, 6]])
+    check_lit([v ;; 0], [[5, 6], [0, 0]])
+    check_lit([A ; 0 ;; 1], [[1, 2, 0], [3, 4, 0], [1, 1, 1]])
+    check_lit([1 ;; A ; np.array([7;; 8])], [[1, 1, 1], [1, 2, 7], [3, 4, 8]])
+    check_lit([A ; np.array([[7]])], [[1, 2, 7], [3, 4, 7]])
+    check_lit([A ; np.array(7)], [[1, 2, 7], [3, 4, 7]])
+    check_lit([. ; 0](A), [[1, 2, 0], [3, 4, 0]])
+    check_lit([;](A, 0), [[1, 2, 0], [3, 4, 0]])
+    check_lit([np.zeros((0, 2), dtype=A.dtype) ; 0], [])
+    D = np.arange(8).reshape((2, 2, 2))
+    check_lit([D ; 0], [[[0, 1, 0], [2, 3, 0]], [[4, 5, 0], [6, 7, 0]]], D.dtype)
+    check_lit([D ;; 9], [[[0, 1], [2, 3], [9, 9]], [[4, 5], [6, 7], [9, 9]]], D.dtype)
+    check_lit([D ;; A], [[[0, 1], [2, 3], [1, 2], [3, 4]], [[4, 5], [6, 7], [1, 2], [3, 4]]], np.result_type(A, D))
+    #  (where Python numbers get the type that numpy would give them)
+    singles = A.astype("f4")
+    check_lit([singles ; 0], [[1, 2, 0], [3, 4, 0]], "f4")
+    check_lit([singles ; 0.5 ;; 1], [[1, 2, 0.5], [3, 4, 0.5], [1, 1, 1]], "f4")
+    check_lit([A ; 0.5], [[1, 2, 0.5], [3, 4, 0.5]], float)
+    check_lit([singles ; np.float64(0.5)], [[1, 2, 0.5], [3, 4, 0.5]], float)
+    #  (and lists do the same)
+    A_list = A.tolist()
+    assert [A_list ; 0] == [[1, 2, 0], [3, 4, 0]] and [0 ; A_list ; 5, 6] == [[0, 1, 2, 5, 6], [0, 3, 4, 5, 6]]
+    rows: Any = [[v, v] ; 0]
+    assert rows |> map$(.tolist()) |> list == [[5, 6, 0]] * 2
+    for bad_lit in (=> [A ;; 1, 2, 3], => [A ; np.array([1;; 2;; 3])], => [A ;; D[:, :, :1] ; 1 ; 2]):
+        assert_raises(bad_lit, ValueError)
     assert A @ B `np.array_equal` C
     assert A @ np.identity(2) @ np.identity(2) `np.array_equal` A
     assert (@)(A, B) `np.array_equal` C
@@ -13265,6 +13302,12 @@ def test_array_api() -> bool:
     assert m 10 `arr_eq` m * 10
     assert a b `arr_eq` xp.asarray([3, 8])
 
+    assert [m ; 0] `arr_eq` xp.asarray([1, 2, 0;; 3, 4, 0])
+    assert [0 ;; m] `arr_eq` xp.asarray([0, 0;; 1, 2;; 3, 4])
+    assert [m ; a ;; 0] `arr_eq` xp.asarray([1, 2, 1, 2;; 3, 4, 1, 2;; 0, 0, 0, 0])
+    singles: Any = [xp.asarray([1., 2.;; 3., 4.], dtype=xp.float32) ; 0]
+    assert singles.dtype == xp.float32 and singles.shape == (2, 3)
+
     assert fmap(=> _ + 1, m) `arr_eq` xp.asarray([2, 3;; 4, 5])
     assert fmap(=> _ * 2, xp.asarray([])) `arr_eq` xp.asarray([])
 
@@ -13418,6 +13461,11 @@ def test_xarray() -> bool:
             pass
         else:
             assert False
+    #  (anything that isn't a DataArray gets broadcast to the shape that it needs)
+    assert [da ; 0].identical(xr.DataArray([10, 11, 0;; 12, 13, 0], dims=["x", "y"]))
+    assert [0 ;; da ;; 1, 2].identical(xr.DataArray([0, 0;; 10, 11;; 12, 13;; 1, 2], dims=["x", "y"]))
+    assert [da.astype("f4") ; 0 ;; 1].dtype == \np.float32
+    assert [da3 ; 0 ; \np.array([1;; 2])].identical(xr.concat([da3, 0 * da3[:, :, :1], da3[0, :, :1] * 0 + xr.DataArray([1, 2], dims="y")], dim="z"))
     # and so should fmap
     da2_plus_1 = da2 |> fmap$(. + 1)
     assert da2_plus_1.identical((da2 + 1).assign_attrs(da2.attrs))
