@@ -2767,7 +2767,10 @@ def lazy_fmap_and_zip_test() -> bool:
         assert noted_gen(b=[1], a=2) |> list == noted_gen(a=2, b=[1]) |> list == [(), {"a": 2, "b": [1]}]
     assert noted_gen(1) is noted_gen(1) is not noted_gen(1, a=2)
     assert gen_calls == [((1,), {}), ((1,), {"a": 2}), (([1],), {}), ((), {"a": 2, "b": [1]})]
-    assert_raises(=> noted_gen(a=[=> 1]), TypeError, err_has="arguments to be hashable or pickleable")
+    # (PyPy can pickle lambdas on Python 2)
+    class Unpickleable:
+        def __reduce_ex__(self, protocol) = (raise)(TypeError("can't be pickled"))
+    assert_raises(=> noted_gen(a=[Unpickleable()]), TypeError, err_has="arguments to be hashable or pickleable")
     return True
 
 
