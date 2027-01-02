@@ -367,6 +367,8 @@ from coconut.compiler.parse_errors import (
     is_annotation,
     foreign_return_type_message,
     misread_type_message,
+    builtin_type_names,
+    case_text_after,
     def_without_return,
     other_language_prints,
     elvis_message,
@@ -12009,7 +12011,7 @@ if TYPE_CHECKING:
         known once everything has been parsed, so this is only for deciding whether to check then."""
         if not self.is_visible_class(name, self.current_parsing_context("scope")):
             return None
-        return misread_type_message(original, loc, name, is_other_type=True)
+        return self.unless_used_in_case(original, loc, name, misread_type_message(original, loc, name, is_other_type=True))
 
     def warn_misread_class(self, original, loc, name, scope, misread_type, ln):
         """Give the given misread_class_message about the name that the pattern at loc in the given scope binds, if it is that of a
@@ -22174,10 +22176,18 @@ if not TYPE_CHECKING:
             pattern_endpoints,
         )
 
+    def unless_used_in_case(self, original, loc, name, misread_type):
+        """Get the given misread_type_message about the name of a type at loc in a pattern, or None if the rest of its case uses the
+        name, as in 'case (Leaf, x): return Leaf, x', since then it could be meant to be what the pattern matches."""
+        if misread_type is not None and misread_type[2][0] == "type pattern" and name in self.get_code_names(case_text_after(original, loc + len(name))):
+            return None
+        return misread_type
+
     def misread_type_message(self, original, loc, name):
         """misread_type_message, with what's known about what the given name means."""
         is_other_type = name in self.outer_union_variant_names or name in self.outer_type_alias_types
-        return misread_type_message(original, loc, name, self.outer_data_type_fields, is_other_type)
+        misread_type = misread_type_message(original, loc, name, self.outer_data_type_fields, is_other_type)
+        return misread_type if name in builtin_type_names else self.unless_used_in_case(original, loc, name, misread_type)
 
     def warn_irrefutable_case(self, original, loc, endpoint, msg, ln, all_meant):
         """Give the given warning about the irrefutable pattern from loc to endpoint, where all_meant has what it was probably meant to
