@@ -4030,6 +4030,12 @@ def kept(xs):
             "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        return fs",
             "def f(xs):\n    for x in xs:\n        for y in xs:\n            fs.append(=> x)\n        return fs",
             "for i in xs:\n    if i:\n        fs.append(=> i)\n    else:\n        continue\n    break",
+            # (where what always ends the loop is another kind of statement, or another clause of the one that it's in)
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        try: return g(x)\n        except ValueError: raise",
+            "def f(xs):\n    for x in xs:\n        try: fs.append(=> x)\n        except ValueError: pass\n        else: return 1",
+            "def f(xs):\n    for x in xs:\n        try: g(x)\n        except ValueError: fs.append(=> x)\n        finally: return 1",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        while True:\n            if g(x): return 1",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        match x:\n            case 1: return 1\n            case [_]: raise ValueError\n            case _: return 1",
             "for i in xs:\n    fs.append(=> i)\n    fs[0]()",
             "for i in xs:\n    fs.append(=> i)\n    g(fs)",
             "for i in xs:\n    fs.append(=> i)\n    fs.clear()",
@@ -6868,6 +6874,8 @@ class C(B):
         ("    global x\n    x = 1\nfinally:\n    x = 2", False),
         ("    x = 1\n    global x\nelse:\n    x = 2", False),
         ("    global x\n    x = 1\nelse:\n    global x\n    x = 2", False),
+        # (where the else clause has one of its own, but only for another name or after what it uses)
+        ("    global x, y\n    x = 1\nelse:\n    global y\n    x = 2", True),
     ):
         global_out = parse("def f(a):\n    try: a()\n    except E:\n" + "\n".join("    " + line for line in global_code.split("\n")), "block")
         assert (global_out.index("global x") < global_out.index("try:")) is is_moved, global_code
