@@ -39,7 +39,7 @@ import warnings
 from contextlib import contextmanager
 from functools import update_wrapper
 from itertools import chain, groupby
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from bisect import bisect_left, bisect_right
 from threading import Lock
 from types import ModuleType
@@ -563,6 +563,7 @@ from coconut.compiler.scoping import (
     LazyListCapturer,
     SuperFinder,
     HandlerDeclarationMover,
+    InlinedCompRenamer,
     NonlocalToGlobal,
     type_comment_regex,
     where_target_prefix,
@@ -1250,6 +1251,7 @@ class Compiler(Grammar, CompilerSettings):
         lambda self: self.iter_calls_proc,
         lambda self: self.super_calls_proc,
         lambda self: self.handler_declarations_proc,
+        lambda self: self.comp_variables_proc,
         lambda self: self.nested_calls_proc,
         # (after everything that looks at what patterns compile to)
         lambda self: self.isinstance_calls_proc,
@@ -2780,7 +2782,7 @@ class Compiler(Grammar, CompilerSettings):
         a copyclosure function. (Its nonlocal statements are only changed in the string, since a where
         statement that the function is in might still rename the variables around it.)"""
         run_code = NonlocalToGlobal(self).change_declarations(code) if "nonlocal" in code else code
-        wrapped = self.wrap_str_of(self.reformat_post_deferred_code_proc(self.handler_declarations_proc(run_code)))
+        wrapped = self.wrap_str_of(self.reformat_post_deferred_code_proc(self.comp_variables_proc(self.handler_declarations_proc(run_code))))
         self.exec_str_code[wrapped[len(strwrapper):-len(unwrapper)]] = code
         return wrapped
 
@@ -10113,6 +10115,28 @@ if TYPE_CHECKING:
             declaration_match = except_match and self.declaration_stmt_regex.search(piece, except_match.end())
             if declaration_match and "else:" in piece[declaration_match.end():]:
                 pieces[i] = HandlerDeclarationMover(self).move_declarations(piece)
+        return "".join(pieces)
+    func_start_regex = lazy_compile_regex(r"\b(?:def|lambda)\b")
+    comp_target_regex = lazy_compile_regex(r"[^\s" + openindent + closeindent + r"][ ]*\bfor ([^\n]+?) in\b")
+
+    def comp_variables_proc(self, inputstring, **kwargs):
+        """Keep comprehensions from breaking other names in the function that they're in on Python 3.12+ (see InlinedCompRenamer)."""
+        if self.outer_ln is not None or " for " not in inputstring:
+            return inputstring
+        pieces = list(self.top_level_blocks(inputstring))
+        for i, piece in enumerate(pieces):
+            # (this takes at least two functions or other comprehensions around or next to the comprehension)
+            if " for " not in piece or piece.count(" for ") + len(self.func_start_regex.findall(piece)) < 3:
+                continue
+            code = self.with_f_str_exprs(piece)
+            counts = Counter(word_regex.findall(code))
+            # (the name has to be a variable of the comprehension, and one from outside of it that's also used outside of it)
+            if any(
+                counts[name] >= 3
+                for target in set(self.comp_target_regex.findall(code))
+                for name in word_regex.findall(target)
+            ):
+                pieces[i] = InlinedCompRenamer(self, None).rename(piece)
         return "".join(pieces)
 
     def nested_calls_proc(self, inputstring, **kwargs):
@@ -21000,20 +21024,17 @@ def {name}({params}):{type_comment}
         func_context = self.current_parsing_context("func", {})
         loc_in_context = self.loc_in_context(loc)
         builder_name = self.get_temp_var("lambda_builder", loc_in_context)
-        locals_var = self.get_temp_var("lambda_locals", loc_in_context)
         refs_var = self.get_temp_var("lambda_refs", loc_in_context)
         self.lambda_builder_names[builder_name] = name
 
         def define_builder(enclosing_names):
             names = sorted(enclosing_names)
-            # that can include names that aren't actually variables of the enclosing lambdas and comprehensions
-            #  (e.g. names in a pattern that the pattern doesn't bind), which is
-            #  why names that aren't local where the function is defined are looked up from there instead; names
-            #  that aren't bound yet there (e.g. the variables of later for clauses) are left unbound, just as they
-            #  are there (the actual code for the function will automatically be added by add_code_before for name)
+            # (they aren't looked up in the locals() from where the function is defined, since InlinedCompRenamer might rename
+            #  them there); names that aren't bound yet there (e.g. the variables of later for clauses) are left unbound, just
+            #  as they are there (the actual code for the function will automatically be added by add_code_before for name)
             builder_ref = builder_name
             builder_code = "".join(
-                ["def " + builder_name + "(" + (locals_var + ", " + refs_var if names else "") + "):\n" + openindent]
+                ["def " + builder_name + "(" + (refs_var if names else "") + "):\n" + openindent]
                 + ([
                     # (type checkers just see all of the variables as Any, without looking at the builder's
                     #  arguments, which they'd otherwise see as those of a method in a class body)
@@ -21021,8 +21042,7 @@ def {name}({params}):{type_comment}
                     " = ".join(names) + " = _coconut.typing.cast(_coconut.typing.Any, None)\n" + closeindent,
                     "else:\n" + openindent,
                 ] + [
-                    "try: " + setname + " = " + locals_var + "[" + repr(setname) + "] if " + repr(setname) + " in " + locals_var
-                    + " else " + refs_var + "()[" + str(i) + "]()\n"
+                    "try: " + setname + " = " + refs_var + "()[" + str(i) + "]()\n"
                     + "except _coconut.NameError: pass\n"
                     for i, setname in enumerate(names)
                 ] + [closeindent] if names else [])
@@ -21033,13 +21053,12 @@ def {name}({params}):{type_comment}
                 if hide_from_type_checkers:
                     builder_code = "if not TYPE_CHECKING:\n" + openindent + builder_code + closeindent
             self.add_code_before[builder_name] = builder_code
-            # locals() only has the variables of the enclosing lambdas and comprehensions that the code where
-            #  it's called refers to, so we refer to all of them in the lambda used to look up non-local names
-            #  (which type checkers can't be shown, since they object to the names that aren't bound yet)
+            # (type checkers can't be shown the lambda that looks up the names, since they object to the ones that aren't
+            #  bound yet)
             self.add_code_before_replacements[builder_name] = (
                 builder_ref + "("
                 + (
-                    "_coconut.locals(), TYPE_CHECKING or (lambda: ("
+                    "TYPE_CHECKING or (lambda: ("
                     + "".join("lambda: " + setname + ", " for setname in names)
                     + "))" if names else ""
                 )
