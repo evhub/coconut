@@ -295,7 +295,6 @@ from coconut.compiler.grammar import (
     left_section_ops,
     partial_arr_concat_handle,
     update_section_item,
-    update_section_handle,
     split_args_list,
     join_match_funcdef,
     get_pos_args,
@@ -521,6 +520,7 @@ from coconut.compiler.util import (
     split_named_def_annotations,
     get_annotation_names,
     is_private_name,
+    mangle_private_names,
     mangled_private_attrs,
     replace_names,
     add_stmt_to_end_of_block,
@@ -1785,7 +1785,7 @@ class Compiler(Grammar, CompilerSettings):
         cls.case_datadef <<= handle_and_manage(
             cls.case_datadef_ref,
             cls.method("case_datadef_handle"),
-            cls.method("class_manage"),
+            cls.method("class_manage", is_union=True),
             include_in_packrat_context=False,
         )
         cls.case_data_variant <<= manage(
@@ -1796,12 +1796,12 @@ class Compiler(Grammar, CompilerSettings):
         cls.union_stmt <<= handle_and_manage(
             cls.union_ref,
             cls.method("union_stmt_handle"),
-            cls.method("class_manage"),
+            cls.method("class_manage", is_union=True),
             include_in_packrat_context=False,
         )
         cls.nested_union <<= manage(
             cls.union_ref,
-            cls.method("union_variant_manage"),
+            cls.method("union_variant_manage", is_union=True),
             include_in_packrat_context=False,
         )
         cls.union_data_variant <<= handle_and_manage(
@@ -1833,6 +1833,11 @@ class Compiler(Grammar, CompilerSettings):
             cls.inherit_testlist_ref,
             cls.method("class_bases_manage"),
             include_in_packrat_context=False,
+        )
+
+        cls.match_arg_default <<= manage_evaluation(
+            cls.match_arg_default_ref,
+            cls.method("match_arg_default_manage"),
         )
 
         # handle parsing_context for function definitions
@@ -2092,6 +2097,8 @@ class Compiler(Grammar, CompilerSettings):
 
         # handle all string atoms with string_atom_handle
         cls.implicit_partial_chain <<= attach(cls.implicit_partial_chain_tokens, cls.method("implicit_partial_handle"))
+        cls.update_section <<= attach(cls.update_section_tokens, cls.method("update_section_handle"))
+        cls.update_section_in_backticks <<= attach(cls.update_section_in_backticks_tokens, cls.method("update_section_handle"))
         cls.update_section_arg <<= attach(cls.update_section_tokens, cls.method("update_section_arg_handle"))
         cls.methodcaller_call_args <<= attach(cls.methodcaller_call_args_ref, cls.method("methodcaller_call_args_handle"))
         cls.string_atom <<= attach(cls.string_atom_ref, cls.method("string_atom_handle"))
@@ -10862,7 +10869,7 @@ if TYPE_CHECKING:
                 raise CoconutInternalException("invalid op partial tokens in pipe_item", inner_toks)
         elif "update" in tokens:
             path, op, value = tokens
-            return "update", (update_section_item(tokens), (path, op, value))
+            return "update", (update_section_item(tokens, self.mangle_attr), (path, op, value))
         elif "arr concat partial" in tokens:
             inner_toks, = tokens
             if "left arr concat partial" in inner_toks:
@@ -11574,7 +11581,7 @@ if TYPE_CHECKING:
             elif name == "right arr concat partial":
                 return partial_arr_concat_handle(item)
             elif name == "update":
-                return update_section_handle(item)
+                return self.update_section_handle(item)
             elif name == "await":
                 raise CoconutDeferredSyntaxError("await in pipe must have something piped into it", loc)
             elif name == "namedexpr":
@@ -12326,13 +12333,35 @@ if TYPE_CHECKING:
                 return False
         return True
 
+    def mangling_class_name(self):
+        """Get the name of the class that Python mangles private names with in the code that what's being parsed compiles to,
+        or None if it doesn't mangle them there. A class's decorators and base classes aren't in it, but are in the one around
+        it, if any, other than the base classes of a class that compiles to one with type parameters, which Python doesn't
+        mangle any names in."""
+        for cls_context in reversed(self.parsing_context["class"]):
+            if cls_context["evaluated_outside"] is None:
+                name = cls_context["name"]
+                # (the with: block of a union is the body of its base class)
+                return union_base_prefix + name if name is not None and cls_context["is_union"] else name
+            elif cls_context["evaluated_outside"] == "generic bases":
+                return None
+        return None
+
+    def mangle_attr(self, dotted_name):
+        """Get what Python calls the given (possibly dotted) attribute in code here, for where Coconut compiles it to a string, so
+        that (.__x)(self) means self.__x."""
+        if "__" not in dotted_name:
+            return dotted_name
+        cls_name = self.mangling_class_name()
+        return dotted_name if cls_name is None else mangle_private_names(dotted_name, cls_name)
+
     def is_lambda_safe_attr_path(self, name):
         """Determine whether the given dotted attribute path can be accessed the same way in a lambda as with attrgetter."""
         return all(
             plain_name_regex.match(part)
             and part not in self.unsafe_attr_names
-            # (private names would be mangled in a lambda in a class body, but not in attrgetter/methodcaller)
-            and not (part.startswith("__") and not part.endswith("__"))
+            # (outside of classes, type checkers don't see anything different for private names)
+            and not (is_private_name(part) and self.mangle_attr(part) == part)
             for part in name.split(".")
         )
 
@@ -12378,7 +12407,7 @@ if TYPE_CHECKING:
     def implicit_partial_handle(self, tokens):
         """Process attribute access, method call, and/or indexing implicit partials (e.g. .a, .m(x), .[0], or .a[0].m(x))."""
         steps = implicit_partial_split(tokens)
-        runtime = implicit_partial_runtime(implicit_partial_pieces(steps))
+        runtime = implicit_partial_runtime(implicit_partial_pieces(steps), self.mangle_attr)
         # type checkers see the equivalent lambda, which gets its argument's type from the context (e.g. in xs |> map$(.x)),
         #  rather than attrgetter/methodcaller, which return Any; but the runtime keeps attrgetter/methodcaller (and
         #  itemgetter, Coconut's own indexing objects, and compositions of those), which (unlike lambdas) can be pickled, as
@@ -12470,9 +12499,13 @@ if TYPE_CHECKING:
             return None
         return "lambda _coconut_upd_obj, " + ", ".join(params) + ": (" + ", ".join(checks) + ",)"
 
+    def update_section_handle(self, tokens):
+        """Process update sections (.<path> <op> <value>)."""
+        return "_coconut_updater(" + update_section_item(tokens, self.mangle_attr) + ")"
+
     def update_section_arg_handle(self, tokens):
         """Process update sections that are the only argument to a function call (e.g. map$(.hp -= 1))."""
-        runtime = update_section_handle(tokens)
+        runtime = self.update_section_handle(tokens)
         path, op, value = tokens
         check = self.update_check_lambda([(path, op, value)])
         # as with attribute access implicit partials (see implicit_partial_handle), type checkers see a lambda, which gets its
@@ -12490,7 +12523,7 @@ if TYPE_CHECKING:
             if self.use_mypy_types else
             "((lambda _coconut_obj: _coconut_update(_coconut_obj, {update}, _coconut_check={check})) if TYPE_CHECKING else {runtime})"
         ).format(
-            update=self.choose_obj_lambdas(update_section_item(tokens), for_type_checkers=True),
+            update=self.choose_obj_lambdas(update_section_item(tokens, self.mangle_attr), for_type_checkers=True),
             check=check,
             runtime=self.choose_obj_lambdas(runtime, for_type_checkers=False),
         )
@@ -25489,8 +25522,8 @@ else:
         return None
 
     @contextmanager
-    def class_manage(self, original, loc, item):
-        """Manage the class parsing context."""
+    def class_manage(self, original, loc, item, is_union=False):
+        """Manage the class parsing context. is_union is for the class that a union is, whose body is its with: block."""
         cls_stack = self.parsing_context["class"]
         if cls_stack:
             cls_context = cls_stack[-1]
@@ -25505,7 +25538,10 @@ else:
         cls_stack.append({
             "name_prefix": name_prefix,
             "name": None,
+            "is_union": is_union,
             "in_method": False,
+            # set to what's being parsed while that's something in the class's definition that's evaluated outside of it
+            "evaluated_outside": None,
             "loc": loc,
         })
         try:
@@ -25523,14 +25559,36 @@ else:
         """Manage the base classes (and keyword arguments) of a class, which, unlike its decorators, can use its type
         parameters, so they still see its scope, but what they assign is assigned in the scope that the class is in."""
         scope = self.current_parsing_context("scope")
+        cls_context = self.current_parsing_context("class")
         scope["assigns_to"] = scope["parent"]
+        cls_context["evaluated_outside"] = "generic bases" if self.is_generic_class(cls_context) else "bases"
         try:
             yield
         finally:
             del scope["assigns_to"]
+            cls_context["evaluated_outside"] = None
+
+    def is_generic_class(self, cls_context):
+        """Whether the class with the given context, which is the innermost one being parsed, compiles to one with type parameters,
+        as in 'class A[T]', which it can only do on 3.12+."""
+        return cls_context.get("variant_of_generic", False) or bool(self.current_parsing_context("typevars")["own_type_params"])
 
     @contextmanager
-    def union_variant_manage(self, original, loc, item):
+    def match_arg_default_manage(self, original, loc, item):
+        """Manage the default of a parameter in a pattern-matching function, or in the pattern of a match data, where it
+        compiles to code that goes before the class."""
+        cls_context = self.current_parsing_context("class")
+        if cls_context is None or cls_context["in_method"] or cls_context["evaluated_outside"] is not None:
+            yield
+        else:
+            cls_context["evaluated_outside"] = "default"
+            try:
+                yield
+            finally:
+                cls_context["evaluated_outside"] = None
+
+    @contextmanager
+    def union_variant_manage(self, original, loc, item, is_union=False):
         """Manage the class parsing context for the variants of unions (and case data), which are
         defined alongside their base class rather than inside of it."""
         # variants are defined in the scope enclosing the union,
@@ -25540,9 +25598,12 @@ else:
         outer_class = cls_stack.pop() if cls_stack else None
         outer_scope = scope_stack.pop() if scope_stack else None
         variant_class = None
+        # (the variants of a union with type parameters have them too)
+        is_generic = outer_class is not None and self.is_generic_class(outer_class)
         try:
-            with self.class_manage(original, loc, item):
+            with self.class_manage(original, loc, item, is_union=is_union):
                 variant_class = self.current_parsing_context("class")
+                variant_class["variant_of_generic"] = is_generic
                 # names visible in the union (e.g. its type parameters) are visible in its variants
                 variant_scope = self.current_parsing_context("scope")
                 if outer_scope is not None and outer_scope["all_vars"] is not None and variant_scope["all_vars"] is not None:

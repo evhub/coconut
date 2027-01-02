@@ -2764,6 +2764,8 @@ which are for the [`matches`](#matches) operator. For infix functions, `<name>` 
 
 Attribute accesses, method calls, indexes, and iterator indexes can be chained in any order and any number, as in `.name.strip().lower()`, `.items[0].price`, or `.get("xs")$[0]`: the implicit partial applies each of them to its argument in turn, such that `(.a[0].b(x))(obj)` is `obj.a[0].b(x)`. As with a single method call or index, the method arguments and indexes are evaluated when the implicit partial is created, not each time it's called.
 
+In a class, [private names](https://docs.python.org/3/reference/expressions.html#private-name-mangling) work the same way in implicit partials (and in [update sections](#update-sections)) as in any other attribute access: inside `class A`, `(.__x)(obj)` is `obj.__x`, which Python makes `obj._A__x`.
+
 Note that only a method named in the chain can be called: a call right after another call or after an index, as in `.method(x)(y)` or `.[0](x)`, is a syntax error, since it would look like calling the implicit partial itself (which is what `(.method(x))(y)` does). To call what a method call or an index returns, use an [implicit lambda](#implicit-lambdas) instead, as in `(=> _.method(x)(y))`. Likewise, nothing else that can come after an expression, such as [partial application](#partial-application) with `$` or a [`None`-aware operator](#other-none-aware-operators) like `?.`, can go in an implicit partial.
 
 Since an attribute access or indexing implicit partial is a function, an operator applied to one applies to the function itself, not to what it returns:
