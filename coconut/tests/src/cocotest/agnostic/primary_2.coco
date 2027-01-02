@@ -4124,7 +4124,10 @@ def primary_test_2_part_2() -> bool:
             return ys, map((. + x), xs) |> list, (def () => x)()
         def outer_in_gen() = list(([(=> x)() for x in xs], x) for _ in xs)
         def nested() = [[x for x in xs] + [x for _ in xs] for _ in (0,)]
-        return (coalesced(), coalesced_set(), coalesced_dict(), stmt_lambdas(), outer_in_lambda(), outer_in_gen(), nested())
+        def in_default():
+            def default_func(ys=[1 for x in xs]) = ys
+            return default_func(), (def () => x)()
+        return (coalesced(), coalesced_set(), coalesced_dict(), stmt_lambdas(), outer_in_lambda(), outer_in_gen(), nested(), in_default())
     assert comps_in_func(5, [1, 2]) == (
         ([1, 2], 5),
         (s{1, 2}, 5),
@@ -4133,6 +4136,7 @@ def primary_test_2_part_2() -> bool:
         ([2, 4], [6, 7], 5),
         [([1, 2], 5), ([1, 2], 5)],
         [[1, 2, 5, 5]],
+        ([1, 1], 5),
     )
     def nested_comps(x) = [[x for x in (1, 2)] + [x for _ in (0,)] for _ in (0,)]
     assert nested_comps(5) == [[1, 2, 5]]

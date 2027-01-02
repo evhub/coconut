@@ -95,6 +95,7 @@ from coconut.constants import (
     match_to_kwargs_var,
     new_to_old_stdlib,
     reserved_prefix,
+    comp_var_prefix,
     anon_namedtuple_type_prefix,
     function_match_error_var,
     legal_indent_chars,
@@ -10132,6 +10133,8 @@ if TYPE_CHECKING:
 
     func_start_regex = lazy_compile_regex(r"\b(?:def|lambda)\b")
     comp_target_regex = lazy_compile_regex(r"[^\s" + openindent + closeindent + r"][ ]*\bfor ([^\n]+?) in\b")
+    other_scope_regex = lazy_compile_regex(r"\blambda\b|\bfor\b")
+    def_line_regex = lazy_compile_regex(r"(?:async[ ]+)?def\b")
 
     def comp_variables_proc(self, inputstring, **kwargs):
         """Keep comprehensions from breaking other names in the function that they're in on Python 3.12+ (see InlinedCompRenamer)."""
@@ -10139,19 +10142,91 @@ if TYPE_CHECKING:
             return inputstring
         pieces = list(self.top_level_blocks(inputstring))
         for i, piece in enumerate(pieces):
-            # (this takes at least two functions or other comprehensions around or next to the comprehension)
-            if " for " not in piece or piece.count(" for ") + len(self.func_start_regex.findall(piece)) < 3:
-                continue
-            code = self.with_f_str_exprs(piece)
-            counts = Counter(word_regex.findall(code))
-            # (the name has to be a variable of the comprehension, and one from outside of it that's also used outside of it)
-            if any(
-                counts[name] >= 3
-                for target in set(self.comp_target_regex.findall(code))
-                for name in word_regex.findall(target)
-            ):
-                pieces[i] = InlinedCompRenamer(self, None).rename(piece)
+            num_comps = piece.count(" for ")
+            # (see names_comps_might_break for why it takes this many; this is enough to rule out most blocks)
+            if num_comps > 1 or num_comps and len(self.func_start_regex.findall(piece)) > 1:
+                shown_piece = self.with_f_str_exprs(piece)
+                names = self.names_comps_might_break(shown_piece)
+                if names:
+                    pieces[i] = self.rename_comp_variables(piece, shown_piece, names)
         return "".join(pieces)
+
+    # (anything that the lines around it might depend on, or that has more than one line in it, isn't a simple line)
+    simple_line_regex = lazy_compile_regex(
+        r"([" + openindent + closeindent + r" ]*)(?!(?:if|elif|else|for|while|with|try|except|finally|def|class|async|match|case)\b|@)"
+        r"[^" + openindent + closeindent + r"\n]*[^" + openindent + closeindent + r"\n: ]([" + openindent + closeindent + r" ]*)\Z"
+    )
+
+    def rename_comp_variables(self, piece, shown_piece, names):
+        """Use InlinedCompRenamer on the given top-level block, where only the given names might need it, given the version of it with its
+        f-strings' expressions. Only goes through the lines with those names, and those that are needed to know what scope they're in."""
+        lines = piece.split("\n")
+        shown_lines = shown_piece.split("\n")
+        if len(lines) != len(shown_lines):
+            return InlinedCompRenamer(self, None).rename(piece)
+        names_regex = compile_regex(r"(?<!\w)(?:" + comp_var_prefix + r"(?:\d+_)?)?(?:" + "|".join(sorted(names)) + r")(?!\w)", re.U)
+        new_lines = []
+        for line, shown_line in zip(lines, shown_lines):
+            if not names_regex.search(shown_line):
+                simple_line = self.simple_line_regex.match(line)
+                if simple_line:
+                    line = simple_line.group(1) + "pass" + simple_line.group(2)
+            new_lines.append(line)
+        renamed_lines = InlinedCompRenamer(self, None).rename("\n".join(new_lines)).split("\n")
+        internal_assert(len(renamed_lines) == len(lines), "renaming comprehension variables changed the number of lines", (piece, renamed_lines))
+        return "\n".join(
+            line if renamed_line == new_line else renamed_line
+            for line, new_line, renamed_line in zip(lines, new_lines, renamed_lines)
+        )
+
+    def names_comps_might_break(self, code):
+        """Get the names of the variables of comprehensions in the given top-level block that might need InlinedCompRenamer, which takes much
+        longer to find out for sure.
+
+        For that, the comprehension has to be in a function in another function, or on the same line as a lambda or another
+        comprehension, and its variable has to be used outside of it, both in that function or line and outside of that."""
+        found_names = set()
+        counts = None
+        # [(how indented the def is, [the names of the variables of the comprehensions directly in it], [its lines])]
+        defs = []
+        level = 0
+        for line in code.split("\n"):
+            stripped = line.lstrip(openindent + closeindent + " ")
+            indents = line[:len(line) - len(stripped)]
+            level += indents.count(openindent) - indents.count(closeindent)
+            if stripped:
+                while defs and level <= defs[-1][0]:
+                    self.find_names_def_might_break(defs, counts, found_names)
+                    defs.pop()
+                for _, _, lines in defs:
+                    lines.append(stripped)
+                if self.def_line_regex.match(stripped):
+                    defs.append((level, [], [stripped]))
+                if " for " in stripped:
+                    targets = self.comp_target_regex.findall(stripped)
+                    if targets:
+                        if counts is None:
+                            counts = Counter(word_regex.findall(code))
+                        names = [name for target in targets for name in word_regex.findall(target) if counts[name] >= 3]
+                        if names:
+                            if len(self.other_scope_regex.findall(stripped)) > 1:
+                                line_counts = Counter(word_regex.findall(stripped))
+                                found_names.update(name for name in names if 1 < line_counts[name] < counts[name])
+                            # (what's in the defaults of a def is in the function around it)
+                            for _, def_names, _ in defs[-2 if self.def_line_regex.match(stripped) else -1:]:
+                                def_names.extend(names)
+            level += line[len(indents):].count(openindent) - line[len(indents):].count(closeindent)
+        while defs:
+            self.find_names_def_might_break(defs, counts, found_names)
+            defs.pop()
+        return found_names
+
+    def find_names_def_might_break(self, defs, counts, found_names):
+        """Add the names_comps_might_break for the comprehensions directly in the last of the given defs to found_names."""
+        _, names, lines = defs[-1]
+        if len(defs) > 1 and names:
+            def_counts = Counter(word_regex.findall("\n".join(lines)))
+            found_names.update(name for name in names if 1 < def_counts[name] < counts[name])
 
     def nested_calls_proc(self, inputstring, **kwargs):
         """Show type checkers what they can check in a reasonable amount of time where there are nested calls (see
