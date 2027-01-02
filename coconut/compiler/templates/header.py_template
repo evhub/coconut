@@ -6058,32 +6058,46 @@ def _coconut_expand_arr(arr, new_dims):
     for _ in _coconut.range(new_dims):
         arr = [arr]
     return arr
+def _coconut_numbers_to_arrs(xp, arrs, new_arrs):
+    """Give any of new_arrs, which are arrs as arrays from xp, that are just a Python number the type of the others if it fits, as xp's own operators do."""
+    numbers = {empty_dict}
+    for i, a in _coconut.enumerate(arrs):
+        while a.__class__ is _coconut.list and _coconut.len(a) == 1:
+            a = a[0]
+        if _coconut.isinstance(a, (_coconut.int, _coconut.float, _coconut.complex)) and not _coconut.isinstance(a, _coconut.bool) and _coconut_get_base_module(a) not in _coconut.numpy_modules:
+            numbers[i] = a
+    if not numbers:
+        return
+    min_num, max_num = -_coconut.float("inf"), _coconut.float("inf")
+    try:
+        dtype = xp.result_type(*[numbers[i] * 0 if i in numbers else new_arrs[i].dtype for i in _coconut.range(_coconut.len(arrs))]){COMMENT.before_v2_numpys_result_type_also_depends_on_the_values}
+        for get_info in (xp.iinfo, xp.finfo):
+            try:
+                info = get_info(dtype)
+                min_num, max_num = _coconut.int(info.min), _coconut.int(info.max)
+            except _coconut.Exception:{COMMENT.since_it_isnt_that_kind_of_type}
+                pass
+        for i, a in numbers.items():
+            if a * 0 != 0 or min_num <= a.real <= max_num and min_num <= a.imag <= max_num:{COMMENT.infinities_and_nans_always_fit}
+                new_arrs[i] = xp.asarray(arrs[i], dtype=dtype)
+    except _coconut.Exception:{COMMENT.such_as_for_arrays_of_strings}
+        pass
 def _coconut_broadcast_arrs(xp, arrs, axis):
     """Make arrs into arrays from xp that it can concatenate along axis, broadcasting them if they aren't already. Leaves xarray objects and any arrays that can't be broadcast as they are."""
     to_arr = _coconut.getattr(xp, "asanyarray", xp.asarray)
     new_arrs = [a if _coconut_get_base_module(a) in _coconut.xarray_modules else to_arr(a) for a in arrs]
+    _coconut_numbers_to_arrs(xp, arrs, new_arrs)
     shapes = [_coconut.tuple(a.shape) for a in new_arrs]
-    if _coconut.len(_coconut.set([(shape[:axis], shape[axis + 1:], _coconut.len(shape)) for shape in shapes])) == 1:
-        return new_arrs
-    ndim = _coconut.max(_coconut_map_iter(_coconut.len, shapes))
-    shapes = [(1,) * (ndim - _coconut.len(shape)) + shape for shape in shapes]
-    sizes = [_coconut.next((shape[i] for shape in shapes if shape[i] != 1), 1) for i in _coconut.range(ndim)]
-    new_shapes = [_coconut.tuple(sizes[i] if n == 1 and i != axis else n for i, n in _coconut.enumerate(shape)) for shape in shapes]
-    numbers = {empty_dict}{COMMENT.from_the_indices_of_arrs_to_the_Python_number_there_if_it_is_one__which_gets_the_type_of_the_arrays}
-    for i, a in _coconut.enumerate(arrs):
-        while a.__class__ is _coconut.list and _coconut.len(a) == 1:
-            a = a[0]
-        if _coconut.isinstance(a, (_coconut.int, _coconut.float, _coconut.complex)) and _coconut_get_base_module(a) not in _coconut.numpy_modules:
-            numbers[i] = a
-    dtype = xp.result_type(*[numbers.get(i, a.dtype) for i, a in _coconut.enumerate(new_arrs)])
-    for i, a in _coconut.enumerate(new_arrs):
-        if i in numbers:
-            a = xp.asarray(numbers[i], dtype=dtype)
-        if _coconut_get_base_module(a) not in _coconut.xarray_modules:
-            new_arrs[i] = xp.broadcast_to(a if i in numbers else xp.reshape(a, shapes[i]), new_shapes[i])
+    if _coconut.len(_coconut.set([(shape[:axis], shape[axis + 1:], _coconut.len(shape)) for shape in shapes])) > 1:
+        ndim = _coconut.max(_coconut_map_iter(_coconut.len, shapes))
+        shapes = [(1,) * (ndim - _coconut.len(shape)) + shape for shape in shapes]
+        sizes = [_coconut.next((shape[i] for shape in shapes if shape[i] != 1), 1) for i in _coconut.range(ndim)]
+        for i, shape in _coconut.enumerate(shapes):
+            if _coconut_get_base_module(new_arrs[i]) not in _coconut.xarray_modules:
+                new_arrs[i] = xp.broadcast_to(xp.reshape(new_arrs[i], shape), _coconut.tuple(sizes[j] if n == 1 and j != axis else n for j, n in _coconut.enumerate(shape)))
     return new_arrs
 def _coconut_concatenate(arrs, axis, missing_dims=()):
-    """Concatenate arrs, which have to have the same number of dimensions, except that, if they're lists, missing_dims is how many more they each need, along axis."""
+    """Concatenate arrs along axis, where missing_dims is how many more dimensions they each need to have the same number, which only matters for lists."""
     for a in arrs:
         if _coconut.hasattr(a.__class__, "__matconcat__"):
             return a.__class__.__matconcat__(arrs, axis=axis)
@@ -6107,9 +6121,13 @@ def _coconut_concatenate(arrs, axis, missing_dims=()):
         return _coconut.numpy.concatenate(_coconut_broadcast_arrs(_coconut.numpy, arrs, axis), axis=axis)
     if not axis:
         return _coconut.list(_coconut.itertools.chain.from_iterable(arrs))
+    arrs = _coconut.list(arrs)
     for i, num_dims in _coconut.enumerate(missing_dims):
         for _ in _coconut.range(num_dims):
             arrs[i] = _coconut.itertools.repeat(arrs[i])
+    lens = _coconut.set(_coconut_get_len(a) for a in arrs if a.__class__ is not _coconut.itertools.repeat)
+    if _coconut.len(lens) == 2 and 1 in lens and None not in lens:{COMMENT.otherwise_either_nothing_needs_to_be_repeated_or_the_lengths_dont_fit}
+        arrs = [_coconut.itertools.repeat(a[0]) if a.__class__ is not _coconut.itertools.repeat and _coconut.len(a) == 1 else a for a in arrs]
     return [_coconut_concatenate(rows, axis - 1) for rows in _coconut.zip(*arrs)]
 def _coconut_arr_concat_op(dim, *arrs):
     """Coconut multi-dimensional array concatenation operator."""

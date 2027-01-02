@@ -13114,9 +13114,27 @@ def test_numpy() -> bool:
     check_lit([singles ; 0.5 ;; 1], [[1, 2, 0.5], [3, 4, 0.5], [1, 1, 1]], "f4")
     check_lit([A ; 0.5], [[1, 2, 0.5], [3, 4, 0.5]], float)
     check_lit([singles ; np.float64(0.5)], [[1, 2, 0.5], [3, 4, 0.5]], float)
+    single = singles[0]
+    check_lit([single ; 0], [1, 2, 0], "f4")
+    check_lit([0.5 ; single ; 1], [0.5, 1, 2, 1], "f4")
+    check_lit([np.array([1, 2], dtype="i1") ; 3], [1, 2, 3], "i1")
+    check_lit([single ; 3, 4], [1, 2, 3, 4], float)
+    check_lit([single ; True], [1, 2, 1], "f4")
+    check_lit([single ; 1j], [1, 2, 1j], "c8")
+    #   (if they fit in it)
+    check_lit([np.array([1, 2], dtype="i1") ; 300], [1, 2, 300], int)
+    check_lit([np.array([1, 2], dtype="u1") ; -1], [1, 2, -1], int)
+    check_lit([single ; 1e300], [1, 2, 1e300], float)
+    check_lit([singles ; 1e300], [[1, 2, 1e300], [3, 4, 1e300]], float)
+    check_lit([single ; float("-inf")], [1, 2, float("-inf")], "f4")
+    check_lit([np.array(["a"]) ; 1], ["a", "1"], np.concatenate([np.array(["a"]), [1]]).dtype)
     #  (and lists do the same)
     A_list = A.tolist()
     assert [A_list ; 0] == [[1, 2, 0], [3, 4, 0]] and [0 ; A_list ; 5, 6] == [[0, 1, 2, 5, 6], [0, 3, 4, 5, 6]]
+    assert [A_list ; [[7]]] == [[1, 2, 7], [3, 4, 7]] and [[[7]] ; A_list ; 0] == [[7, 1, 2, 0], [7, 3, 4, 0]]
+    assert [A_list ;; [[7]]] == [[1, 2], [3, 4], [7]] and [[[7]] ; [[8]]] == [[7, 8]]
+    assert [[A_list, A_list] ; A_list ; [[[9]]]] == [[[1, 2, 1, 2, 9], [3, 4, 3, 4, 9]]] * 2
+    assert [[A_list, A_list] ;; 9] == [[[1, 2], [3, 4], [9]]] * 2
     rows: Any = [[v, v] ; 0]
     assert rows |> map$(.tolist()) |> list == [[5, 6, 0]] * 2
     for bad_lit in (=> [A ;; 1, 2, 3], => [A ; np.array([1;; 2;; 3])], => [A ;; D[:, :, :1] ; 1 ; 2]):
