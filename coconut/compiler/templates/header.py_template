@@ -6068,15 +6068,17 @@ def _coconut_numbers_to_arrs(xp, arrs, new_arrs):
             numbers[i] = a
     if not numbers:
         return
-    min_num, max_num = -_coconut.float("inf"), _coconut.float("inf")
     try:
         dtype = xp.result_type(*[numbers[i] * 0 if i in numbers else new_arrs[i].dtype for i in _coconut.range(_coconut.len(arrs))]){COMMENT.before_v2_numpys_result_type_also_depends_on_the_values}
         for get_info in (xp.iinfo, xp.finfo):
             try:
                 info = get_info(dtype)
                 min_num, max_num = _coconut.int(info.min), _coconut.int(info.max)
+                break
             except _coconut.Exception:{COMMENT.since_it_isnt_that_kind_of_type}
                 pass
+        else:{COMMENT.such_as_strings_which_older_numpys_could_make_too_short_for_the_numbers}
+            return
         for i, a in numbers.items():
             if a * 0 != 0 or min_num <= a.real <= max_num and min_num <= a.imag <= max_num:{COMMENT.infinities_and_nans_always_fit}
                 new_arrs[i] = xp.asarray(arrs[i], dtype=dtype)
