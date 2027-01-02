@@ -133,6 +133,16 @@ def copyclosure_test() -> bool:
         return c + offset
     offset = 0
     assert destructures({"a": [1, 2], "b": 3}) == 11
+    # (it copies the variables of a where block even directly in a class body, where no other function can see them)
+    class WhereInClass:
+        res = (add_y(1), add_z(1), later(1)) where:
+            y = 2
+            copyclosure def add_y(x) = x + y
+            z = 3
+            add_z = copyclosure def (x) => x + y + z
+            copyclosure def later(x) = [x + z for _ in range(1)][0]
+            z = 4
+    assert WhereInClass.res == (3, 6, 4), WhereInClass.res
     return True
 
 

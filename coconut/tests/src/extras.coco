@@ -4002,6 +4002,11 @@ def kept(xs):
             "async def f(xs):\n    async for x in xs:\n        fs.append(=> x)",
             "for i in xs:\n    fs.append(=> i)\nelse:\n    print(fs)",
             "for i in xs:\n    fs.append(=> (def y => y + i))",
+            "for i in xs:\n    try: fs.append(=> i)\n    except ValueError: break",
+            "for i in xs:\n    try: g(i)\n    except ValueError: fs.append(=> i)\n    else: break",
+            "for i in xs:\n    fs.append(=> i)\n    while True:\n        if g(i): break",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        match x:\n            case 1: return 1\n            case [_]: pass\n            case _: return 2",
+            "def f(xs):\n    for x in xs:\n        fs.append(=> x)\n        match x:\n            case 1: return 1\n            case [_]: return 2",
         ):
             # (not every target has the syntax)
             if target != "3.8" and (":=" in code or "async" in code):
