@@ -7728,6 +7728,7 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
                 assert_output=mypy_snip_err,
                 check_errors=False,
                 check_type_errors=False,
+                expect_retcode=1,
             )
 
         def test_sys_mypy_snip(self):
@@ -7736,6 +7737,7 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
                 assert_output=mypy_snip_err,
                 check_errors=False,
                 check_type_errors=False,
+                expect_retcode=1,
             )
 
         def test_no_wrap_mypy_snip(self):
@@ -7744,6 +7746,7 @@ print(blocking_pkg.x, blocking_pkg.mod.x)
                 assert_output=mypy_snip_err,
                 check_errors=False,
                 check_type_errors=False,
+                expect_retcode=1,
             )
 
         def test_mypy_match_bindings(self):
@@ -9559,6 +9562,16 @@ from .missing import *
                     assert not os.path.exists(os.path.join(run_dir, "out", "own.py")), os.listdir(run_dir)
         finally:
             shutil.rmtree(run_dir)
+
+    def test_run_folder_output(self):
+        # running a folder compiles and shows its __main__ only once
+        with using_temp_files({"app/__main__.coco": "import mod\nprint(mod.x)\n", "app/mod.coco": "x = 'ran'\n"}) as temp_dir:
+            for args, expected_start in (([], "Compil"), ([], "Left unchanged"), (["--force"], "Compil")):
+                stdout, stderr, retcode = call_output(["coconut", "app", "--run"] + args, cwd=temp_dir, color=False)
+                lines = "".join(stdout).splitlines()
+                assert retcode == 0 and lines.pop() == "ran", (stdout, stderr)
+                assert len(lines) == (2 if expected_start == "Left unchanged" else 4), (lines, stderr)
+                assert all(line.startswith(expected_start) for line in lines), (lines, stderr)
 
     def test_run_warnings(self):
         sources = {
@@ -11845,6 +11858,7 @@ if __name__ == "__main__":
             shutil.rmtree(format_dir)
 
     def test_project_config(self):
+        from coconut.exceptions import CoconutException
         from coconut.project_config import parse_table, _fallback_parse_table, find_project_config, load_project_config
         toml_text = (
             '[project]\nname = "pkg"\n\n'
@@ -11857,6 +11871,27 @@ if __name__ == "__main__":
         # (without a TOML library, an array of tables ends the table before it too)
         assert _fallback_parse_table(toml_text + "\n[[tool.mypy.overrides]]  # comment\nmodule = ['a']\n", ("tool", "coconut"), "<test>") == expected
         assert parse_table("[project]\n", ("tool", "coconut")) == {}
+        for table_toml, expected_table in [
+            ("tool.coconut.strict = true", {"strict": True}),
+            ('tool.coconut = {strict = true, target = "3.1, 0"}  # comment', {"strict": True, "target": "3.1, 0"}),
+            ("[tool]\ncoconut.strict = true\ncoconut.line-length = 80\n[tool.other]\npure = true", {"strict": True, "line-length": 80}),
+            ("[tool]\ncoconut = { strict = false }", {"strict": False}),
+            ("[tool . \"coconut\"]\n'strict' = true", {"strict": True}),
+            ("tool.other.x = [1,\n2]\n\"tool\".coconut.pure = true", {"pure": True}),
+            ("tool.coconut = {}", {}),
+            ("tool = {other = {x = [1]}}", {}),
+            ("[project]\ntool.coconut.strict = true", {}),
+            ('x = """\ntool.coconut.strict = true\n"""', {}),
+        ]:
+            assert parse_table(table_toml, ("tool", "coconut")) == expected_table, table_toml
+            assert _fallback_parse_table(table_toml, ("tool", "coconut"), "<test>") == expected_table, table_toml
+        for bad_toml in ("tool.coconut.strict = maybe", "tool.coconut = {strict = [1]}", "[tool]\ncoconut = 1", "[tool.coconut]\nstrict"):
+            try:
+                _fallback_parse_table(bad_toml, ("tool", "coconut"), "<test>")
+            except CoconutException as err:
+                assert "could not parse line in [tool.coconut]" in str(err), err
+            else:
+                assert False, bad_toml
 
         proj_dir = tempfile.mkdtemp()
         try:
@@ -11887,7 +11922,6 @@ if __name__ == "__main__":
             bad_line_length_config = os.path.join(proj_dir, "bad_line_length.toml")
             with univ_open(bad_line_length_config, "w") as config_file:
                 config_file.write('[tool.coconut]\nline-length = "100"\n')
-            from coconut.exceptions import CoconutException
             try:
                 load_project_config(bad_line_length_config)
             except CoconutException as err:

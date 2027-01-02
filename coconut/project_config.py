@@ -58,52 +58,125 @@ deprecated_project_config_keys = {
 # PARSING:
 # -----------------------------------------------------------------------------------------------------------------------
 
+_key_regex_str = r"""(?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*')"""
+_dotted_key_regex_str = _key_regex_str + r"(?:\s*\.\s*" + _key_regex_str + r")*"
+
 # (group 1 is only there for an array of tables, such as [[tool.mypy.overrides]])
-_table_header_regex = re.compile(r"^\s*(\[)?\[\s*([^\[\]]+?)\s*\](?(1)\])\s*(?:#.*)?$")
-_key_value_regex = re.compile(r"""^\s*([A-Za-z0-9_-]+|"[^"]*"|'[^']*')\s*=\s*(.*?)\s*$""")
-_simple_value_regex = re.compile(r"""^(true|false|[+-]?\d+|"(?:[^"\\]|\\.)*"|'[^']*')\s*(?:#.*)?$""")
+_table_header_regex = re.compile(r"^\s*(\[)?\[\s*(" + _dotted_key_regex_str + r")\s*\](?(1)\])\s*(?:#.*)?$")
+_key_value_regex = re.compile(r"\s*(" + _dotted_key_regex_str + r")\s*=\s*")
+_simple_value_regex = re.compile(r"""(?:true|false|[+-]?\d+|"(?:[^"\\]|\\.)*"|'[^']*')(?![\w.+\-"'])""")
+_line_end_regex = re.compile(r"\s*(?:#.*)?$")
 
 
-def _parse_simple_value(raw):
-    """Parse a TOML boolean, integer, or single-line string."""
-    match = _simple_value_regex.match(raw)
-    if not match:
-        return None, False
-    value = match.group(1)
+def _parse_simple_value(value):
+    """Parse a TOML boolean, integer, or single-line string (or raise a ValueError)."""
     if value == "true":
-        return True, True
+        return True
     if value == "false":
-        return False, True
+        return False
     if value.startswith('"'):
-        try:
-            return json.loads(value), True
-        except ValueError:
-            return None, False
+        return json.loads(value)
     if value.startswith("'"):
-        return value[1:-1], True
-    return int(value), True
+        return value[1:-1]
+    return int(value)
+
+
+def _split_dotted_key(key):
+    """Split a TOML key at the dots that aren't in quotes."""
+    return tuple(part.strip("\"'") for part in re.findall(_key_regex_str, key))
+
+
+def _parse_value(line, pos):
+    """Parse the TOML value that starts at the given position in the given line, which has to be simple (see _simple_value_regex) or an
+    inline table of simple values (which becomes a dict). Returns (value, where it ends), or raises a ValueError."""
+    if not line.startswith("{", pos):
+        match = _simple_value_regex.match(line, pos)
+        if match is None:
+            raise ValueError("unsupported value")
+        return _parse_simple_value(match.group(0)), match.end()
+    result = {}
+    sep_regex = re.compile(r"\s*([,}])\s*")
+    if re.compile(r"\{\s*\}").match(line, pos):
+        return result, line.index("}", pos) + 1
+    pos += 1
+    while True:
+        key_match = _key_value_regex.match(line, pos)
+        if key_match is None:
+            raise ValueError("expected a key")
+        value, pos = _parse_value(line, key_match.end())
+        _add_value(result, _split_dotted_key(key_match.group(1)), value)
+        sep_match = sep_regex.match(line, pos)
+        if sep_match is None:
+            raise ValueError("expected a comma")
+        if sep_match.group(1) == "}":
+            return result, sep_match.start(1) + 1
+        pos = sep_match.end()
+
+
+def _add_value(table, keys, value):
+    """Set what's at the given path of keys in the given table to the given value (or raise a ValueError if something already is)."""
+    for key in keys[:-1]:
+        table = table.setdefault(key, {})
+        if not isinstance(table, dict):
+            raise ValueError("not a table")
+    if keys[-1] in table:
+        raise ValueError("duplicate key")
+    table[keys[-1]] = value
 
 
 def _fallback_parse_table(text, table, filepath):
-    """Parse simple key = value pairs in the given table without a TOML library."""
-    header = ".".join(table)
+    """Parse simple key = value pairs in the given table without a TOML library, wherever they are: after the table's header, or, as
+    dotted keys or inline tables, in the tables that it's in."""
     result = {}
-    in_table = False
+    current_table = ()
+    in_string = None  # the quotes of the multi-line string that the line starts in, if any
     for line in text.splitlines():
+        started_in_string = in_string is not None
+        for quotes in re.findall("\"\"\"|'''", line):
+            if in_string is None:
+                in_string = quotes
+            elif in_string == quotes:
+                in_string = None
+        if started_in_string:
+            continue
         header_match = _table_header_regex.match(line)
         if header_match:
-            in_table = not header_match.group(1) and re.sub(r"\s*\.\s*", ".", header_match.group(2)) == header
+            # (nothing in an array of tables can be in the table)
+            current_table = None if header_match.group(1) else _split_dotted_key(header_match.group(2))
             continue
-        if not in_table or not line.strip() or line.strip().startswith("#"):
+        if current_table is None or not line.strip() or line.strip().startswith("#"):
             continue
+        in_table = current_table == table
         kv_match = _key_value_regex.match(line)
-        value, ok = (None, False) if not kv_match else _parse_simple_value(kv_match.group(2))
-        if not ok:
+        keys = current_table if kv_match is None else current_table + _split_dotted_key(kv_match.group(1))
+        # (this is either in the table, or is something that the table is in, or isn't the start of a key)
+        if kv_match is None and not in_table or keys[:len(table)] != table[:len(keys)]:
+            continue
+        try:
+            if kv_match is None:
+                raise ValueError("expected a key")
+            value, end = _parse_value(line, kv_match.end())
+            if not _line_end_regex.match(line, end):
+                raise ValueError("expected the end of the line")
+            for key in table[len(keys):]:
+                if not isinstance(value, dict):
+                    raise ValueError("not a table")
+                value = value.get(key, {})
+            if len(keys) > len(table):
+                _add_value(result, keys[len(table):], value)
+            elif isinstance(value, dict):
+                for key, val in value.items():
+                    _add_value(result, (key,), val)
+            else:
+                raise ValueError("not a table")
+        except ValueError:
+            # (what the table could be in can have anything else in it)
+            if len(keys) < len(table) and table[-1] not in line:
+                continue
             raise CoconutException(
-                "could not parse line in [" + header + "] of " + repr(filepath) + ": " + repr(line.strip()),
+                "could not parse line in [" + ".".join(table) + "] of " + repr(filepath) + ": " + repr(line.strip()),
                 extra="install 'tomli' for full TOML support",
             )
-        result[kv_match.group(1).strip("\"'")] = value
     return result
 
 

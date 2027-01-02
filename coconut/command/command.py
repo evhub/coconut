@@ -881,7 +881,9 @@ class Command(object):
                 dest=processed_dest,
                 package=package,
                 run=True,
-                force=args.force,
+                # (so it's up to date by now, even with --force)
+                force=False,
+                already_compiled=True,
             ))
 
         # compile_path kwargs
@@ -1233,8 +1235,9 @@ class Command(object):
             ln = contents.count(b"\n", 0, getattr(err, "start", 0)) + 1
         raise CoconutSyntaxError(message, ln=ln, filename=shown_path)
 
-    def compile(self, codepath, destpath=None, package=False, run=False, force=False, show_unchanged=True, handling_exceptions_kwargs={}, callback=None, in_package=True, source_dir=None):
-        """Compile a source Coconut file to a destination Python file (source_dir is the directory being compiled that it's in, if any)."""
+    def compile(self, codepath, destpath=None, package=False, run=False, force=False, show_unchanged=True, handling_exceptions_kwargs={}, callback=None, in_package=True, source_dir=None, already_compiled=False):
+        """Compile a source Coconut file to a destination Python file (source_dir is the directory being compiled that it's in, if any, and
+        already_compiled is for when this has just compiled it, and so has already shown it)."""
         code = self.read_source(codepath)
 
         # the package level is needed even when not writing (e.g. with --no-write)
@@ -1248,9 +1251,10 @@ class Command(object):
 
         unchanged_compiled = None if force else self.has_hash_of(destpath, code, package_level)
         if unchanged_compiled:
-            if show_unchanged:
+            self.note_compiled(destpath, codepath, unchanged_compiled)
+            if show_unchanged and not already_compiled:
                 logger.show_tabulated("Left unchanged", showpath(destpath), "(pass --force to overwrite).")
-            if self.display:
+            if self.display and not already_compiled:
                 logger.print(unchanged_compiled)
             if run:
                 self.execute_file(destpath)
@@ -1870,7 +1874,7 @@ class Command(object):
     def execute(self, compiled=None, path=None, use_eval=False, allow_show=True, filename=None, register_errors=False, source=None, source_path=None):
         """Execute compiled code.
 
-        If register_errors, an error in the code (that doesn't exit) still makes Coconut's exit code 1.
+        If register_errors, an error in the code (that doesn't exit), or that type checking finds in it, still makes Coconut's exit code 1.
         The Coconut source the code was compiled from (or the path to it), if given with a filename,
         lets tracebacks show the Coconut source that each line of the code came from."""
         self.check_runner(argv_source_path=path or "")
@@ -1908,7 +1912,7 @@ class Command(object):
                 ignore_compile_warnings=self.comp.compiled_code_runs_here(),
             )
 
-            self.run_type_checking(code=self.runner.was_run_code())
+            self.run_type_checking(code=self.runner.was_run_code(), register_errors=register_errors)
 
     def run_module(self, module, source=None):
         """Run the given module, whose source (see find_module_source) has been compiled, with python -m, passing it any --argv arguments."""
@@ -2049,9 +2053,10 @@ class Command(object):
         self.paths_with_pyright_errs = frozenset()
         self.pyright_keys = {}
 
-    def run_type_checking(self, paths=(), code=None, project_paths=None):
+    def run_type_checking(self, paths=(), code=None, project_paths=None, register_errors=False):
         """Run type-checking on the given paths / code. If the paths are only some of the ones in a project that's being checked,
-        project_paths should be all of them, so that they can import each other as they can when all of them are checked."""
+        project_paths should be all of them, so that they can import each other as they can when all of them are checked.
+        Errors in the paths, but only if register_errors for ones in the code, make Coconut's exit code 1."""
         if not self.type_checking:
             return
         # (here and below, these are only imported once they're needed, since most uses of Coconut don't do any type-checking)
@@ -2139,6 +2144,7 @@ class Command(object):
                 else:
                     if code is None:  # file
                         logger.printerr(line)
+                    if code is None or register_errors:
                         if any(infix in line or line.endswith(infix.rstrip()) for infix in mypy_err_infixes):
                             self.register_exit_code(errmsg="MyPy error")
                     if line not in self.mypy_errs:
