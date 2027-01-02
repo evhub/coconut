@@ -244,17 +244,17 @@ class BySize:
 
 def smallest[T <: (<)](xs: T[]) -> T = min(xs)
 def largest[T <: (>)](xs: T[]) -> T = max(xs)
-# (indexes of tuples whose items' types are type variables)
 # (Pyright used to take about 20 seconds for this, since in each loop, the type of parents depends on the filter and the other way around)
-def parents_from[T <: Hashable](start: T, next_from: T -> T$[]) -> dict[T, T?]:
-    parents: dict[T, T?] = {start: None}
+def parents_from[T <: Hashable](start: T, next_from: T -> T$[]) -> Dict[T, T?]:
+    parents: Dict[T, T?] = {start: None}
     new = [start]
     while new:
         parent = new[0]
         found = next_from(parent) |> filter$(. not in parents) |> dict.fromkeys$(?, parent)
-        parents |>= (.|found)
+        parents = {**parents, **found}
         new = new[1:] + list(found)
     return parents
+# (indexes of tuples whose items' types are type variables)
 def pass_second[A, B](pair: (A; B), use: ((A; B) -> B) -> B) -> B = use(.[1])
 def firsts_of[A, B, C](xs: List[(A; B; C)]) -> List[A] = xs |> map$(.[0]) |> list
 def lasts_of[A, B, C](xs: List[(A; B; C)]) -> List[C] = xs |> map$(.[-1]) |> list
