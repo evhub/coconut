@@ -1556,6 +1556,11 @@ class Compiler(Grammar, CompilerSettings):
         self.class_names = None if keep_state else set()
         # {name: how many times it's defined as one of those or as a union}
         self.num_class_defs = defaultdict(int)
+        # {name: for each of those definitions that's of a data type or a union, the names of the data types that it is or has},
+        #  and the names of the data types that there's been a warning about for inheriting from an exception, for
+        #  get_data_names
+        self.data_defs = defaultdict(list)
+        self.exception_data_names = set()
         # the names of the classes that are known not to have a metaclass that lets them be indexed (as enums do), and where such
         #  an index would go was left out, as in 'Item[]', for check_sequence_type
         self.unindexable_class_names = set(self_match_types + (
@@ -13882,9 +13887,10 @@ if not TYPE_CHECKING:
         start_comments = self.block_start_comments(original, data_loc)
         out = []
         self.forget_type(name)
+        variant_names = tuple(self.union_leaf_variant_names(info))
         if not decorators:
             self.num_class_defs[name] += 1
-        variant_names = tuple(self.union_leaf_variant_names(info))
+            self.data_defs[name].append(variant_names)
         self.union_variant_names[name] = variant_names
 
         # since the base class has to come before the variants, statements get reordered,
@@ -16216,7 +16222,8 @@ def __hash__(self) -> _coconut.int: ...
         return self.match_data_fields_regex.sub(direct_read, func_code)
 
     def warn_exception_bases(self, original, loc, bases, what):
-        """Warn about any built-in exceptions in the given base classes of what's defined at loc (what kind of data type it is)."""
+        """Warn about any built-in exceptions in the given base classes of what's defined at loc (what kind of data type it is),
+        and return whether there are any."""
         for base in bases:
             if base in python_exceptions and not self.is_shadowed_builtin(base):
                 base_loc, endpoint = self.find_span(original, loc, r"\bfrom\b[^:]*?\b(" + base + r")\b")
@@ -16228,7 +16235,8 @@ def __hash__(self) -> _coconut.int: ...
                     noqa_able=True,
                     endpoint=endpoint,
                 )
-                return
+                return True
+        return False
 
     def warn_no_dict_cached_property(self, original, body_loc, what, who, header):
         """Warn about the methods decorated with cached_property in the block whose first statement is at body_loc (or None),
@@ -16486,7 +16494,8 @@ def __hash__(self) -> _coconut.int: ...
             field_names,
         )
         own_bases = self.split_base_classes(inherit)
-        self.warn_exception_bases(original, loc, own_bases, "data type" if variant_of is None else variant_of[2])
+        if self.warn_exception_bases(original, loc, own_bases, "data type" if variant_of is None else variant_of[2]):
+            self.exception_data_names.add(data_name)
         bases = own_bases + ([variant_of[0]] if variant_of is not None else [])
 
         def shared_defines(method_name):
@@ -16497,6 +16506,7 @@ def __hash__(self) -> _coconut.int: ...
             self.note_if_plain_data(data_name, bases, body_code, decorators, len(field_names))
             self.plain_data_bodies[data_name] = body_code + shared_code
         self.note_if_class(data_name, bases, decorators)
+        self.data_defs[data_name].append((data_name,))
         if data_name in self.no_dict_class_names:
             self.warn_no_dict_cached_property(
                 original,
@@ -23731,7 +23741,7 @@ for {match_to_var} in {item}:
         names = []
         for member in members:
             member = strip_enclosing_parens(member)
-            if self.simple_name_regex.match(member) and self.is_certain_class(member):
+            if self.simple_name_regex.match(member) and (self.is_certain_class(member) or self.get_data_names(scope, member)):
                 names.append(member)
             else:
                 inner_names = self.get_union_members(original, scope, member, seen)
@@ -23762,13 +23772,27 @@ for {match_to_var} in {item}:
             # (with --no-wrap-types, type aliases just have their values below Python 3.12)
             if self.no_wrap and not self.native_type_params and members is None:
                 return nothing
-            if members is None and self.is_certain_class(strip_enclosing_parens(value)):
-                members = [strip_enclosing_parens(value)]
+            value = strip_enclosing_parens(value)
+            if members is None and (self.is_certain_class(value) or self.get_data_names(scope, value)):
+                members = [value]
             return "a type alias", members
         # (something like the 'x, ' in 'x, Errs = ...' could come before it)
         elif members is not None and not before.strip(" \t;" + openindent + closeindent):
             return "a union", members
         return nothing
+
+    def get_data_names(self, scope, name):
+        """Get the names of the data types that the given name in the given scope certainly is or is a union statement of, if any."""
+        defs = self.data_defs.get(name, ())
+        if (
+            not defs
+            or self.class_names is None
+            or len(defs) != self.num_class_defs[name]
+            or not self.is_only_bound(name, len(defs))
+            or not self.is_visible_from(scope, name)
+        ):
+            return ()
+        return tuple(data_name for data_names in defs for data_name in data_names)
 
     def split_except_header(self, original, loc):
         """Split the source of the header of the except clause whose types start at loc into (its types, the name after its 'as' or
@@ -23795,8 +23819,8 @@ for {match_to_var} in {item}:
         return original[loc:ends[0].start() if ends else end].rstrip(), parts.get("as", ""), parts.get("if", ""), end
 
     def check_uncatchable_types(self, original, loc, scope, outer_ln):
-        """Run a deferred check for type aliases and unions in the types of the except clause whose types start at loc, which make it
-        raise a TypeError once there's an exception to catch."""
+        """Run a deferred check for type aliases, unions, and data types in the types of the except clause whose types start at loc,
+        which make it raise a TypeError once there's an exception to catch."""
         header = self.split_except_header(original, loc)
         if header is None:
             return
@@ -23807,6 +23831,7 @@ for {match_to_var} in {item}:
             items.pop()
 
         bad_item = None
+        bad_data = None
         all_written = True  # whether all the types and unions are written right in the clause
         all_known = True  # whether everything in the clause is certainly a class, union, or type alias
         classes = []
@@ -23822,14 +23847,37 @@ for {match_to_var} in {item}:
                 if kind is not None:
                     all_written = False
                     has_unknown_classes = has_unknown_classes or members is None
-                elif self.is_certain_class(strip_enclosing_parens(item)):
+                elif self.is_certain_class(strip_enclosing_parens(item)) or self.get_data_names(scope, strip_enclosing_parens(item)):
                     members = [strip_enclosing_parens(item)]
                 else:
                     all_known = False
                 patterns.append(strip_enclosing_parens(item) + "()")
+            data_members = [member for member in members or () if self.get_data_names(scope, member)]
+            # (there's already a warning where it's defined about a data type that inherits from an exception)
+            if any(data_name in self.exception_data_names for member in data_members for data_name in self.get_data_names(scope, member)):
+                return
+            if data_members and bad_data is None:
+                if len(data_members) == len(members):
+                    bad_data = item, kind
+                # (something like 'ValueError | Circle', rather than a type alias for it, which a guard works for)
+                else:
+                    written_members = [strip_enclosing_parens(member) for member in split_at_top_level(strip_enclosing_parens(item), "|")[0]]
+                    bad_data = next(((member, None) for member in data_members if member in written_members), None)
             if kind is not None and bad_item is None:
                 bad_item = item, kind
-            classes += [item] if members is None else members
+            # (data types aren't exceptions, so they can't go in a tuple of the types of exceptions either)
+            classes += [item] if members is None else [member for member in members if member not in data_members]
+        if bad_data is not None:
+            item, kind = bad_data
+            # (the only data type that a data type is is itself)
+            if kind is None and set(self.get_data_names(scope, strip_enclosing_parens(item))) != set([strip_enclosing_parens(item)]):
+                kind = "a union"
+            kind = "a data type" if kind is None else "a type alias for data types" if kind == "a type alias" else kind + " of data types"
+            self.warn_uncatchable_type(
+                original, loc, outer_ln, item, kind + ", and data types are tuples, so they can't be raised"
+                + " (for an exception, use an ordinary class, as in 'class MyError(Exception)')",
+            )
+            return
         if bad_item is None:
             return
         item, kind = bad_item
@@ -23859,16 +23907,17 @@ for {match_to_var} in {item}:
                 + " as " + exc_name + " if " + check
             )
         kwd = "except* " if is_star else "except "
+        self.warn_uncatchable_type(
+            original, loc, outer_ln, item, kind + " rather than a type of exception"
+            + " (" + suggestion.format(header=on_one_line(self.as_written(kwd + new_header))) + ")",
+        )
+
+    def warn_uncatchable_type(self, original, loc, outer_ln, item, what):
+        """Warn that the given one of the types of the except clause whose types start at loc, which is what, can't catch anything."""
         item_loc = re.compile(r"(?<![\w.])" + re.escape(item) + r"(?!\w)", re.U).search(original, loc).start()
         self.strict_err_or_warn(
-            (
-                "'{item}' in an 'except' clause can't catch anything, but raises a TypeError once there's an exception to catch,"
-                + " since it's {kind} rather than a type of exception (" + suggestion + ")"
-            ).format(
-                item=self.as_written(item),
-                kind=kind,
-                header=on_one_line(self.as_written(kwd + new_header)),
-            ),
+            "'" + self.as_written(item) + "' in an 'except' clause can't catch anything, but raises a TypeError once there's an exception to catch,"
+            + " since it's " + what,
             original,
             item_loc,
             ln=outer_ln,

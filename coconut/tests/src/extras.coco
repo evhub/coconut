@@ -11065,8 +11065,66 @@ type E6 = Union[ValueError, AppErr]
         ("except g(ValueError | KeyError)",),
     ):
         assert not uncatchable_warnings(*catchable_code), (catchable_code, uncatchable_warnings(*catchable_code))
+
+    # (data types can't even be raised, so there's no way to catch them to suggest)
+    uncatchable_data_defs = uncatchable_defs + """
+data Point(x, y)
+union Shape:
+    data Circle(r)
+    union Polygon:
+        data Square(s)
+type D1 = Point
+type D2 = Circle | Polygon
+D3 = Point | Shape
+type D4 = ValueError | Point
+"""
+    def uncatchable_data_warnings(header, defs=uncatchable_data_defs) =
+        """Get [(what can't be caught, what it is), ...] for data types."""
+        called_exc_warnings(f"{defs}def f(g, x):\n    try: g()\n    {header}: pass\n") |> map$(
+            re.findall$(r"^'(.*?)' in an 'except' clause can't catch anything, .* since it's (.*), and data types are tuples, so they can't be raised \(for an exception, use an ordinary class, as in 'class MyError\(Exception\)'\)") ..> .[0]
+        ) |> list
+    for uncatchable_header, uncatchable, uncatchable_kind in (
+        ("except Point", "Point", "a data type"),
+        ("except (Point) as e if x", "Point", "a data type"),
+        ("except (OSError, Point, Shape) as e", "Point", "a data type"),
+        ("except OSError, Square", "Square", "a data type"),
+        ("except (E1, Circle)", "Circle", "a data type"),
+        ("except errs.Err, Circle", "Circle", "a data type"),
+        ("except Shape", "Shape", "a union of data types"),
+        ("except (Polygon, OSError)", "Polygon", "a union of data types"),
+        ("except Circle | Point", "Circle | Point", "a union of data types"),
+        ("except ValueError | Shape", "Shape", "a union of data types"),
+        ("except D1", "D1", "a type alias for data types"),
+        ("except D2", "D2", "a type alias for data types"),
+        ("except D3", "D3", "a union of data types"),
+        ("except* Point", "Point", "a data type"),
+        ("except* (OSError, Shape) as e", "Shape", "a union of data types"),
+    ):
+        assert uncatchable_data_warnings(uncatchable_header) == [(uncatchable, uncatchable_kind)], (uncatchable_header, uncatchable_data_warnings(uncatchable_header))
+    # (an alias that's also for some types that can be raised can still be matched against)
+    assert uncatchable_warnings("except D4", uncatchable_data_defs) == [("D4", "a type alias", "except Exception as err if err matches D4()")]
+    assert uncatchable_warnings("except* (D4, OSError)", uncatchable_data_defs) == [("D4", "a type alias", "except* (ValueError, OSError)")]
+    assert uncatchable_data_warnings("except P", "if input():\n    data P(x)\nelse:\n    data P(x, y)\n") == [("P", "a data type")]
+    for catchable_code in (
+        ("except P", "from errs import P\n"),
+        ("except P", "from errs import *\ndata P(x)\n"),
+        ("except P", "data P(x)\nP = ValueError\n"),
+        ("except P", "if input():\n    data P(x)\nelse:\n    class P(Exception)\n"),
+        ("except P", "from errs import error\n@error\ndata P(x)\n"),
+        ("except P", "from errs import error\n@error\nunion P:\n    data Q(x)\n"),
+        ("except P", "class P(Exception)\ndef g():\n    data P(x)\n    P\n"),
+        ("except P: pass  # NOQA\n    except OSError", "data P(x)\n"),
+        ("except Err", "data P(x)\nclass Err(Exception)\n"),
+    ):
+        assert not uncatchable_data_warnings(*catchable_code), (catchable_code, uncatchable_data_warnings(*catchable_code))
+    # (only where it's defined for one that inherits from an exception)
+    for exception_data_code in ("data P(x) from Exception", "union P:\n    data Q(x) from ValueError\n    data R(x)"):
+        with collect_warnings() as exception_data_warns:
+            parse(f"{exception_data_code}\ntry: print(1)\nexcept P: pass\n")
+        assert len(exception_data_warns) == 1 and "can't inherit from the exception" in str(exception_data_warns[0]), exception_data_warns
     setup(line_numbers=False, target="3.14", strict=True)
     assert_raises(=> parse("type E = ValueError\ntry: pass\nexcept E: pass\n"), CoconutStyleError, err_has="as in 'except Exception as err if err matches E():'")
+    assert_raises(=> parse("data P(x)\ntry: pass\nexcept P: pass\n"), CoconutStyleError, err_has="since it's a data type, and data types are tuples, so they can't be raised")
     setup(line_numbers=False)
 
     # statements that are just an expression that does nothing, or that look like they were meant to go on in the next line

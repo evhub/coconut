@@ -497,6 +497,7 @@ The issues which will cause `--strict` to throw an error are below. Coconut also
 - an `__all__` made of all of the names in the module that don't start with `_`, as in `__all__ = [name for name in dir() if not name.startswith("_")]`, since those include Coconut's built-ins, unlike in Python (use a list of the names to export)
 - calls of built-in exception classes after `except`, as in `except OSError(errno=2):`, which [can't catch anything](#except-statements) (use a [guard](#except-guards) instead)
 - type aliases and unions after `except`, as in `except Errs:` after `type Errs = ValueError | KeyError`, which [can't catch anything](#except-statements) either (use a guard with `matches` instead, as in `except Exception as err if err matches Errs():`)
+- [`data`](#data) types and [`union`](#union)s of them after `except`, as in `except NotFound:` after `data NotFound(key)`, which [can't catch anything](#except-statements) either, since they're `tuple`s, which can't be raised (use an ordinary class that inherits from `Exception` instead)
 - a [`data`](#data) type or [`union`](#union) variant that inherits from a built-in exception, as in `data NotFound(key) from Exception`, which raises a `TypeError`, since `data` types are `tuple`s (use an ordinary class instead)
 - a [`data`](#data) type with no fields and no base classes that has type annotations without values in its body, as in `data Point:` followed by `x: int`, since a `data` type's fields go in parentheses after its name (as in `data Point(x: int)`)
 - a [`data`](#data) type with no fields and no base classes that has nothing but other `data` types in its body, as in `data Shape:` followed by `data Circle(r)` and `data Square(s)`, which aren't kinds of `Shape` (use [`union Shape:`](#union) for that)
@@ -4293,6 +4294,8 @@ def get_age(person):
 print(get_age({"age": "old"}))  # None
 ```
 For a union that's only needed there, just use a tuple, as in `except (ValueError, KeyError) as err:` (which is also what to use for `except*` clauses, since they can't have guards).
+
+Nor can a [`data`](#data) type or a [`union`](#union) of them go after `except`, and since `data` types are `tuple`s, they can't be raised in the first place. Coconut warns about them in the same way. For an exception, use an ordinary class, as in `class NotFound(Exception)`.
 
 ##### Example
 
